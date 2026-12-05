@@ -20,7 +20,7 @@
 PORT=${PORT:-4002}
 
 echo "=== Starting the demo's containers + the StarRocks serving stack ==="
-DEMO_SERVICES="redpanda kafka-connect meta-node-0 compute-node-0 frontend-node-0 compactor-0 compactor-1 dagster-webserver dagster-daemon starrocks starrocks-cn starrocks-init hms cloudbeaver"
+DEMO_SERVICES="redpanda redpanda-console kafka-connect meta-node-0 compute-node-0 frontend-node-0 compactor-0 compactor-1 dagster-webserver dagster-daemon starrocks starrocks-cn starrocks-init hms cloudbeaver"
 if ! docker compose up -d $DEMO_SERVICES; then
     echo "❌ Container start failed — are the images built? Run ./bin/1_up.sh once" \
          "on a working network (VPN off) to build/pull them, then retry." >&2
