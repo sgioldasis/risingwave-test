@@ -179,7 +179,7 @@ const NODES = [
   { id:'v-enriched',      col:5, type:'data', c:C.sr,     logo:L.sr,    lbl:'dashboard_funnel_enriched', sub:'View · + SQL expressions', b:'SR', rowOff:1, tip:'Reads funnel_serving_cached_direct — always served straight from StarRocks, RW-free even when RW is up. Adds conversion_category, funnel_score, rate_emoji, funnel_health for the Analytics tab.' },
 
   // COL 7 – external Iceberg countries (join table for Queries)
-  { id:'ice-countries',   col:6, type:'data', c:C.ice,    logo:L.ice,   lbl:'iceberg_countries',         sub:'Databricks UC · via SR catalog', b:'ICEBERG', lane:'ice', tip:'Databricks UC Iceberg table (databricks_uc.sr_poc_external.iceberg_countries on ADLS Gen2), written by the Dagster reference-data asset and read through the databricks_uc StarRocks catalog. Joined by /api/query/funnel (the RW-free fallback joins the local mv_iceberg_countries_cache instead). Survives teardowns.', rowOff:3 },
+  { id:'ice-countries',   col:5, type:'data', c:C.ice,    logo:L.ice,   lbl:'iceberg_countries',         sub:'Databricks UC · via SR catalog', b:'ICEBERG', lane:'ice', tip:'Databricks UC Iceberg table (databricks_uc.sr_poc_external.iceberg_countries on ADLS Gen2), written by the Dagster reference-data asset and read through the databricks_uc StarRocks catalog. Joined by /api/query/funnel (the RW-free fallback joins the local mv_iceberg_countries_cache instead). Survives teardowns.', rowOff:3 },
 
   // COL 5–6 – ML pipeline
   { id:'ml-online',       col:5, type:'app',  c:C.ml,     logo:L.ml,    lbl:'Real-Time Learning',        sub:'River · incremental',   tip:'Learns from funnel_summary_direct_20s (recency-first). Checkpoints → MinIO. RW is only a feature-fetch fallback.', lane:'ml' },
@@ -414,7 +414,7 @@ let S = '';
 // (cols 3 and 6 in the datalake row) read through the databricks_uc catalog
 {
   const rwX = colX[2] - COL_GAP/2 + 2;
-  const rwW = (colX[6] + NODE_W + COL_GAP/2 - 2) - rwX;
+  const rwW = (colX[5] + NODE_W + COL_GAP/2 - 2) - rwX;
   const rwPad = 8;
   const rwTop = mainY0 - rwPad - 12;
   const rwBottom = maxIceH > 0 ? iceEndReal + 6 : mlY0Real - LANE_GAP/2 - 24;
@@ -520,7 +520,8 @@ let S = '';
 // column labels – position at top of whichever lane has content
 COL_LABELS.forEach((label,c) => {
   if(!label) return; // Skip empty labels
-  const lx = colX[c]+NODE_W/2;
+  // col4's label titles the whole SR box — center it on the box, not the column
+  const lx = (c===4) ? (colX[2]+colX[5]+NODE_W)/2 : colX[c]+NODE_W/2;
   let ly;
   // For StarRocks columns (2-5), always position labels within the StarRocks box
   if(c >= 2 && c <= 6 && lanes.main[c].length) {
@@ -545,22 +546,23 @@ COL_LABELS.forEach((label,c) => {
   S += `<text x="${lx}" y="${ly}" text-anchor="middle" fill="#6b7280" font-size="10" font-weight="700" letter-spacing=".06em" style="text-transform:uppercase" data-col-label="${c}">${label}</text>`;
 });
 
-// column separators (only within the StarRocks box, cols 3–5)
+// // column separator (left one only: left of col3, dividing the
+// ingestion column from the aggregation columns inside the SR box)
 {
   const rwSepTop = mainY0 - 8 - 12;
-  const rwSepBottom = mlY0Real - LANE_GAP/2 - 12;
-  for(let c=3;c<=5;c++){
-    if(c===4) continue;
-    const lx = colX[c]-COL_GAP/2;
-    S += `<line x1="${lx}" y1="${rwSepTop}" x2="${lx}" y2="${rwSepBottom}" stroke="#1e2130" stroke-width="1" stroke-dasharray="4,6"/>`;
-  }
+  const rwSepBottom = iceEndReal + 6;
+  const lx = colX[3]-COL_GAP/2;
+  S += `<line x1="${lx}" y1="${rwSepTop}" x2="${lx}" y2="${rwSepBottom}" stroke="#1e2130" stroke-width="1" stroke-dasharray="4,6"/>`;
 }
 
 // lane separators & labels
 function drawLaneSep(yStart, label, color, skipLabel) {
   const sepY = yStart - NARROW_GAP/2;
-  S += `<line x1="${PAD_X}" y1="${sepY}" x2="${totalW-PAD_X}" y2="${sepY}" stroke="${color}" stroke-width="1.5" stroke-dasharray="6,4"/>`;
-  if(!skipLabel) S += `<text x="${colX[4] + NODE_W - 20}" y="${sepY+16}" text-anchor="start" fill="${color}" font-size="10" font-weight="700" letter-spacing=".08em" style="text-transform:uppercase">${label}</text>`;
+  // keep the divider inside the StarRocks box (cols 2-5) — it belongs to that layer
+  const sepX1 = colX[2] - COL_GAP/2 + 2;
+  const sepX2 = colX[5] + NODE_W + COL_GAP/2 - 2;
+  S += `<line x1="${sepX1}" y1="${sepY}" x2="${sepX2}" y2="${sepY}" stroke="${color}" stroke-width="1.5" stroke-dasharray="6,4"/>`;
+  if(!skipLabel) S += `<text x="${colX[2] + NODE_W/2}" y="${sepY+16}" text-anchor="middle" fill="${color}" font-size="10" font-weight="700" letter-spacing=".08em" style="text-transform:uppercase">${label}</text>`;
 }
 // ML lane separator removed — ML Pipeline box serves as visual boundary
 if(maxIceH > 0) drawLaneSep(iceY0Real, LANE_LABELS.ice, LANE_COLORS.ice);
