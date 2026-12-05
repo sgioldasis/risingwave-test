@@ -850,6 +850,21 @@ services:
   # with the setup flow ("User or team 'admin' already exists"), and the admin
   # user's rights come from a seeded team anyway. Do NOT add a team with
   # subjectId "admin" — see the setup script's docstring.
+  #
+  # The other bind-mounts enable the bundled-but-unlisted StarRocks driver
+  # (catalog-aware: shows all external catalogs — databricks_uc, lakekeeper_local,
+  # delta_federation, postgres_demo, risingwave — in the tree, unlike the MySQL
+  # driver). Three container files are overridden from the repo (contents
+  # produced 2026-12-05 against image build 202611300933; a new image's jar
+  # filenames will differ and need re-patching — see the README note in
+  # cloudbeaver/server-plugins/):
+  #   - io.cloudbeaver.resources.drivers.base jar: its plugin.xml lists the
+  #     drivers exposed to the web (extension point "io.cloudbeaver.driver");
+  #     patched to add <driver id="starrocks:starrocks"/>.
+  #   - org.jkiss.dbeaver.ext.starrocks jar: its plugin.xml points the driver
+  #     library at maven: (unresolvable at boot) — patched to the local path
+  #     drivers/starrocks/starrocks, which resolves under /opt/cloudbeaver.
+  #   - the StarRocks JDBC driver jar itself.
   cloudbeaver:
     image: "dbeaver/cloudbeaver:latest"
     container_name: cloudbeaver
@@ -857,6 +872,9 @@ services:
       - "8978:8978"
     volumes:
       - "./cloudbeaver/initial-data.conf:/opt/cloudbeaver/conf/initial-data.conf:ro"
+      - "./cloudbeaver/server-plugins/io.cloudbeaver.resources.drivers.base_1.0.159.202611300933.jar:/opt/cloudbeaver/server/plugins/io.cloudbeaver.resources.drivers.base_1.0.159.202611300933.jar:ro"
+      - "./cloudbeaver/server-plugins/org.jkiss.dbeaver.ext.starrocks_1.0.13.202611300933.jar:/opt/cloudbeaver/server/plugins/org.jkiss.dbeaver.ext.starrocks_1.0.13.202611300933.jar:ro"
+      - "./cloudbeaver/drivers/starrocks:/opt/cloudbeaver/drivers/starrocks:ro"
       - "cloudbeaver-data:/opt/cloudbeaver/workspace"
     deploy:
       resources:

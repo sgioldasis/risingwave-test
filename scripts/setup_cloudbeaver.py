@@ -37,7 +37,12 @@ ADMIN_PASSWORD = "Sr_poc_admin_2026"
 # localhost:5432, reached from the container via OrbStack's host alias); it is
 # created opportunistically from .env credentials and skipped if they are absent.
 CONNECTIONS = [
-    {"name": "StarRocks", "driverId": "mysql:mysql8",
+    # StarRocks over its dedicated driver (bundled-but-unlisted in CloudBeaver;
+    # enabled by the jar bind-mounts in docker-compose.yml). Unlike the MySQL
+    # driver it is catalog-aware: all external catalogs (databricks_uc,
+    # lakekeeper_local, delta_federation, postgres_demo, risingwave) show in
+    # the tree, matching desktop DBeaver.
+    {"name": "StarRocks", "driverId": "starrocks:starrocks",
      "host": "starrocks", "port": "9030",
      "credentials": {"userName": "root", "password": ""}},
     {"name": "RisingWave", "driverId": "postgresql:postgres-jdbc",
