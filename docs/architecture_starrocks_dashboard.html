@@ -1,0 +1,797 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>StarRocks Real-Time Analytics — Modern Dashboard — Architecture</title>
+<style>
+  :root {
+    --bg: #0f1117;
+    --card-bg: #1a1d27;
+    --border: #2a2d3a;
+    --text: #e1e4ed;
+    --text-dim: #8b8fa3;
+  }
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body {
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    min-height: 100vh;
+    overflow: auto;
+  }
+  h1 {
+    text-align: center;
+    padding: 22px 20px 4px;
+    font-size: 1.45rem;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+  }
+  .subtitle {
+    text-align: center;
+    color: var(--text-dim);
+    font-size: 0.82rem;
+    padding-bottom: 14px;
+  }
+  .tabs {
+    display: flex;
+    justify-content: center;
+    gap: 8px;
+    padding: 0 20px 12px;
+  }
+  .tab-btn {
+    border: 1px solid var(--border);
+    background: #171a23;
+    color: var(--text-dim);
+    padding: 6px 14px;
+    border-radius: 999px;
+    font-size: 0.8rem;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .tab-btn.active {
+    color: var(--text);
+    border-color: #4b5568;
+    background: #232837;
+  }
+  .legend {
+    display: flex; flex-wrap: wrap; justify-content: center;
+    gap: 18px; padding: 0 20px 16px; font-size: 0.74rem;
+  }
+  .legend-item { display: flex; align-items: center; gap: 6px; }
+  .legend-swatch {
+    width: 18px; height: 18px; border: 2px solid; flex-shrink: 0;
+  }
+  .legend-swatch.app-shape { border-radius: 6px; }
+  .legend-swatch.data-shape { border-radius: 50%; }
+  .svg-wrap {
+    width: 100%; overflow-x: auto; overflow-y: auto;
+    padding: 0 10px 30px;
+    max-height: calc(100vh - 120px);
+    cursor: grab;
+    scrollbar-width: none;
+    -ms-overflow-style: none;
+  }
+  .svg-wrap::-webkit-scrollbar { display: none; }
+  .svg-wrap:active, .svg-wrap.grabbing {
+    cursor: grabbing;
+  }
+  #archSvg { display: block; margin: 0 auto; }
+  .arch-tooltip {
+    position: fixed; display: none;
+    background: #252836; border: 1px solid var(--border);
+    border-radius: 8px; padding: 10px 14px;
+    font-size: 0.74rem; color: var(--text);
+    z-index: 1000; max-width: 300px;
+    box-shadow: 0 8px 30px rgba(0,0,0,.6);
+    line-height: 1.55; pointer-events: none;
+  }
+</style>
+</head>
+<body>
+
+<h1>Real-Time Streaming Architecture</h1>
+<div id="archTooltip" class="arch-tooltip"></div>
+<div class="svg-wrap">
+  <svg id="archSvg" xmlns="http://www.w3.org/2000/svg"></svg>
+</div>
+
+<script>
+// ═══════════════════════════════════════════════════════════
+//  ARCHITECTURE DIAGRAM – SVG, pure data-flow left→right
+// ═══════════════════════════════════════════════════════════
+
+const COL_GAP = 56, ROW_GAP = 12, NODE_W = 250, NODE_H = 50;
+const PAD_X = 40, PAD_Y = 38, COL_HDR = 22;
+
+const C = {
+  kafka:'#e74c3c', rw:'#3b82f6', rwmv:'#9ca3af', ice:'#06b6d4',
+  py:'#f59e0b', api:'#10b981', fe:'#a855f7', ml:'#ec4899',
+  pg:'#336791', trino:'#dd00a1', minio:'#c72c48', dag:'#4f46e5',
+  sr:'#14b8a6',
+};
+
+/* ── tiny SVG logo templates ─────────────────────────────── */
+const L = {
+  sr:     c => `<svg viewBox="0 0 24 24" width="15" height="15" fill="${c}"><path d="M12 1.5l2.6 6.2 6.7.55-5.1 4.4 1.55 6.55L12 15.6l-5.75 3.6L7.8 12.65 2.7 8.25l6.7-.55L12 1.5z"/></svg>`,
+  kafka:  c => `<svg viewBox="0 0 32 32" width="15" height="15"><rect width="32" height="32" rx="6" fill="#fff"/><path fill="#000" d="M24.7 14.3c-1.5 0-2.9.7-3.8 1.8l-2.8-1.7c.2-.6.3-1.2.3-1.8 0-.7-.1-1.3-.3-1.9l2.8-1.7c.9 1.1 2.3 1.8 3.8 1.8 2.8 0 5.1-2.3 5.1-5.1S27.5 0 24.7 0s-5.1 2.3-5.1 5.1c0 .4.1.9.2 1.3l-2.8 1.7c-1.1-1.3-2.7-2.1-4.5-2.1-3.3 0-6 2.7-6 6s2.7 6 6 6c1.8 0 3.4-.8 4.5-2.1l2.8 1.7c-.1.4-.2.9-.2 1.3 0 2.8 2.3 5.1 5.1 5.1s5.1-2.3 5.1-5.1-2.3-5.1-5.1-5.1z"/><circle fill="#000" cx="24.7" cy="5.1" r="2"/><circle fill="#000" cx="24.7" cy="26.9" r="2"/></svg>`,
+  rw:     c => `<svg viewBox="0 0 32 32" width="15" height="15" xmlns="http://www.w3.org/2000/svg"><image href="risingwave-filled.webp" x="0" y="0" width="32" height="32"/></svg>`,
+  ice:    c => `<svg viewBox="0 0 24 24" width="15" height="15" fill="${c}"><path d="M12 2l-8 18h16L12 2zm0 4l5.3 12H6.7L12 6z"/></svg>`,
+  py:     c => `<svg viewBox="0 0 32 32" width="15" height="15"><path fill="#3776ab" d="M15.885 2.1c-3.6 0-6.7 1.2-7.7 3.3-.4.8-.5 1.7-.5 2.7v2.8H16v.8H3.385c-2.2 0-4.1 1.3-4.7 3.9 0 3.5 1.8 6.6 4.6 6.6h2.7v-3c0-2.5 2.1-4.7 4.7-4.7h7.5c2.1 0 3.8-1.7 3.8-3.8V8.1c0-2-1.7-4.3-3.9-4.3-1.3-.5-2.7-.7-4.2-.7zM11.685 5c.8 0 1.4.6 1.4 1.4s-.6 1.4-1.4 1.4-1.4-.6-1.4-1.4.6-1.4 1.4-1.4z"/><path fill="#ffd43b" d="M24.085 10.1v3.3c0 2.6-2.2 4.8-4.7 4.8h-7.5c-2.1 0-3.8 1.8-3.8 3.9v7.3c0 2.1 1.8 3.3 3.8 3.9 2.4.8 4.7.9 7.5 0 1.9-.6 3.8-1.8 3.8-3.9v-2.9h-7.5v-1h11.3c2.2 0 3-1.3 3.8-3.9.8-2.6.8-5.1 0-7.6-.6-1.9-1.7-3.2-3.9-3.2zM20.485 26.5c.8 0 1.4.6 1.4 1.4s-.6 1.4-1.4 1.4-1.4-.6-1.4-1.4.6-1.4 1.4-1.4z"/></svg>`,
+  pg:     c => `<svg viewBox="0 0 32 32" width="15" height="15"><rect width="32" height="32" rx="6" fill="#fff"/><path fill="#336791" d="M16 3c-2.5 0-4.5 1-5.5 2.5C9.5 4.5 7.8 4 6.5 4 4.5 4 3 5.5 3 7.5c0 1.5.5 2.8 1.5 3.5-.5 1-.5 2.5-.2 4.2.5 2.5 2 5.5 3.8 7.5 1 1 2 1.5 3 1.5 1.2 0 2-.5 2.5-1 .5.3 1 .5 1.5.5.8 0 1.5-.3 2-.8.5.5 1.2.8 2 .8 2.5 0 5.5-2.5 7-6 1-2.5 1-5 0-7 0-2.5-2-4.5-4.5-4.5-.5 0-1 .1-1.5.2C19.5 4 17.8 3 16 3z"/><path fill="#fff" d="M10.5 7c-.8 0-1.5.7-1.5 1.5S9.7 10 10.5 10s1.5-.7 1.5-1.5S11.3 7 10.5 7zm11 0c-.8 0-1.5.7-1.5 1.5s.7 1.5 1.5 1.5 1.5-.7 1.5-1.5S22.3 7 21.5 7z"/><path fill="#fff" d="M10.5 8.5c-.3 0-.5.2-.5.5s.2.5.5.5.5-.2.5-.5-.2-.5-.5-.5zm11 0c-.3 0-.5.2-.5.5s.2.5.5.5.5-.2.5-.5-.2-.5-.5-.5z"/></svg>`,
+  ml:     c => `<svg viewBox="0 0 24 24" width="15" height="15" fill="${c}"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm-2 15l-5-5 1.41-1.41L10 14.17l7.59-7.59L19 8l-9 9z"/></svg>`,
+  api:    c => `<svg viewBox="0 0 24 24" width="15" height="15" fill="${c}"><path d="M20 4H4a2 2 0 00-2 2v12a2 2 0 002 2h16a2 2 0 002-2V6a2 2 0 00-2-2zm-8 2.5c2.8 0 5 2.2 5 5h-2c0-1.7-1.3-3-3-3s-3 1.3-3 3H7c0-2.8 2.2-5 5-5z"/></svg>`,
+  fe:     c => `<svg viewBox="0 0 24 24" width="15" height="15" fill="${c}"><path d="M3 13h8V3H3v10zm0 8h8v-6H3v6zm10 0h8V11h-8v10zm0-18v6h8V3h-8z"/></svg>`,
+  trino:  c => `<svg viewBox="0 0 24 24" width="15" height="15" fill="${c}"><path d="M12 2a10 10 0 100 20 10 10 0 000-20zm0 3c3.86 0 7 3.14 7 7s-3.14 7-7 7-7-3.14-7-7 3.14-7 7-7z"/><circle cx="12" cy="12" r="3"/></svg>`,
+  minio:  c => `<svg viewBox="0 0 24 24" width="15" height="15" fill="${c}"><circle cx="12" cy="12" r="10"/></svg>`,
+  dag:    c => `<svg xmlns="http://www.w3.org/2000/svg" viewBox="105 105 350 350" width="15" height="15"><path d="M221.556 440.815C221.562 442.771 221.97 444.704 222.757 446.494C223.543 448.285 224.689 449.894 226.125 451.221C227.56 452.548 229.254 453.565 231.1 454.208C232.946 454.851 234.905 455.107 236.854 454.959C310.941 449.655 380.913 397.224 403.252 315.332C404.426 310.622 407.96 308.26 412.669 308.26C415.082 308.357 417.36 309.402 419.009 311.168C420.658 312.933 421.545 315.278 421.477 317.694C421.477 335.953 398.006 383.674 364.442 411.368C362.731 412.807 361.367 414.614 360.452 416.654C359.536 418.694 359.092 420.914 359.154 423.149C359.188 424.967 359.58 426.76 360.308 428.425C361.036 430.091 362.086 431.596 363.397 432.855C364.708 434.114 366.254 435.101 367.948 435.761C369.641 436.421 371.448 436.739 373.264 436.699C376.205 436.699 380.913 434.931 386.795 429.627C410.266 408.412 455 348.909 455 283.508C455 187.624 380.872 105 277.418 105C185.106 105 105.138 180.414 105.138 267.611C105.138 325.345 151.004 368.937 211.56 368.937C258.019 368.937 300.945 335.953 312.708 290.58C313.881 285.87 317.402 283.508 322.11 283.508C324.525 283.606 326.804 284.65 328.455 286.415C330.106 288.181 330.996 290.525 330.933 292.942C330.933 313.564 292.122 385.484 213.327 385.484C194.509 385.484 170.996 380.18 154.524 370.746C152.319 369.677 149.917 369.075 147.469 368.978C145.594 368.906 143.725 369.223 141.979 369.909C140.232 370.594 138.647 371.634 137.321 372.962C135.996 374.291 134.96 375.879 134.278 377.627C133.596 379.376 133.283 381.247 133.359 383.122C133.435 385.524 134.123 387.867 135.357 389.929C136.592 391.991 138.332 393.703 140.414 394.904C162.173 407.334 188.047 413.757 214.501 413.757C280.359 413.757 340.335 368.978 357.98 302.997C359.154 298.287 362.688 295.926 367.383 295.926C369.797 296.023 372.077 297.067 373.728 298.832C375.379 300.598 376.269 302.943 376.205 305.359C376.205 332.459 327.992 419.655 235.087 426.727C231.492 426.994 228.123 428.579 225.625 431.18C223.128 433.78 221.679 437.211 221.556 440.815V440.815Z" fill="#4F43DD"/><path d="M313.62 215.178C326.301 215.083 338.748 218.589 349.517 225.288C350.605 219.33 351.206 213.292 351.312 207.236C351.312 179.266 329.995 154.211 304.038 154.211C283.853 154.211 271.233 170.937 271.233 191.6C271.137 202.763 275.057 213.588 282.279 222.098C292.062 217.431 302.782 215.064 313.62 215.178V215.178Z" fill="white"/><path d="M374.439 316.505C378.042 304.185 379.63 295.635 379.63 290.083C379.52 287.685 378.493 285.421 376.761 283.76C375.028 282.099 372.724 281.168 370.325 281.16C368.089 281.202 365.932 281.99 364.196 283.399C362.46 284.808 361.244 286.757 360.743 288.936C359.762 292.983 357.664 303.95 355.593 310.912C356.449 308.306 357.231 305.658 357.94 302.97C359.114 298.246 362.648 295.898 367.342 295.898C369.756 295.991 372.035 297.033 373.687 298.796C375.338 300.559 376.228 302.902 376.165 305.318C376.054 309.115 375.446 312.881 374.356 316.519L374.439 316.505Z" fill="#352D8E"/><path d="M424.418 303.632C424.305 301.237 423.278 298.977 421.55 297.317C419.821 295.658 417.522 294.724 415.126 294.709C412.893 294.754 410.739 295.543 409.006 296.952C407.272 298.36 406.059 300.308 405.558 302.485C404.564 306.629 402.424 317.761 400.325 324.709H400.422C401.444 321.615 402.396 318.48 403.183 315.289C404.357 310.565 407.891 308.217 412.599 308.217C415.012 308.311 417.29 309.353 418.939 311.116C420.588 312.88 421.475 315.223 421.408 317.637C421.341 320.569 420.938 323.485 420.207 326.325C423.134 316.049 424.418 308.618 424.418 303.632Z" fill="#352D8E"/><path d="M313.619 215.178C319.921 215.166 326.196 216.007 332.272 217.678C335.462 213.326 337.056 208.008 336.786 202.618C336.516 197.228 334.398 192.095 330.789 188.084C327.18 184.073 322.3 181.428 316.97 180.594C311.64 179.761 306.185 180.789 301.524 183.507L311.189 199.419L293.089 191.587C290.637 195.545 289.407 200.139 289.555 204.793C289.702 209.446 291.22 213.953 293.917 217.747C300.34 216.016 306.967 215.152 313.619 215.178V215.178Z" fill="#030615"/><path d="M174.172 317.583C181.797 317.583 187.979 311.399 187.979 303.771C187.979 296.143 181.797 289.959 174.172 289.959C166.547 289.959 160.365 296.143 160.365 303.771C160.365 311.399 166.547 317.583 174.172 317.583Z" fill="#352D8E"/><path d="M174.172 262.335C181.797 262.335 187.979 256.151 187.979 248.523C187.979 240.895 181.797 234.711 174.172 234.711C166.547 234.711 160.365 240.895 160.365 248.523C160.365 256.151 166.547 262.335 174.172 262.335Z" fill="#352D8E"/><path d="M146.558 289.958C154.183 289.958 160.364 283.774 160.364 276.146C160.364 268.518 154.183 262.334 146.558 262.334C138.932 262.334 132.751 268.518 132.751 276.146C132.751 283.774 138.932 289.958 146.558 289.958Z" fill="#352D8E"/><path d="M208.688 368.91H211.45C257.909 368.91 300.835 335.927 312.598 290.554C313.771 285.844 317.292 283.482 322 283.482C324.415 283.579 326.694 284.624 328.345 286.389C329.996 288.155 330.886 290.499 330.823 292.916C330.612 297.737 329.522 302.479 327.606 306.908C327.939 306.393 328.23 305.853 328.476 305.292C331.969 297.304 333.774 288.679 333.777 279.96C333.777 266.41 324.361 257.571 310.844 257.571C287.276 257.571 282.554 278.151 272.614 300.154C262.3 322.999 243.357 347.709 195.586 347.709C145.951 347.709 94.9487 312.944 107.389 242.253C107.54 241.369 107.665 240.582 107.761 239.85C105.939 248.982 105.014 258.272 105 267.584C105.138 324.491 149.582 367.585 208.688 368.91Z" fill="#352D8E"/></svg>`,
+  dbt:    c => `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="15" height="15"><path fill="#ff694a" d="M22.75135 1.2273975C23.303775 1.75859 23.665 2.459765 23.75 3.224675c0 0.318725 -0.085 0.5312 -0.276225 0.934925 -0.191225 0.4037 -2.549725 4.483275 -3.2509 5.6094 -0.4037 0.658675 -0.616175 1.44485 -0.616175 2.20975 0 0.786175 0.212475 1.5511 0.616175 2.209775 0.701175 1.126125 3.059675 5.226925 3.2509 5.63065C23.665 20.222875 23.75 20.4141 23.75 20.7328c-0.085 0.764925 -0.42495 1.466125 -0.9774 1.976075 -0.5312 0.552425 -1.23235 0.91365 -1.976025 0.977375 -0.318725 0 -0.5312 -0.084975 -0.91365 -0.276225 -0.382475 -0.191225 -4.547025 -2.485975 -5.673175 -3.18715 -0.084975 -0.0425 -0.169975 -0.106225 -0.2762 -0.14875L8.36665 16.780725c0.127475 1.0624 0.594925 2.0823 1.359825 2.825975 0.14875 0.148725 0.2975 0.276225 0.467475 0.4037 -0.1275 0.063725 -0.276225 0.1275 -0.4037 0.212475 -1.12615 0.701175 -5.22695 3.059675 -5.63065 3.2509C3.755875 23.665 3.56465 23.75 3.224675 23.75c-0.76491 -0.085 -1.466085 -0.42495 -1.9760325 -0.9774C0.6962025 22.2414 0.33499 21.54025 0.25 20.775325c0.0212475 -0.318725 0.10624 -0.637425 0.2762225 -0.91365 0.19123 -0.403725 2.5497275 -4.50455 3.2509025 -5.630675 0.403725 -0.658675 0.616175 -1.4236 0.616175 -2.20975 0 -0.786175 -0.21245 -1.5511 -0.616175 -2.209775 -0.701175 -1.1686 -3.0809225 -5.269425 -3.2509025 -5.67315C0.35624 3.8621 0.2712475 3.5434 0.25 3.224675c0.08499 -0.76491 0.424955 -1.466085 0.9773975 -1.9972775C1.75859 0.674955 2.459765 0.33499 3.224675 0.25c0.318725 0.0212475 0.637425 0.10624 0.934925 0.2762225 0.33995 0.1487325 3.335875 1.8910475 4.92945 2.8259525l0.361225 0.212475c0.127475 0.085 0.233725 0.148725 0.318725 0.191225l0.169975 0.106225 5.673125 3.357175c-0.127475 -1.274875 -0.78615 -2.443525 -1.80605 -3.229675 0.1275 -0.063725 0.276225 -0.1275 0.4037 -0.212475 1.12615 -0.701175 5.22695 -3.0809225 5.63065 -3.2509025 0.27625 -0.1699825 0.59495 -0.254975 0.934925 -0.2762225 0.743675 0.08499 1.44485 0.424955 1.976025 0.9773975ZM12.29745 13.5086l1.21115 -1.21115c0.169975 -0.169975 0.169975 -0.424925 0 -0.5949l-1.21115 -1.21115c-0.169975 -0.169975 -0.424925 -0.169975 -0.5949 0l-1.21115 1.21115c-0.169975 0.169975 -0.169975 0.424925 0 0.5949l1.21115 1.21115c0.148725 0.148725 0.424925 0.148725 0.5949 0Z"/></svg>`,
+  sql:    c => `<svg viewBox="0 0 32 32" width="15" height="15" xmlns="http://www.w3.org/2000/svg"><image href="sql.png" x="0" y="0" width="32" height="32"/></svg>`,
+};
+
+/* badge text */
+function bdg(text,fg,bg){ return `<tspan dx="5" style="font-size:7.5px;font-weight:700;fill:${fg};"> ${text}</tspan>`; }
+const B = {
+  KAFKA: bdg('KAFKA',C.kafka),  RW: bdg('RW',C.rw),  'RW MV': bdg('RW',C.rwmv),
+  ICE: bdg('ICE',C.ice), ICEBERG: bdg('ICEBERG',C.ice), PG: bdg('PG',C.pg), MINIO: bdg('MINIO',C.minio),
+  PYTHON: bdg('PYTHON',C.py), SR: bdg('SR',C.sr), 'SR MV': bdg('SR MV',C.sr),
+};
+
+// ═══════════════════════════════════════════════════════════
+//  NODES – positioned by column, rendering data flow L→R
+//  type: 'app' = rounded-rect, 'data' = pill/stadium
+// ═══════════════════════════════════════════════════════════
+
+const NODES = [
+  // DEPLOYMENT LANE (col 2–4, topmost)
+  { id:'sql-defs',        col:2, type:'app',  c:'#06b6d4', logo:L.sql,    lbl:'SQL Definitions',           sub:'SQL schema & views',     lane:'deployment' },
+  { id:'dbt-project',     col:3, type:'app',  c:'#FF694B', logo:L.dbt,   lbl:'Dbt Project',               sub:'StarRocks models',       lane:'deployment' },
+  { id:'dagster-project', col:4, type:'app',  c:C.dag,    logo:L.dag,   lbl:'Dagster Project',           sub:'Orchestration & scheduling', lane:'deployment' },
+
+  // COL 0 – Producer (far left)
+  { id:'producer',        col:0, type:'app',  c:C.py,    logo:L.py,    lbl:'producer.py',               sub:'Python · configurable TPS',     tip:'Generates page_views, cart_events, purchases and pushes to Kafka.', rowOff:1 },
+
+  // COL 1 – Kafka input topics
+  { id:'t-page',          col:1, type:'data', c:C.kafka,  logo:L.kafka, lbl:'page_views',                sub:'Kafka topic',          b:'KAFKA' },
+  { id:'t-cart',          col:1, type:'data', c:C.kafka,  logo:L.kafka, lbl:'cart_events',               sub:'Kafka topic',          b:'KAFKA' },
+  { id:'t-purchase',      col:1, type:'data', c:C.kafka,  logo:L.kafka, lbl:'purchases',                 sub:'Kafka topic',          b:'KAFKA' },
+
+  // COL 2 – StarRocks ingestion (Routine Load, RW-free) 
+  { id:'rl-page',         col:2, type:'data', c:C.sr,     logo:L.sr,    lbl:'page_views_direct',         sub:'Routine Load · 5s batches', b:'SR', rowOff:1, tip:'Routine Load job page_views_load consumes the Kafka topic into the dbt-managed DUPLICATE KEY shell table — no RisingWave in the ingest path. event_time parsed from the ISO 8601 string via str_to_date; batches commit every 5s (StarRocks-enforced floor).' },
+  { id:'rl-cart',         col:2, type:'data', c:C.sr,     logo:L.sr,    lbl:'cart_events_direct',        sub:'Routine Load · 5s batches', b:'SR', rowOff:2 },
+  { id:'rl-purchase',     col:2, type:'data', c:C.sr,     logo:L.sr,    lbl:'purchases_direct',          sub:'Routine Load · 5s batches', b:'SR', rowOff:3 },
+
+  // RW LANE – optional hot path (the app runs without it; dashed box + dashed edges)
+  { id:'rw-src',          col:2, type:'data', c:C.rw,     logo:L.rw,    lbl:'RW Kafka sources',          sub:'src_page/cart/purchase', b:'RW', rowOff:0.5, lane:'ml', tip:'The RisingWave Kafka sources — the ingest half of the optional hot path.' },
+  { id:'rw-mv',           col:3, type:'data', c:C.rw,     logo:L.rw,    lbl:'funnel_summary',            sub:'RW streaming MV · TUMBLE 1 min', b:'RW MV', rowOff:0.5, lane:'ml', tip:'RisingWave continuously-updated 1-minute window aggregate (dbt funnel_summary.sql). The hot branch of /api/query/funnel — read through the risingwave JDBC StarRocks catalog — and the batch-ML source. When RW is down the app serves the RW-free chain instead (response flagged degraded:true).' },
+  { id:'rw-train',        col:4, type:'data', c:C.rw,     logo:L.rw,    lbl:'funnel_training',           sub:'RW MV · + time & lag feats', b:'RW MV', rowOff:0.5, lane:'ml', tip:'Feature MV for batch retraining (sklearn RF + LR). RW down ⇒ retraining pauses; serving continues from the checkpointed models.' },
+
+  // COL 3 – RW-free aggregate view
+  { id:'fs-direct',       col:3, type:'data', c:C.sr,     logo:L.sr,    lbl:'funnel_summary_direct',     sub:'View · RW-free aggregate', b:'SR', rowOff:2, tip:'dbt view over the three *_direct tables — per-minute viewers/carters/purchasers, continuously current (a plain view: no MV, no refresh cycle). The RW-free counterpart of the RW funnel_summary.' },
+
+  // COL 4 – 20s features + RW-free serving chain + expressions
+  { id:'fs-20s',          col:3, type:'data', c:C.sr,     logo:L.sr,    lbl:'funnel_summary_direct_20s', sub:'20s windows · online-ML features', b:'SR', rowOff:1, tip:'20-second-grain sibling of funnel_summary_direct feeding the recency-first online predictor (river_kafka_online) — the active ML serving path.' },
+  { id:'srv-cached',      col:4, type:'data', c:C.sr,     logo:L.sr,    lbl:'funnel_serving_cached_direct', sub:'RW-free serving · hot+cold', b:'SR', rowOff:2, tip:'dashboard_funnel_serving_cached_direct — the RW-free Queries path: frozen mv_unified_funnel_summary (UC cold) + fresh funnel_summary_direct Routine-Load rows, deduped by its cutoff predicate. Serves /api/query/funnel when RW is down (degraded:true).' },
+  { id:'expr',            col:5, type:'app',  c:C.sr,     logo:L.sr,    lbl:'SQL expressions',           sub:'conversion, score, emoji…', rowOff:3, tip:'SR SQL expressions replace the RW Python UDFs — conversion_category, funnel_score, rate_emoji, funnel_health computed inside dashboard_funnel_enriched.' },
+
+  // COL 5 – primary serving + enriched view
+  { id:'srv-primary',     col:5, type:'data', c:C.sr,     logo:L.sr,    lbl:'dashboard_funnel_serving',  sub:'Hot ∪ cold · live at query time', b:'SR', rowOff:1, tip:'Primary Queries path: RW funnel_summary (hot, via the risingwave JDBC catalog) UNION databricks_uc funnel_summary_historical (cold), deduped by a live cutoff. Needs RW up — otherwise the API falls back to funnel_serving_cached_direct.' },
+  { id:'v-enriched',      col:5, type:'data', c:C.sr,     logo:L.sr,    lbl:'dashboard_funnel_enriched', sub:'View · + SQL expressions', b:'SR', rowOff:2, tip:'Reads funnel_serving_cached_direct — always served straight from StarRocks, RW-free even when RW is up. Adds conversion_category, funnel_score, rate_emoji, funnel_health for the Analytics tab.' },
+
+  // COL 7 – external Iceberg countries (join table for Queries)
+  { id:'ice-countries',   col:6, type:'data', c:C.ice,    logo:L.ice,   lbl:'iceberg_countries',         sub:'Databricks UC · via SR catalog', b:'ICEBERG', lane:'ice', tip:'Databricks UC Iceberg table (databricks_uc.sr_poc_external.iceberg_countries on ADLS Gen2), written by the Dagster reference-data asset and read through the databricks_uc StarRocks catalog. Joined by /api/query/funnel (the RW-free fallback joins the local mv_iceberg_countries_cache instead). Survives teardowns.', rowOff:3 },
+
+  // COL 5–6 – ML pipeline
+  { id:'ml-online',       col:5, type:'app',  c:C.ml,     logo:L.ml,    lbl:'Real-Time Learning',        sub:'River · incremental',   tip:'Learns from funnel_summary_direct_20s (recency-first). Checkpoints → MinIO. RW is only a feature-fetch fallback.', lane:'ml' },
+  { id:'ml-train',        col:5, type:'app',  c:C.ml,     logo:L.ml,    lbl:'Batch Training',            sub:'sklearn · RF + LR',     tip:'Batch retraining from RW funnel_training. Models → MinIO.', lane:'ml' },
+  { id:'ml-serving',      col:6, type:'app',  c:C.ml,     logo:L.ml,    lbl:'ML Serving',                sub:'FastAPI · port 8001',   tip:'Dual-mode: batch + online. Auto-reload 60s.', lane:'ml' },
+
+  // ICE LANE – UC cold store (feeds both serving chains)
+  { id:'fs-hist',         col:3, type:'data', c:C.ice,    logo:L.ice,   lbl:'funnel_summary_historical', sub:'UC Iceberg · cold store', b:'ICEBERG', lane:'ice', tip:'databricks_uc.sr_poc_external.funnel_summary_historical on ADLS Gen2 — the cold store of closed 1-minute windows, written by the Dagster funnel_historical_watermark micro-batch (RW-free; replaced the RW Iceberg sink). Read via the databricks_uc catalog; feeds both serving chains.' },
+
+  // COL 8 – Backend API endpoints
+  { id:'api-stream',      col:8, type:'app',  c:C.api,    logo:L.api,   lbl:'/api/funnel/stream',        sub:'SSE real-time', tip:'Consumes the raw topics (page_views, cart_events, purchases) directly and pushes SSE per event batch — per-second latency, no database in this path.' },
+  { id:'api-query',       col:8, type:'app',  c:C.api,    logo:L.api,   lbl:'/api/query/funnel',         sub:'Historical data', tip:'RW up → dashboard_funnel_serving (hot ∪ cold) + iceberg_countries join. RW down → funnel_serving_cached_direct + mv_iceberg_countries_cache (degraded:true). Same endpoint either way.' },
+  { id:'api-enriched',    col:8, type:'app',  c:C.api,    logo:L.api,   lbl:'/api/funnel/enriched',      sub:'Expression metrics' },
+  { id:'api-predict',     col:8, type:'app',  c:C.ml,     logo:L.api,   lbl:'/api/predictions/*',        sub:'ML predictions', lane:'ml' },
+
+  // COL 9 – Frontend tabs (far right, matching API order)
+  { id:'tab-dashboard',   col:9, type:'app',  c:C.fe,     logo:L.fe,    lbl:'📊 Dashboard Tab',          sub:'Real-time funnel metrics', tip:'Live funnel viz, Recharts, SSE, producer controls.' },
+  { id:'tab-queries',     col:9, type:'app',  c:C.fe,     logo:L.fe,    lbl:'🔍 Queries Tab',            sub:'Historical query UI',      tip:'Time-range select, per-min records, aggregates.' },
+  { id:'tab-enriched',    col:9, type:'app',  c:C.fe,     logo:L.fe,    lbl:'✨ Analytics Tab',           sub:'Expression-enriched analytics', tip:'category, score, emoji, health from SR SQL expressions.' },
+  { id:'tab-predictions', col:9, type:'app',  c:C.fe,     logo:L.fe,    lbl:'🔮 Predictions Tab',        sub:'ML predictions & compare', tip:'Next-min predictions, actual vs predicted, history.', lane:'ml' },
+];
+
+// ═══════════════════════════════════════════════════════════
+//  EDGES – [source, target, colour]
+// ═══════════════════════════════════════════════════════════
+const EDGES = [
+  // Deployment dependencies
+  ['sql-defs','dbt-project','#06b6d4'], ['dbt-project','dagster-project','#06b6d4'],
+  // Producer → Kafka: drawn as a single box-level arrow (see Kafka Topics box)
+  // Kafka → SR Routine Loads (RW-free ingest) and → RW sources (optional hot path)
+  ['t-page','rl-page',C.kafka], ['t-cart','rl-cart',C.kafka], ['t-purchase','rl-purchase',C.kafka],
+  ['t-purchase','rw-src',C.kafka,'',1,1],
+  // Routine Loads → RW-free aggregate view
+  ['rl-page','fs-direct',C.sr], ['rl-cart','fs-direct',C.sr], ['rl-purchase','fs-direct',C.sr],
+  // RW hot path (dashed = optional; the app runs without it)
+  ['rw-src','rw-mv',C.rw,'',1], ['rw-mv','rw-train',C.rw,'',1],
+  ['rw-mv','srv-primary',C.rw,'HOT',1], ['rw-train','ml-train',C.rw,'',1],
+  // RW-free serving chain
+  ['fs-direct','fs-20s',C.sr], ['fs-direct','srv-cached',C.sr],
+  // cold store (UC, RW-free) feeds both serving chains
+  ['fs-hist','srv-cached',C.ice], ['fs-hist','srv-primary',C.ice],
+  // serving → API (RW up: primary; RW down: RW-free fallback)
+  ['srv-primary','api-query',C.sr], ['srv-cached','api-query',C.sr], ['ice-countries','api-query',C.ice],
+  // Analytics: cached chain + expressions → enriched view → API
+  ['srv-cached','v-enriched',C.sr], ['expr','v-enriched',C.sr],
+  ['v-enriched','api-enriched',C.sr],
+  // ML flow
+  ['fs-20s','ml-online',C.ml], ['ml-train','ml-serving',C.ml], ['ml-online','ml-serving',C.ml],
+  ['ml-serving','api-predict',C.ml],
+  // real-time path: the API consumes the RAW topics directly (per-event SSE),
+  // bypassing every database
+  ['t-page','api-stream',C.kafka,'',0,1],
+  // API → Frontend tabs
+  ['api-stream','tab-dashboard',C.kafka,'PUSH (SSE)'],
+  ['api-query','tab-queries','#4ade80','PULL'], ['api-predict','tab-predictions','#60a5fa','POLL'],
+  ['api-enriched','tab-enriched','#60a5fa','POLL'],
+];
+
+const COL_LABELS = [
+  '','','Ingestion','',
+  'Realtime Processing & Storage','','','',
+  'Backend','Frontend',
+];
+
+// ═══════════════════════════════════════════════════════════
+//  LAYOUT – Four horizontal lanes: Deployment, Main, ML, Iceberg/External
+// ═══════════════════════════════════════════════════════════
+const LANE_GAP = 60; // vertical gap between lanes
+const numCols = COL_LABELS.length;
+const LANE_NAMES = ['deployment','main','ice','rw','ml','pg'];
+const LANE_LABELS = { deployment:'Deployment', rw:'RisingWave (optional hot path)', ml:'ML Pipeline', pg:'PostgreSQL', ice:'Datalake — Databricks UC catalog' };
+const LANE_COLORS = { deployment:'#06b6d4', rw:C.rw, ml:C.ml, pg:C.pg, ice:C.ice };
+
+// Split nodes into lanes per column
+const lanes = {};
+LANE_NAMES.forEach(l => { lanes[l] = Array.from({length:numCols},()=>[]); });
+NODES.forEach(n => lanes[n.lane||'main'][n.col].push(n));
+
+const colX = [];
+let cx = PAD_X;
+for(let c=0;c<numCols;c++){ colX.push(cx); cx += NODE_W + COL_GAP; }
+// Add extra space between backend (col 8) and frontend (col 9)
+for(let c=9;c<numCols;c++){ colX[c] += 60; }
+const totalW = cx - COL_GAP + PAD_X + 60;
+
+// Compute height for each lane
+function laneColH(laneNodes, includeHdr) {
+  return laneNodes.map(ns => ns.length ? (includeHdr?COL_HDR:0) + ns.length*NODE_H + Math.max(0,ns.length-1)*ROW_GAP : 0);
+}
+const deployColH = laneColH(lanes.deployment, false);
+const rwColH    = laneColH(lanes.rw, false);
+const mainColH = laneColH(lanes.main, true);
+const mlColH   = laneColH(lanes.ml,   false);
+const pgColH   = laneColH(lanes.pg,   false);
+const iceColH  = laneColH(lanes.ice,  false);
+const maxDeployH = Math.max(...deployColH, 0);
+const maxRwH     = Math.max(...rwColH, 0);
+const maxMainH = Math.max(...mainColH, 0);
+const maxMlH   = Math.max(...mlColH, 0);
+const maxPgH   = Math.max(...pgColH, 0);
+const maxIceH  = Math.max(...iceColH, 0);
+
+// Vertical zone positions
+const deployY0 = PAD_Y + 12; // Add extra space below header
+const deployEnd = deployY0 + maxDeployH;
+const mainY0 = maxMainH > 0 ? deployEnd + LANE_GAP : deployEnd;
+const mainEnd = mainY0 + maxMainH;
+const mlY0 = maxMlH > 0 ? mainEnd + LANE_GAP : mainEnd;
+const mlEnd = mlY0 + maxMlH;
+const NARROW_GAP = 50;
+const iceY0 = maxIceH > 0 ? mlEnd + NARROW_GAP : mlEnd;
+const iceEnd = iceY0 + maxIceH;
+const pgY0 = maxPgH > 0 ? iceEnd + NARROW_GAP : iceEnd;
+const pgEnd = pgY0 + maxPgH;
+const totalH = pgEnd + PAD_Y;
+
+const nodeMap = {};
+
+// Position deployment lane nodes (centered vertically within the lane)
+let actualDeployEnd = deployEnd;
+lanes.deployment.forEach((nodes,c) => {
+  const h = deployColH[c];
+  const y0 = deployY0 + (maxDeployH - h)/2;
+  nodes.forEach((n,i) => {
+    n.x = colX[c] + (n.xOff||0);
+    n.y = y0 + i*(NODE_H+ROW_GAP) + (n.rowOff||0)*(NODE_H+ROW_GAP);
+    actualDeployEnd = Math.max(actualDeployEnd, n.y + NODE_H);
+    nodeMap[n.id] = n;
+  });
+});
+
+// Position main lane nodes (top-aligned so row 0 nodes form a straight line)
+let actualMainEnd = mainEnd;
+lanes.main.forEach((nodes,c) => {
+  const y0 = mainY0 + COL_HDR;
+  nodes.forEach((n,i) => {
+    n.x = colX[c] + (n.xOff||0);
+    n.y = y0 + i*(NODE_H+ROW_GAP) + (n.rowOff||0)*(NODE_H+ROW_GAP);
+    actualMainEnd = Math.max(actualMainEnd, n.y + NODE_H);
+    nodeMap[n.id] = n;
+  });
+});
+
+// Recalculate lane positions based on actual deployment and main lane bottoms
+const iceY0Real = maxIceH > 0 ? actualMainEnd + LANE_GAP : actualMainEnd;
+const iceEndReal = iceY0Real + maxIceH;
+const rwY0Real = maxRwH > 0 ? iceEndReal + NARROW_GAP : iceEndReal;
+const rwEndReal = rwY0Real + maxRwH;
+const mlY0Real = maxMlH > 0 ? rwEndReal + LANE_GAP : rwEndReal;
+const mlEndReal = mlY0Real + maxMlH;
+const pgY0Real = maxPgH > 0 ? mlEndReal + NARROW_GAP : mlEndReal;
+const pgEndReal = pgY0Real + maxPgH;
+
+// Position ML lane nodes
+lanes.ml.forEach((nodes,c) => {
+  const h = mlColH[c];
+  const y0 = mlY0Real + (maxMlH - h)/2;
+  nodes.forEach((n,i) => {
+    n.x = colX[c];
+    n.y = y0 + i*(NODE_H+ROW_GAP) + (n.rowOff||0)*(NODE_H+ROW_GAP);
+    nodeMap[n.id] = n;
+  });
+});
+// Position PG lane nodes
+lanes.pg.forEach((nodes,c) => {
+  const h = pgColH[c];
+  const y0 = pgY0Real + (maxPgH - h)/2;
+  nodes.forEach((n,i) => {
+    n.x = colX[c];
+    n.y = y0 + i*(NODE_H+ROW_GAP);
+    nodeMap[n.id] = n;
+  });
+});
+// Position ice lane nodes
+lanes.ice.forEach((nodes,c) => {
+  const h = iceColH[c];
+  const y0 = iceY0Real + (maxIceH - h)/2;
+  nodes.forEach((n,i) => {
+    n.x = colX[c];
+    n.y = y0 + i*(NODE_H+ROW_GAP);
+    nodeMap[n.id] = n;
+  });
+});
+// Position RW lane nodes (centered within the lane; lane sits below the ice band)
+lanes.rw.forEach((nodes,c) => {
+  const h = rwColH[c];
+  const y0 = rwY0Real + (maxRwH - h)/2;
+  nodes.forEach((n,i) => {
+    n.x = colX[c] + (n.xOff||0);
+    n.y = y0 + i*(NODE_H+ROW_GAP);
+    nodeMap[n.id] = n;
+  });
+});
+
+// ═══════════════════════════════════════════════════════════
+//  RENDER SVG
+// ═══════════════════════════════════════════════════════════
+const svg = document.getElementById('archSvg');
+const wrapper = document.querySelector('.svg-wrap');
+const totalHReal = pgEndReal + PAD_Y;
+svg.setAttribute('width', totalW);
+svg.setAttribute('height', totalHReal);
+svg.setAttribute('viewBox',`0 0 ${totalW} ${totalHReal}`);
+
+let S = '';
+
+
+
+// Deployment background highlight (cols 2–4, at the very top)
+{
+  const deployX = colX[2] - COL_GAP/2 + 2;
+  const deployW = (colX[4] + NODE_W + COL_GAP/2 - 2) - deployX;
+  const deployPad = 8;
+  const deployTop = PAD_Y - deployPad - 12;
+  const deployBottom = mainY0 - LANE_GAP/2 - 12;
+  S += `<rect x="${deployX}" y="${deployTop}" width="${deployW}" height="${deployBottom - deployTop}" rx="12" fill="#06b6d440" stroke="#06b6d480" stroke-width="1.5"/>`;
+  S += `<text x="${deployX + deployW/2}" y="${deployTop + 14}" text-anchor="middle" fill="#06b6d4" font-size="10" font-weight="700" letter-spacing=".08em" opacity=".8" style="text-transform:uppercase">DEPLOYMENT</text>`;
+}
+
+// RisingWave optional-hot-path box (dashed; sits left of the ML box in the
+// same band, bottoms aligned)
+{
+  const boxX = colX[2] - COL_GAP/2 + 2;
+  const boxW = (colX[4] + NODE_W + COL_GAP/2 - 2) - boxX;
+  const boxTop = mlY0Real + (NODE_H + ROW_GAP) - 26;
+  const boxBottom = mlEndReal + 10;
+  S += `<rect x="${boxX}" y="${boxTop}" width="${boxW}" height="${boxBottom - boxTop}" rx="12" fill="#3b82f620" stroke="#3b82f680" stroke-width="1.5" stroke-dasharray="7,5"/>`;
+  S += `<text x="${boxX + boxW/2}" y="${boxTop + 12}" text-anchor="middle" fill="#60a5fa" font-size="10" font-weight="700" letter-spacing=".08em" opacity=".8" style="text-transform:uppercase">RisingWave · Optional Hot Path</text>`;
+}
+
+// StarRocks background highlight (cols 2–5) plus the UC Iceberg tables
+// (cols 3 and 6 in the datalake row) read through the databricks_uc catalog
+{
+  const rwX = colX[2] - COL_GAP/2 + 2;
+  const rwW = (colX[6] + NODE_W + COL_GAP/2 - 2) - rwX;
+  const rwPad = 8;
+  const rwTop = mainY0 - rwPad - 12;
+  const rwBottom = maxIceH > 0 ? iceEndReal + 6 : mlY0Real - LANE_GAP/2 - 24;
+  S += `<rect x="${rwX}" y="${rwTop}" width="${rwW}" height="${rwBottom - rwTop}" rx="12" fill="#5eead440" stroke="#14b8a680" stroke-width="1.5"/>`;
+  S += `<text x="${rwX + rwW/2}" y="${rwTop + 14}" text-anchor="middle" fill="#2dd4bf" font-size="10" font-weight="700" letter-spacing=".08em" opacity=".8" style="text-transform:uppercase">StarRocks</text>`;
+
+  // Producer Application box (col 0) — bottom adjusted to center producer.py
+  const prodX = colX[0] - COL_GAP/2 + 2;
+  const prodW = (colX[0] + NODE_W + COL_GAP/2 - 2) - prodX;
+  const prodNodeCenterY = mainY0 + COL_HDR + NODE_H + ROW_GAP + NODE_H/2;
+  const prodBottom = 2 * prodNodeCenterY - rwTop;
+  S += `<rect x="${prodX}" y="${rwTop}" width="${prodW}" height="${prodBottom - rwTop}" rx="12" fill="#fdba7440" stroke="#f59e0b80" stroke-width="1.5"/>`;
+  S += `<text x="${prodX + prodW/2}" y="${rwTop + 14}" text-anchor="middle" fill="#f59e0b" font-size="10" font-weight="700" letter-spacing=".08em" opacity=".8" style="text-transform:uppercase">Producer Application</text>`;
+}
+
+// Kafka Topics box (col 1) — wraps the three raw topics; the producer feeds
+// the box with one arrow instead of fanning to each topic
+{
+  const kX = colX[1] - COL_GAP/2 + 2;
+  const kW = (colX[1] + NODE_W + COL_GAP/2 - 2) - kX;
+  const kNodes = lanes.main[1];
+  const kTop = kNodes[0].y - 26;
+  const kBottom = kNodes[kNodes.length-1].y + NODE_H + 10;
+  S += `<rect x="${kX}" y="${kTop}" width="${kW}" height="${kBottom - kTop}" rx="12" fill="#e74c3c22" stroke="#e74c3c80" stroke-width="1.5"/>`;
+  S += `<text x="${kX + kW/2}" y="${kTop + 12}" text-anchor="middle" fill="#e74c3c" font-size="10" font-weight="700" letter-spacing=".08em" opacity=".8" style="text-transform:uppercase">Kafka Topics</text>`;
+  const px = colX[0] + NODE_W + COL_GAP/2 - 2;
+  const py = nodeMap['producer'].y + NODE_H/2;
+  S += `<path d="M${px},${py} L${kX-2},${py}" stroke="${C.py}" stroke-width="2" fill="none" opacity=".8"/>`;
+  S += `<path d="M${kX},${py} L${kX-7},${py-4} M${kX},${py} L${kX-7},${py+4}" stroke="${C.py}" stroke-width="2" fill="none" opacity=".8"/>`;
+}
+
+// Box-level arrows: the SSE stream and the RW sources consume ALL THREE
+// topics, so they leave the Kafka box itself, not one topic node
+{
+  const gapX = colX[1] + NODE_W + COL_GAP/2 - 2;   // Kafka box right edge (col1/col2 gap)
+  const kNodes = lanes.main[1];
+  const kBottom = kNodes[kNodes.length-1].y + NODE_H + 10;
+  // dashed red drop from the box's bottom center to RW Kafka sources
+  const rw = nodeMap['rw-src'];
+  const ry = rw.y + NODE_H/2;
+  const kcx = kNodes[0].x + NODE_W/2;
+  S += `<path d="M${kcx},${kBottom} L${kcx},${ry} L${rw.x-2},${ry}" stroke="${C.kafka}" stroke-width="1.6" fill="none" opacity=".7" stroke-dasharray="6,4"/>`;
+  S += `<path d="M${rw.x},${ry} L${rw.x-7},${ry-4} M${rw.x},${ry} L${rw.x-7},${ry+4}" stroke="${C.kafka}" stroke-width="1.6" fill="none" opacity=".7"/>`;
+  // solid run to the SSE endpoint
+  const ap = nodeMap['api-stream'];
+  const x1 = gapX, y1 = kNodes[0].y + NODE_H/2, x2 = ap.x, y2 = ap.y + NODE_H/2;
+  const dx = Math.abs(x2-x1), cpx = Math.max(dx*.18,10);
+  S += `<path d="M${x1},${y1} C${x1+cpx},${y1} ${x2-cpx},${y2} ${x2},${y2}" stroke="${C.kafka}" stroke-width="1.6" fill="none" opacity=".72"/>`;
+  S += `<path d="M${x2},${y2} L${x2-5},${y2-3} M${x2},${y2} L${x2-5},${y2+3}" stroke="${C.kafka}" stroke-width="1.6" fill="none" opacity=".72"/>`;
+}
+
+// Arrow from deployment box to StarRocks box
+{
+  const deployX = colX[2] - COL_GAP/2 + 2;
+  const deployW = (colX[4] + NODE_W + COL_GAP/2 - 2) - deployX;
+  const deployTop = PAD_Y - 8 - 12;
+  const deployBottom = mainY0 - LANE_GAP/2 - 12;
+  const rwTop = mainY0 - 8 - 12;
+  const arrowStartX = deployX + deployW;
+  const arrowStartY = deployTop + (deployBottom - deployTop) / 2;
+  const arrowEndX = arrowStartX + 80; // Go right from deployment box
+  const arrowEndY = rwTop;
+  const arrowColor = '#14b8a6'; // StarRocks teal
+  const cornerRadius = 15;
+  const arrowHead = `M${arrowEndX},${arrowEndY} L${arrowEndX-6},${arrowEndY-6} M${arrowEndX},${arrowEndY} L${arrowEndX+6},${arrowEndY-6}`;
+  // Path: right with rounded corner then down
+  S += `<path d="M${arrowStartX},${arrowStartY} L${arrowEndX-cornerRadius},${arrowStartY} Q${arrowEndX},${arrowStartY} ${arrowEndX},${arrowStartY+cornerRadius} L${arrowEndX},${arrowEndY} ${arrowHead}" stroke="${arrowColor}" stroke-width="2" fill="none" opacity=".8"/>`;
+}
+
+
+
+// ML Pipeline background highlight (cols 5–6 in ML lane: Real-Time Learning, ML Training, ML Serving)
+{
+  const mlBoxX = colX[5] - COL_GAP/2 + 2;
+  const mlBoxW = (colX[6] + NODE_W + COL_GAP/2 - 2) - mlBoxX;
+  const mlBoxPad = 10;
+  const mlBoxTop = mlY0Real - mlBoxPad - 28;
+  const mlBoxBottom = mlEndReal + mlBoxPad;
+  S += `<rect id="mlAppBox" class="ml-app-group" x="${mlBoxX}" y="${mlBoxTop}" width="${mlBoxW}" height="${mlBoxBottom - mlBoxTop}" rx="12" fill="#ec489940" stroke="#ec489980" stroke-width="1.5"/>`;
+  S += `<text id="mlAppLabel" class="ml-app-group" x="${mlBoxX + mlBoxW/2}" y="${mlBoxTop + 14}" text-anchor="middle" fill="#ec4899" font-size="10" font-weight="700" letter-spacing=".08em" opacity=".8" style="text-transform:uppercase">ML Application</text>`;
+  // Vertical dashed separator between Training (col 5) and Serving (col 6)
+  const mlSepX = colX[6] - COL_GAP/2;
+  S += `<line class="ml-app-group" x1="${mlSepX}" y1="${mlBoxTop}" x2="${mlSepX}" y2="${mlBoxBottom}" stroke="#ec489960" stroke-width="1" stroke-dasharray="4,6"/>`;
+  // Subheadings
+  const trainCenterX = (mlBoxX + mlSepX) / 2;
+  const serveCenterX = (mlSepX + mlBoxX + mlBoxW) / 2;
+  const subHeadY = mlBoxTop + 26;
+  S += `<text class="ml-app-group" x="${trainCenterX}" y="${subHeadY}" text-anchor="middle" fill="#ec4899" font-size="10" font-weight="700" letter-spacing=".06em" opacity=".6" style="text-transform:uppercase">Training</text>`;
+  S += `<text class="ml-app-group" x="${serveCenterX}" y="${subHeadY}" text-anchor="middle" fill="#ec4899" font-size="10" font-weight="700" letter-spacing=".06em" opacity=".6" style="text-transform:uppercase">Inference</text>`;
+}
+
+// Web Application background highlight (cols 8–9: Backend + Frontend, including ML predictions)
+{
+  const appX = colX[8] - COL_GAP/2 + 2;
+  const appW = (colX[9] + NODE_W + COL_GAP/2 - 2) - appX;
+  const appPad = 8;
+  const appTop = mainY0 - appPad - 12;
+  const appBottom = mlEndReal + appPad + 12;
+  S += `<rect id="webAppBox" class="web-app-group" x="${appX}" y="${appTop}" width="${appW}" height="${appBottom - appTop}" rx="12" fill="#fdba7440" stroke="#f59e0b80" stroke-width="1.5"/>`;
+  S += `<text id="webAppLabel" class="web-app-group" x="${appX + appW/2}" y="${appTop + 14}" text-anchor="middle" fill="#f59e0b" font-size="10" font-weight="700" letter-spacing=".08em" opacity=".8" style="text-transform:uppercase">Web Application</text>`;
+}
+
+// column labels – position at top of whichever lane has content
+COL_LABELS.forEach((label,c) => {
+  if(!label) return; // Skip empty labels
+  const lx = colX[c]+NODE_W/2;
+  let ly;
+  // For StarRocks columns (2-5), always position labels within the StarRocks box
+  if(c >= 2 && c <= 6 && lanes.main[c].length) {
+    ly = mainY0 + 8;
+  } else if(lanes.deployment[c].length) {
+    const h = deployColH[c];
+    ly = deployY0 + (maxDeployH - h)/2 + NODE_H/2;
+  } else if(lanes.main[c].length) {
+    ly = mainY0 + 14;
+  } else if(lanes.ml[c].length) {
+    const h = mlColH[c];
+    ly = mlY0Real + (maxMlH - h)/2 - 6;
+  } else if(lanes.pg[c].length) {
+    const h = pgColH[c];
+    ly = pgY0Real + (maxPgH - h)/2 - 6;
+  } else if(lanes.ice[c].length) {
+    const h = iceColH[c];
+    ly = iceY0Real + (maxIceH - h)/2 - 6;
+  } else {
+    ly = mainY0 + 14;
+  }
+  S += `<text x="${lx}" y="${ly}" text-anchor="middle" fill="#6b7280" font-size="10" font-weight="700" letter-spacing=".06em" style="text-transform:uppercase" data-col-label="${c}">${label}</text>`;
+});
+
+// column separators (only within the StarRocks box, cols 3–5)
+{
+  const rwSepTop = mainY0 - 8 - 12;
+  const rwSepBottom = mlY0Real - LANE_GAP/2 - 12;
+  for(let c=3;c<=5;c++){
+    if(c===4) continue;
+    const lx = colX[c]-COL_GAP/2;
+    S += `<line x1="${lx}" y1="${rwSepTop}" x2="${lx}" y2="${rwSepBottom}" stroke="#1e2130" stroke-width="1" stroke-dasharray="4,6"/>`;
+  }
+}
+
+// lane separators & labels
+function drawLaneSep(yStart, label, color, skipLabel) {
+  const sepY = yStart - NARROW_GAP/2;
+  S += `<line x1="${PAD_X}" y1="${sepY}" x2="${totalW-PAD_X}" y2="${sepY}" stroke="${color}" stroke-width="1.5" stroke-dasharray="6,4"/>`;
+  if(!skipLabel) S += `<text x="${colX[4] + NODE_W - 20}" y="${sepY+16}" text-anchor="start" fill="${color}" font-size="10" font-weight="700" letter-spacing=".08em" style="text-transform:uppercase">${label}</text>`;
+}
+// ML lane separator removed — ML Pipeline box serves as visual boundary
+if(maxIceH > 0) drawLaneSep(iceY0Real, LANE_LABELS.ice, LANE_COLORS.ice);
+if(maxPgH > 0)  drawLaneSep(pgY0Real,  LANE_LABELS.pg,  LANE_COLORS.pg);
+
+// edges – render with data attributes for hover highlighting
+EDGES.forEach(([fid,tid,color,label,dash,hidden],ei) => {
+  const f=nodeMap[fid], t=nodeMap[tid];
+  if(!f||!t||hidden) return;
+  let x1,y1,x2,y2;
+  if(f.col<t.col){
+    x1=f.x+NODE_W; y1=f.y+NODE_H/2; x2=t.x; y2=t.y+NODE_H/2;
+  } else if(f.col>t.col){
+    x1=f.x; y1=f.y+NODE_H/2; x2=t.x+NODE_W; y2=t.y+NODE_H/2;
+  } else {
+    x1=f.x+NODE_W/2; y1=f.y+NODE_H; x2=t.x+NODE_W/2; y2=t.y;
+  }
+  const dx=Math.abs(x2-x1), cpx=Math.max(dx*.18,10);
+  const dirX=x2>x1?1:-1;
+  const arrow = `M${x2},${y2} L${x2-5*dirX},${y2-3} M${x2},${y2} L${x2-5*dirX},${y2+3}`;
+  S += `<path d="M${x1},${y1} C${x1+cpx*dirX},${y1} ${x2-cpx*dirX},${y2} ${x2},${y2} ${arrow}" stroke="${color}" stroke-width="1.6" fill="none" opacity="${dash?0.55:0.72}"${dash?' stroke-dasharray="6,4"':''} class="edge" data-from="${fid}" data-to="${tid}" data-color="${color}"/>`;
+  if(label){
+    const mx=(x1+x2)/2, my=(y1+y2)/2;
+    const lw = label.length * 5 + 10;
+    S += `<rect x="${mx-lw/2}" y="${my-8}" width="${lw}" height="14" rx="3" fill="#1a1d27" stroke="${color}" stroke-width=".8" opacity=".85" class="edge-label" data-from="${fid}" data-to="${tid}"/>`;
+    S += `<text x="${mx}" y="${my+3}" fill="${color}" font-size="8" font-weight="700" text-anchor="middle" opacity=".9" class="edge-label" data-from="${fid}" data-to="${tid}">${label}</text>`;
+  }
+});
+
+// nodes
+function esc(s){ return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
+function mix(h1,h2,t){
+  const p=s=>[parseInt(s.slice(1,3),16),parseInt(s.slice(3,5),16),parseInt(s.slice(5,7),16)];
+  const[a,b]=[p(h1),p(h2)];
+  return '#'+a.map((v,i)=>Math.round(v*(1-t)+b[i]*t).toString(16).padStart(2,'0')).join('');
+}
+
+NODES.forEach(n => {
+  const isData = n.type==='data';
+  const rx = isData ? NODE_H/2 : 10;
+  const bc = mix(n.c,'#2a2d3a',.45);
+
+  // bg
+  S += `<rect x="${n.x}" y="${n.y}" width="${NODE_W}" height="${NODE_H}" rx="${rx}" fill="#1a1d27" stroke="${bc}" stroke-width="1.5" class="nr" data-id="${n.id}"/>`;
+  // accent bar
+  const bx = n.x+(isData?10:1);
+  S += `<rect x="${bx}" y="${n.y+NODE_H*.18}" width="3" height="${NODE_H*.64}" rx="2" fill="${n.c}" data-nid="${n.id}"/>`;
+  // logo
+  S += `<foreignObject x="${n.x+16}" y="${n.y+10}" width="17" height="17" data-nid="${n.id}">${n.logo(n.c)}</foreignObject>`;
+  // label + badge
+  const badgeStr = n.b ? (B[n.b]||'') : '';
+  S += `<text x="${n.x+37}" y="${n.y+21}" fill="#e1e4ed" font-size="11.5" font-weight="600" data-nid="${n.id}">${esc(n.lbl)}${badgeStr}</text>`;
+  // sub
+  S += `<text x="${n.x+37}" y="${n.y+36}" fill="#8b8fa3" font-size="9.5" data-nid="${n.id}">${esc(n.sub)}</text>`;
+  // hover target
+  S += `<rect x="${n.x}" y="${n.y}" width="${NODE_W}" height="${NODE_H}" rx="${rx}" fill="transparent" class="nh" data-id="${n.id}" style="cursor:default"/>`;
+});
+
+svg.innerHTML = S;
+
+// ═══════════════════════════════════════════════════════════
+//  HOVER HIGHLIGHTING – trace upstream & downstream
+// ═══════════════════════════════════════════════════════════
+
+// Build adjacency lists
+const downstream = {}, upstream = {}; // nodeId → Set of nodeIds
+NODES.forEach(n => { downstream[n.id] = new Set(); upstream[n.id] = new Set(); });
+EDGES.forEach(([f,t]) => { if(downstream[f] && upstream[t]){ downstream[f].add(t); upstream[t].add(f); }});
+
+// BFS to collect all connected nodes in a direction
+function traceAll(startId) {
+  const visited = new Set([startId]);
+  // trace downstream
+  let queue = [...downstream[startId] || []];
+  while(queue.length){ const id=queue.shift(); if(!visited.has(id)){ visited.add(id); for(const next of downstream[id]||[]) queue.push(next); }}
+  // trace upstream
+  queue = [...upstream[startId] || []];
+  while(queue.length){ const id=queue.shift(); if(!visited.has(id)){ visited.add(id); for(const prev of upstream[id]||[]) queue.push(prev); }}
+  return visited;
+}
+
+// Collect all edge elements and node elements
+const edgeEls = svg.querySelectorAll('.edge');
+const nodeRects = svg.querySelectorAll('.nr');
+const nodeHovers = svg.querySelectorAll('.nh');
+
+function highlightNode(nodeId) {
+  const connected = traceAll(nodeId);
+  // Dim all nodes
+  nodeRects.forEach(el => {
+    if(connected.has(el.dataset.id)){
+      el.setAttribute('stroke-width','2.5');
+      el.style.filter = 'drop-shadow(0 0 6px rgba(140,150,255,.35))';
+      el.setAttribute('opacity','1');
+    } else {
+      el.setAttribute('opacity','.2');
+      el.style.filter = '';
+    }
+  });
+  // Bold connected edges, keep others visible
+  edgeEls.forEach(el => {
+    const f = el.dataset.from, t = el.dataset.to;
+    if(connected.has(f) && connected.has(t)){
+      el.setAttribute('stroke-width','2.8');
+      el.setAttribute('opacity','.95');
+    } else {
+      el.setAttribute('stroke-width','1.2');
+      el.setAttribute('opacity','.35');
+    }
+  });
+  svg.querySelectorAll('.edge-label').forEach(el => {
+    const f = el.dataset.from, t = el.dataset.to;
+    if(connected.has(f) && connected.has(t)){
+      el.setAttribute('opacity', el.tagName==='rect' ? '.85' : '.9');
+    } else {
+      el.setAttribute('opacity','.15');
+    }
+  });
+  // Dim text/elements associated with non-connected nodes
+  svg.querySelectorAll('text[data-nid]').forEach(el => {
+    el.setAttribute('opacity', connected.has(el.dataset.nid) ? '1' : '.15');
+  });
+  svg.querySelectorAll('foreignObject[data-nid]').forEach(el => {
+    el.setAttribute('opacity', connected.has(el.dataset.nid) ? '1' : '.15');
+  });
+  svg.querySelectorAll('rect[data-nid]').forEach(el => {
+    if(el.classList.contains('nr') || el.classList.contains('nh')) return;
+    el.setAttribute('opacity', connected.has(el.dataset.nid) ? '1' : '.15');
+  });
+}
+
+function clearHighlight() {
+  nodeRects.forEach(el => {
+    el.setAttribute('stroke-width','1.5');
+    el.setAttribute('opacity','1');
+    el.style.filter = '';
+  });
+  edgeEls.forEach(el => {
+    el.setAttribute('stroke-width','1.6');
+    el.setAttribute('opacity','.72');
+  });
+  svg.querySelectorAll('.edge-label').forEach(el => {
+    el.setAttribute('opacity', el.tagName==='rect' ? '.85' : '.9');
+  });
+  svg.querySelectorAll('text[data-nid]').forEach(el => el.setAttribute('opacity','1'));
+  svg.querySelectorAll('foreignObject[data-nid]').forEach(el => el.setAttribute('opacity','1'));
+  svg.querySelectorAll('rect[data-nid]').forEach(el => {
+    if(el.classList.contains('nr') || el.classList.contains('nh')) return;
+    el.setAttribute('opacity','1');
+  });
+}
+
+// tooltip + highlight
+const tip = document.getElementById('archTooltip');
+const tipMap = {}; NODES.forEach(n=>{ if(n.tip) tipMap[n.id]=n.tip; });
+nodeHovers.forEach(el => {
+  el.addEventListener('mouseenter', () => {
+    const id = el.dataset.id;
+    highlightNode(id);
+    const t = tipMap[id]; if(t){ tip.textContent = t; tip.style.display='block'; }
+  });
+  el.addEventListener('mousemove', e => {
+    tip.style.left=(e.clientX+14)+'px'; tip.style.top=(e.clientY-10)+'px';
+  });
+  el.addEventListener('mouseleave', () => {
+    clearHighlight();
+    tip.style.display='none';
+  });
+});
+
+
+// ═══════════════════════════════════════════════════════════
+//  DRAG TO PAN – click empty space and drag to scroll (all directions)
+// ═══════════════════════════════════════════════════════════
+
+let isDragging = false;
+let dragStartX = 0;
+let dragStartY = 0;
+let dragScrollLeft = 0;
+let dragScrollTop = 0;
+
+function startDrag(e, target) {
+  isDragging = true;
+  dragStartX = e.clientX;
+  dragStartY = e.clientY;
+  dragScrollLeft = wrapper.scrollLeft;
+  dragScrollTop = wrapper.scrollTop;
+  target.style.cursor = 'grabbing';
+  e.preventDefault();
+}
+
+function onMouseMove(e) {
+  if (!isDragging) return;
+  const dx = e.clientX - dragStartX;
+  const dy = e.clientY - dragStartY;
+  wrapper.scrollLeft = dragScrollLeft - dx;
+  wrapper.scrollTop = dragScrollTop - dy;
+}
+
+function onMouseUp() {
+  if (isDragging) {
+    isDragging = false;
+    wrapper.style.cursor = '';
+    svg.style.cursor = '';
+  }
+}
+
+// Enable grab cursor on wrapper
+wrapper.style.cursor = 'grab';
+
+// Mouse events on wrapper (empty space)
+wrapper.addEventListener('mousedown', e => {
+  if (e.target === wrapper || e.target === svg) {
+    startDrag(e, wrapper);
+  }
+});
+
+// Mouse events on SVG background (but not on interactive elements)
+svg.addEventListener('mousedown', e => {
+  // Allow drag if clicking on SVG background, lane separators, or non-interactive elements
+  const isInteractive = e.target.classList.contains('nh') || 
+                        e.target.tagName === 'text' || 
+                        e.target.tagName === 'foreignObject' ||
+                        e.target.closest('foreignObject');
+  if (!isInteractive && (e.target === svg || e.target.tagName === 'rect' || e.target.tagName === 'path')) {
+    startDrag(e, svg);
+  }
+});
+
+document.addEventListener('mousemove', onMouseMove);
+document.addEventListener('mouseup', onMouseUp);
+</script>
+</body>
+</html>
