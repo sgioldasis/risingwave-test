@@ -167,16 +167,16 @@ const NODES = [
   { id:'rw-train',        col:4, type:'data', c:C.rw,     logo:L.rw,    lbl:'funnel_training',           sub:'RW MV · + time & lag feats', b:'RW MV', rowOff:0.5, lane:'ml', tip:'Feature MV for batch retraining (sklearn RF + LR). RW down ⇒ retraining pauses; serving continues from the checkpointed models.' },
 
   // COL 3 – RW-free aggregate view
-  { id:'fs-direct',       col:3, type:'data', c:C.sr,     logo:L.sr,    lbl:'funnel_summary_direct',     sub:'View · RW-free aggregate', b:'SR', rowOff:2, tip:'dbt view over the three *_direct tables — per-minute viewers/carters/purchasers, continuously current (a plain view: no MV, no refresh cycle). The RW-free counterpart of the RW funnel_summary.' },
+  { id:'fs-direct',       col:3, type:'data', c:C.sr,     logo:L.sr,    lbl:'funnel_summary_direct',     sub:'View · RW-free aggregate', b:'SR', rowOff:1, tip:'dbt view over the three *_direct tables — per-minute viewers/carters/purchasers, continuously current (a plain view: no MV, no refresh cycle). The RW-free counterpart of the RW funnel_summary.' },
 
   // COL 4 – 20s features + RW-free serving chain + expressions
-  { id:'fs-20s',          col:3, type:'data', c:C.sr,     logo:L.sr,    lbl:'funnel_summary_direct_20s', sub:'20s windows · online-ML features', b:'SR', rowOff:1, tip:'20-second-grain sibling of funnel_summary_direct feeding the recency-first online predictor (river_kafka_online) — the active ML serving path.' },
+  { id:'fs-20s',          col:3, type:'data', c:C.sr,     logo:L.sr,    lbl:'funnel_summary_direct_20s', sub:'20s windows · online-ML features', b:'SR', rowOff:3, tip:'20-second-grain sibling of funnel_summary_direct feeding the recency-first online predictor (river_kafka_online) — the active ML serving path.' },
   { id:'srv-cached',      col:4, type:'data', c:C.sr,     logo:L.sr,    lbl:'funnel_serving_cached_direct', sub:'RW-free serving · hot+cold', b:'SR', rowOff:1, tip:'dashboard_funnel_serving_cached_direct — the RW-free Queries path: frozen mv_unified_funnel_summary (UC cold) + fresh funnel_summary_direct Routine-Load rows, deduped by its cutoff predicate. Serves /api/query/funnel when RW is down (degraded:true).' },
-  { id:'expr',            col:5, type:'app',  c:C.sr,     logo:L.sr,    lbl:'SQL expressions',           sub:'conversion, score, emoji…', rowOff:3, tip:'SR SQL expressions replace the RW Python UDFs — conversion_category, funnel_score, rate_emoji, funnel_health computed inside dashboard_funnel_enriched.' },
+  { id:'expr',            col:5, type:'app',  c:C.sr,     logo:L.sr,    lbl:'SQL expressions',           sub:'conversion, score, emoji…', rowOff:4, tip:'SR SQL expressions replace the RW Python UDFs — conversion_category, funnel_score, rate_emoji, funnel_health computed inside dashboard_funnel_enriched.' },
 
   // COL 5 – primary serving + enriched view
   { id:'srv-primary',     col:5, type:'data', c:C.sr,     logo:L.sr,    lbl:'dashboard_funnel_serving',  sub:'Hot ∪ cold · live at query time', b:'SR', rowOff:1, tip:'Primary Queries path: RW funnel_summary (hot, via the risingwave JDBC catalog) UNION databricks_uc funnel_summary_historical (cold), deduped by a live cutoff. Needs RW up — otherwise the API falls back to funnel_serving_cached_direct.' },
-  { id:'v-enriched',      col:5, type:'data', c:C.sr,     logo:L.sr,    lbl:'dashboard_funnel_enriched', sub:'View · + SQL expressions', b:'SR', rowOff:2, tip:'Reads funnel_serving_cached_direct — always served straight from StarRocks, RW-free even when RW is up. Adds conversion_category, funnel_score, rate_emoji, funnel_health for the Analytics tab.' },
+  { id:'v-enriched',      col:5, type:'data', c:C.sr,     logo:L.sr,    lbl:'dashboard_funnel_enriched', sub:'View · + SQL expressions', b:'SR', rowOff:1, tip:'Reads funnel_serving_cached_direct — always served straight from StarRocks, RW-free even when RW is up. Adds conversion_category, funnel_score, rate_emoji, funnel_health for the Analytics tab.' },
 
   // COL 7 – external Iceberg countries (join table for Queries)
   { id:'ice-countries',   col:6, type:'data', c:C.ice,    logo:L.ice,   lbl:'iceberg_countries',         sub:'Databricks UC · via SR catalog', b:'ICEBERG', lane:'ice', tip:'Databricks UC Iceberg table (databricks_uc.sr_poc_external.iceberg_countries on ADLS Gen2), written by the Dagster reference-data asset and read through the databricks_uc StarRocks catalog. Joined by /api/query/funnel (the RW-free fallback joins the local mv_iceberg_countries_cache instead). Survives teardowns.', rowOff:3 },
@@ -584,7 +584,10 @@ EDGES.forEach(([fid,tid,color,label,dash,hidden],ei) => {
   const arrow = x1===x2
     ? `M${x2},${y2} L${x2-5},${y2+(y2>y1?-6:6)} M${x2},${y2} L${x2+5},${y2+(y2>y1?-6:6)}`
     : `M${x2},${y2} L${x2-5*dirX},${y2-3} M${x2},${y2} L${x2-5*dirX},${y2+3}`;
-  S += `<path d="M${x1},${y1} C${x1+cpx*dirX},${y1} ${x2-cpx*dirX},${y2} ${x2},${y2} ${arrow}" stroke="${color}" stroke-width="1.6" fill="none" opacity="${dash?0.55:0.72}"${dash?' stroke-dasharray="6,4"':''} class="edge" data-from="${fid}" data-to="${tid}" data-color="${color}"/>`;
+  const path = x1===x2
+    ? `M${x1},${y1} L${x2},${y2} ${arrow}`
+    : `M${x1},${y1} C${x1+cpx*dirX},${y1} ${x2-cpx*dirX},${y2} ${x2},${y2} ${arrow}`;
+  S += `<path d="${path}" stroke="${color}" stroke-width="1.6" fill="none" opacity="${dash?0.55:0.72}"${dash?' stroke-dasharray="6,4"':''} class="edge" data-from="${fid}" data-to="${tid}" data-color="${color}"/>`;
   if(label){
     const mx=(x1+x2)/2, my=(y1+y2)/2;
     const lw = label.length * 5 + 10;
