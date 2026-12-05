@@ -171,7 +171,7 @@ const NODES = [
 
   // COL 4 – 20s features + RW-free serving chain + expressions
   { id:'fs-20s',          col:3, type:'data', c:C.sr,     logo:L.sr,    lbl:'funnel_summary_direct_20s', sub:'20s windows · online-ML features', b:'SR', rowOff:1, tip:'20-second-grain sibling of funnel_summary_direct feeding the recency-first online predictor (river_kafka_online) — the active ML serving path.' },
-  { id:'srv-cached',      col:4, type:'data', c:C.sr,     logo:L.sr,    lbl:'funnel_serving_cached_direct', sub:'RW-free serving · hot+cold', b:'SR', rowOff:2, tip:'dashboard_funnel_serving_cached_direct — the RW-free Queries path: frozen mv_unified_funnel_summary (UC cold) + fresh funnel_summary_direct Routine-Load rows, deduped by its cutoff predicate. Serves /api/query/funnel when RW is down (degraded:true).' },
+  { id:'srv-cached',      col:4, type:'data', c:C.sr,     logo:L.sr,    lbl:'funnel_serving_cached_direct', sub:'RW-free serving · hot+cold', b:'SR', rowOff:1, tip:'dashboard_funnel_serving_cached_direct — the RW-free Queries path: frozen mv_unified_funnel_summary (UC cold) + fresh funnel_summary_direct Routine-Load rows, deduped by its cutoff predicate. Serves /api/query/funnel when RW is down (degraded:true).' },
   { id:'expr',            col:5, type:'app',  c:C.sr,     logo:L.sr,    lbl:'SQL expressions',           sub:'conversion, score, emoji…', rowOff:3, tip:'SR SQL expressions replace the RW Python UDFs — conversion_category, funnel_score, rate_emoji, funnel_health computed inside dashboard_funnel_enriched.' },
 
   // COL 5 – primary serving + enriched view
@@ -190,16 +190,16 @@ const NODES = [
   { id:'fs-hist',         col:3, type:'data', c:C.ice,    logo:L.ice,   lbl:'funnel_summary_historical', sub:'UC Iceberg · cold store', b:'ICEBERG', lane:'ice', tip:'databricks_uc.sr_poc_external.funnel_summary_historical on ADLS Gen2 — the cold store of closed 1-minute windows, written by the Dagster funnel_historical_watermark micro-batch (RW-free; replaced the RW Iceberg sink). Read via the databricks_uc catalog; feeds both serving chains.' },
 
   // COL 8 – Backend API endpoints
-  { id:'api-stream',      col:8, type:'app',  c:C.api,    logo:L.api,   lbl:'/api/funnel/stream',        sub:'SSE real-time', tip:'Consumes the raw topics (page_views, cart_events, purchases) directly and pushes SSE per event batch — per-second latency, no database in this path.' },
-  { id:'api-query',       col:8, type:'app',  c:C.api,    logo:L.api,   lbl:'/api/query/funnel',         sub:'Historical data', tip:'RW up → dashboard_funnel_serving (hot ∪ cold) + iceberg_countries join. RW down → funnel_serving_cached_direct + mv_iceberg_countries_cache (degraded:true). Same endpoint either way.' },
-  { id:'api-enriched',    col:8, type:'app',  c:C.api,    logo:L.api,   lbl:'/api/funnel/enriched',      sub:'Expression metrics' },
-  { id:'api-predict',     col:8, type:'app',  c:C.ml,     logo:L.api,   lbl:'/api/predictions/*',        sub:'ML predictions', lane:'ml' },
+  { id:'api-stream',      col:7, type:'app',  c:C.api,    logo:L.api,   lbl:'/api/funnel/stream',        sub:'SSE real-time', tip:'Consumes the raw topics (page_views, cart_events, purchases) directly and pushes SSE per event batch — per-second latency, no database in this path.' },
+  { id:'api-query',       col:7, type:'app',  c:C.api,    logo:L.api,   lbl:'/api/query/funnel',         sub:'Historical data', tip:'RW up → dashboard_funnel_serving (hot ∪ cold) + iceberg_countries join. RW down → funnel_serving_cached_direct + mv_iceberg_countries_cache (degraded:true). Same endpoint either way.' },
+  { id:'api-enriched',    col:7, type:'app',  c:C.api,    logo:L.api,   lbl:'/api/funnel/enriched',      sub:'Expression metrics' },
+  { id:'api-predict',     col:7, type:'app',  c:C.ml,     logo:L.api,   lbl:'/api/predictions/*',        sub:'ML predictions', lane:'ml' },
 
   // COL 9 – Frontend tabs (far right, matching API order)
-  { id:'tab-dashboard',   col:9, type:'app',  c:C.fe,     logo:L.fe,    lbl:'📊 Dashboard Tab',          sub:'Real-time funnel metrics', tip:'Live funnel viz, Recharts, SSE, producer controls.' },
-  { id:'tab-queries',     col:9, type:'app',  c:C.fe,     logo:L.fe,    lbl:'🔍 Queries Tab',            sub:'Historical query UI',      tip:'Time-range select, per-min records, aggregates.' },
-  { id:'tab-enriched',    col:9, type:'app',  c:C.fe,     logo:L.fe,    lbl:'✨ Analytics Tab',           sub:'Expression-enriched analytics', tip:'category, score, emoji, health from SR SQL expressions.' },
-  { id:'tab-predictions', col:9, type:'app',  c:C.fe,     logo:L.fe,    lbl:'🔮 Predictions Tab',        sub:'ML predictions & compare', tip:'Next-min predictions, actual vs predicted, history.', lane:'ml' },
+  { id:'tab-dashboard',   col:8, type:'app',  c:C.fe,     logo:L.fe,    lbl:'📊 Dashboard Tab',          sub:'Real-time funnel metrics', tip:'Live funnel viz, Recharts, SSE, producer controls.' },
+  { id:'tab-queries',     col:8, type:'app',  c:C.fe,     logo:L.fe,    lbl:'🔍 Queries Tab',            sub:'Historical query UI',      tip:'Time-range select, per-min records, aggregates.' },
+  { id:'tab-enriched',    col:8, type:'app',  c:C.fe,     logo:L.fe,    lbl:'✨ Analytics Tab',           sub:'Expression-enriched analytics', tip:'category, score, emoji, health from SR SQL expressions.' },
+  { id:'tab-predictions', col:8, type:'app',  c:C.fe,     logo:L.fe,    lbl:'🔮 Predictions Tab',        sub:'ML predictions & compare', tip:'Next-min predictions, actual vs predicted, history.', lane:'ml' },
 ];
 
 // ═══════════════════════════════════════════════════════════
@@ -240,8 +240,8 @@ const EDGES = [
 
 const COL_LABELS = [
   '','','Ingestion','',
-  'Realtime Processing & Storage','','','',
-  'Backend','Frontend',
+  'Realtime Processing & Storage','','Backend',
+  'Frontend','',
 ];
 
 // ═══════════════════════════════════════════════════════════
@@ -262,7 +262,7 @@ const colX = [];
 let cx = PAD_X;
 for(let c=0;c<numCols;c++){ colX.push(cx); cx += NODE_W + COL_GAP; }
 // Add extra space between backend (col 8) and frontend (col 9)
-for(let c=9;c<numCols;c++){ colX[c] += 60; }
+for(let c=8;c<numCols;c++){ colX[c] += 60; }
 const totalW = cx - COL_GAP + PAD_X + 60;
 
 // Compute height for each lane
@@ -508,8 +508,8 @@ let S = '';
 
 // Web Application background highlight (cols 8–9: Backend + Frontend, including ML predictions)
 {
-  const appX = colX[8] - COL_GAP/2 + 2;
-  const appW = (colX[9] + NODE_W + COL_GAP/2 - 2) - appX;
+  const appX = colX[7] - COL_GAP/2 + 2;
+  const appW = (colX[8] + NODE_W + COL_GAP/2 - 2) - appX;
   const appPad = 8;
   const appTop = mainY0 - appPad - 12;
   const appBottom = mlEndReal + appPad + 12;
@@ -580,7 +580,10 @@ EDGES.forEach(([fid,tid,color,label,dash,hidden],ei) => {
   }
   const dx=Math.abs(x2-x1), cpx=Math.max(dx*.18,10);
   const dirX=x2>x1?1:-1;
-  const arrow = `M${x2},${y2} L${x2-5*dirX},${y2-3} M${x2},${y2} L${x2-5*dirX},${y2+3}`;
+  // same-column (vertical) edges: orient the head along y, not x
+  const arrow = x1===x2
+    ? `M${x2},${y2} L${x2-5},${y2+(y2>y1?-6:6)} M${x2},${y2} L${x2+5},${y2+(y2>y1?-6:6)}`
+    : `M${x2},${y2} L${x2-5*dirX},${y2-3} M${x2},${y2} L${x2-5*dirX},${y2+3}`;
   S += `<path d="M${x1},${y1} C${x1+cpx*dirX},${y1} ${x2-cpx*dirX},${y2} ${x2},${y2} ${arrow}" stroke="${color}" stroke-width="1.6" fill="none" opacity="${dash?0.55:0.72}"${dash?' stroke-dasharray="6,4"':''} class="edge" data-from="${fid}" data-to="${tid}" data-color="${color}"/>`;
   if(label){
     const mx=(x1+x2)/2, my=(y1+y2)/2;
