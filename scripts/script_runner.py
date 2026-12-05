@@ -2164,8 +2164,14 @@ async def main():
         print("Press Ctrl+C to stop the server")
         print("=" * 60)
         
-        # Open browser automatically
-        webbrowser.open('http://localhost:4001')
+        # Open the browser only when asked (--open): default is silent, the
+        # URL is bookmarked. Note: with Zen as default browser the open lands
+        # in a new window (upstream zen-browser/desktop#10409), another reason
+        # not to open by default.
+        if '--open' in sys.argv or os.environ.get('SCRIPT_RUNNER_OPEN') == '1':
+            webbrowser.open('http://localhost:4001')
+        else:
+            print("(pass --open to auto-open the browser)")
         
         # Keep alive
         while True:

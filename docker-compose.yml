@@ -840,6 +840,32 @@ services:
     networks:
       - iceberg_net
 
+  # CloudBeaver Community (web DB client, DBeaver's web edition): pgweb-style
+  # browser UI for the StarRocks FE (MySQL protocol :9030) — schema tree,
+  # table data, SQL editor. One-time setup (admin user + the three demo
+  # connections) is automated by scripts/setup_cloudbeaver.py, which the demo
+  # scripts run after compose up. The bind-mounted initial-data.conf works
+  # around two dbeaver/cloudbeaver:latest quirks (26.3.0, pulled 2026-12-05):
+  # its stock file pre-creates a team with subjectId "admin" which collides
+  # with the setup flow ("User or team 'admin' already exists"), and the admin
+  # user's rights come from a seeded team anyway. Do NOT add a team with
+  # subjectId "admin" — see the setup script's docstring.
+  cloudbeaver:
+    image: "dbeaver/cloudbeaver:latest"
+    container_name: cloudbeaver
+    ports:
+      - "8978:8978"
+    volumes:
+      - "./cloudbeaver/initial-data.conf:/opt/cloudbeaver/conf/initial-data.conf:ro"
+      - "cloudbeaver-data:/opt/cloudbeaver/workspace"
+    deploy:
+      resources:
+        limits:
+          memory: 1G
+    restart: always
+    networks:
+      - iceberg_net
+
   # One-shot: runs DB migrations and creates a non-interactive admin with a
   # KNOWN password set via env vars here -- deliberately avoiding Metabase's
   # interactive-setup-wizard-then-forgot-it failure mode. Metadata (users,
@@ -1520,6 +1546,8 @@ volumes:
   grafana-0:
     external: false
   superset-home:
+    external: false
+  cloudbeaver-data:
     external: false
   hms_derby:
     external: false

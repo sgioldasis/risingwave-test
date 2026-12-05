@@ -48,8 +48,9 @@ else
     exit 1
 fi
 
-echo "Launching with: $RUNNER_CMD"
-nohup bash -lc "$RUNNER_CMD" >"$LOG_FILE" 2>&1 &
+echo "Launching with: $RUNNER_CMD $*"
+# Forward args (e.g. --open) to script_runner.py.
+nohup bash -lc "$RUNNER_CMD $*" >"$LOG_FILE" 2>&1 &
 NEW_PID=$!
 
 is_port_open() {

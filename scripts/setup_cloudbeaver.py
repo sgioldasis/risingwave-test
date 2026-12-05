@@ -1,0 +1,150 @@
+#!/usr/bin/env python3
+"""Bootstrap CloudBeaver (localhost:8978) for the demo stack, idempotently.
+
+CloudBeaver Community 26.3 seeds nothing usable from its config files on its
+own (initial-data.conf only seeds teams; initial-data-sources.conf is ignored),
+and the first-run wizard creates the admin interactively. This script does the
+equivalent over the GraphQL API so a fresh stack needs no manual steps:
+
+  1. If the server is still in configuration mode (fresh workspace DB), finish
+     the setup the same way the wizard does: configureServer() creates the
+     admin user (admin / Sr_poc_admin_2026). The admin's rights come from the
+     seeded "administrators" team (see cloudbeaver/initial-data.conf, mounted
+     by docker-compose.yml) — the team's subjectId must NOT be "admin", or the
+     setup flow collides with itself ("User or team 'admin' already exists").
+  2. Log in (the API expects the client-side password hash: MD5 uppercase hex,
+     exactly what the web app sends) and create the demo connections —
+     StarRocks and RisingWave always, plus the host machine's devbox Postgres
+     when the repo's .env has credentials for it — unless they already exist.
+
+Stdlib only — run with any python3. Non-fatal by design: callers warn and move
+on if this fails, the UI stays manually usable either way.
+"""
+
+import hashlib
+import json
+import sys
+import time
+import urllib.request
+
+GQL_URL = "http://localhost:8978/api/gql/"
+ADMIN_USER = "admin"
+ADMIN_PASSWORD = "Sr_poc_admin_2026"
+
+# driverId comes from CloudBeaver's own driverList query (the "mysql_mysql8" /
+# "postgresql-jdbc" ids from the docs/older versions don't exist in 26.3).
+# The host Postgres entry mirrors pgweb's old role (the devbox instance on
+# localhost:5432, reached from the container via OrbStack's host alias); it is
+# created opportunistically from .env credentials and skipped if they are absent.
+CONNECTIONS = [
+    {"name": "StarRocks", "driverId": "mysql:mysql8",
+     "host": "starrocks", "port": "9030",
+     "credentials": {"userName": "root", "password": ""}},
+    {"name": "RisingWave", "driverId": "postgresql:postgres-jdbc",
+     "host": "frontend-node-0", "port": "4566", "databaseName": "dev",
+     "credentials": {"userName": "root", "password": ""}},
+]
+
+
+SESSION_COOKIES = None
+
+
+def gql(query, variables=None):
+    global SESSION_COOKIES
+    body = json.dumps({"query": query, "variables": variables or {}}).encode()
+    headers = {"Content-Type": "application/json"}
+    if SESSION_COOKIES:
+        headers["Cookie"] = SESSION_COOKIES
+    req = urllib.request.Request(GQL_URL, body, headers)
+    resp = urllib.request.urlopen(req, timeout=30)
+    set_cookie = resp.headers.get("Set-Cookie")
+    if set_cookie:
+        SESSION_COOKIES = set_cookie.split(";")[0]
+    data = json.loads(resp.read())
+    errors = data.get("errors")
+    if errors:
+        raise RuntimeError(errors[0].get("message", str(errors)))
+    return data["data"]
+
+
+def api_password(password):
+    # The web app hashes the login password client-side (MD5 uppercase hex);
+    # the API expects the same value, not the plain password.
+    return hashlib.md5(password.encode()).hexdigest().upper()
+
+
+def local_postgres_connection():
+    """The devbox Postgres on the host (machine-specific, like pgweb was).
+
+    Read from the repo's .env (POSTGRES_USER/PASSWORD/DB); returns None when
+    they are absent so the script just skips this connection.
+    """
+    env = {}
+    try:
+        for line in open(".env"):
+            line = line.strip()
+            if line and not line.startswith("#") and "=" in line:
+                key, value = line.split("=", 1)
+                env[key.strip()] = value.strip().strip('"').strip("'")
+    except OSError:
+        return None
+    if "POSTGRES_PASSWORD" not in env:
+        return None
+    return {"name": "Local Postgres (host)", "driverId": "postgresql:postgres-jdbc",
+            "host": "host.docker.internal", "port": env.get("POSTGRES_PORT", "5432"),
+            "databaseName": env.get("POSTGRES_DB", "postgres"),
+            "credentials": {"userName": env.get("POSTGRES_USER", "postgres"),
+                            "password": env["POSTGRES_PASSWORD"]}}
+
+
+def main():
+    # Wait for the server (Java boot takes ~20-30s after container start).
+    for attempt in range(45):
+        try:
+            data = gql("query { serverConfig { configurationMode } }")
+            break
+        except Exception:
+            if attempt == 44:
+                print("⚠️  CloudBeaver did not answer on :8978 — check docker logs cloudbeaver")
+                return 1
+            time.sleep(2)
+    else:
+        return 1
+
+    cookies = None
+    if data["serverConfig"]["configurationMode"]:
+        print("   fresh workspace: creating admin user via configureServer")
+        gql("query($c: ServerConfigInput!) { configureServer(configuration: $c) }",
+            {"c": {"serverName": "risingwave-test-demo",
+                   "adminName": ADMIN_USER, "adminPassword": ADMIN_PASSWORD}})
+
+    gql("query($creds: Object!) { authLogin(provider: \"local\", credentials: $creds) { userTokens { userId } } }",
+        {"creds": {"user": ADMIN_USER, "password": api_password(ADMIN_PASSWORD)}})
+
+    conns = {c["name"]: c["id"] for c in gql("query { userConnections { id name } }")["userConnections"]}
+    wanted = CONNECTIONS + [c for c in [local_postgres_connection()] if c]
+    for conn in wanted:
+        if conn["name"] not in conns:
+            gql("mutation($c: ConnectionConfig!) { createConnection(config: $c) { id name } }", {"c": conn})
+            print(f"   connection created: {conn['name']}")
+        else:
+            print(f"   connection already present: {conn['name']}")
+
+    # createConnection alone does not reliably persist empty-password
+    # credentials (observed on 26.3.0: credentialsSaved stayed false, so the
+    # UI kept prompting). Re-save via updateConnection, which does stick.
+    state = {c["name"]: c for c in gql(
+        "query { userConnections { id name credentialsSaved authNeeded } }")["userConnections"]}
+    for conn in wanted:
+        s = state.get(conn["name"])
+        if not s or s["credentialsSaved"] and not s["authNeeded"]:
+            continue
+        cfg = {**conn, "saveCredentials": True, "connectionId": s["id"]}
+        gql("mutation($c: ConnectionConfig!) { updateConnection(config: $c) { id name } }", {"c": cfg})
+        print(f"   credentials saved: {conn['name']}")
+    print("✅ CloudBeaver ready (http://localhost:8978, admin / Sr_poc_admin_2026)")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

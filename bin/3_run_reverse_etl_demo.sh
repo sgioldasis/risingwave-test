@@ -20,7 +20,7 @@
 PORT=${PORT:-4002}
 
 echo "=== Starting the demo's containers + the StarRocks serving stack ==="
-DEMO_SERVICES="redpanda kafka-connect meta-node-0 compute-node-0 frontend-node-0 compactor-0 compactor-1 dagster-webserver dagster-daemon starrocks starrocks-cn starrocks-init hms"
+DEMO_SERVICES="redpanda kafka-connect meta-node-0 compute-node-0 frontend-node-0 compactor-0 compactor-1 dagster-webserver dagster-daemon starrocks starrocks-cn starrocks-init hms cloudbeaver"
 if ! docker compose up -d $DEMO_SERVICES; then
     echo "❌ Container start failed — are the images built? Run ./bin/1_up.sh once" \
          "on a working network (VPN off) to build/pull them, then retry." >&2
@@ -77,7 +77,16 @@ echo "=== Recovering demo state (everything the demo needs) ==="
 # the top of 2_recover_demo_state.sh.
 ./bin/2_recover_demo_state.sh full
 
+# CloudBeaver (StarRocks web UI, :8978): finish its one-time setup over the
+# API (admin user + the three demo connections) if a fresh workspace needs
+# it; seconds and a no-op otherwise. Non-fatal — the UI stays manually
+# usable if this fails.
+echo "=== Setting up CloudBeaver (admin + demo connections) ==="
+python3 scripts/setup_cloudbeaver.py \
+    || echo "⚠️  CloudBeaver setup failed — open http://localhost:8978 and configure manually" >&2
+
 echo "=== Demos on http://localhost:$PORT/?sync=delta and http://localhost:$PORT/jobotron ==="
+echo "    (StarRocks web UI: http://localhost:8978 — CloudBeaver, admin / Sr_poc_admin_2026)"
 set -a
 . "$(dirname "$0")/../.env"
 set +a

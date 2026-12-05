@@ -26,7 +26,7 @@ set -e
 START_SECONDS=$SECONDS
 
 echo "=== Starting the containers the Superset dashboards need ==="
-SERVICES="redpanda redpanda-init minio-0 lakekeeper lakekeeper-bootstrap lakekeeper-migrate lakekeeper-db meta-node-0 compute-node-0 frontend-node-0 compactor-0 compactor-1 postgres-0 dagster-webserver dagster-daemon starrocks starrocks-cn starrocks-init hms superset superset-init"
+SERVICES="redpanda redpanda-init minio-0 lakekeeper lakekeeper-bootstrap lakekeeper-migrate lakekeeper-db meta-node-0 compute-node-0 frontend-node-0 compactor-0 compactor-1 postgres-0 dagster-webserver dagster-daemon starrocks starrocks-cn starrocks-init hms superset superset-init cloudbeaver"
 if ! docker compose up -d $SERVICES; then
     echo "❌ Container start failed — are the images built? Run ./bin/1_up.sh once" \
          "on a working network (VPN off) to build/pull them, then retry." >&2
@@ -77,6 +77,14 @@ wait_one_shot() {
 wait_dagster
 wait_one_shot starrocks-init "StarRocks is ready (FE + CN healthy, catalogs initialized)." 300
 wait_one_shot superset-init "Superset is ready (dashboards imported)." 300
+
+# CloudBeaver (StarRocks web UI, :8978): finish its one-time setup over the
+# API (admin user + the three demo connections) if a fresh workspace needs
+# it; seconds and a no-op otherwise. Non-fatal — the UI stays manually
+# usable if this fails.
+echo "=== Setting up CloudBeaver (admin + demo connections) ==="
+python3 scripts/setup_cloudbeaver.py \
+    || echo "⚠️  CloudBeaver setup failed — open http://localhost:8978 and configure manually" >&2
 
 PRODUCER_RUNNING=$(pgrep -f "scripts/producer.py" || true)
 WALLET_PRODUCER_RUNNING=$(pgrep -f "scripts/wallet_producer.py" || true)
@@ -257,6 +265,8 @@ for i in $(seq 1 45); do
     sleep 2
 done
 
+# pgweb removed: CloudBeaver (started with the stack) covers Postgres browsing.
+
 ELAPSED=$((SECONDS - START_SECONDS))
 echo ""
 echo "=== StarRocks Superset demo is up ==="
@@ -270,5 +280,6 @@ echo "  - Query Rewrite Demo:     http://localhost:3002/superset/dashboard/query
 echo "    (the ON chart trails the OFF chart by 0-2 minutes -- the MV force-refreshes"
 echo "     every 1 min, each refresh is a 20-46s full rebuild; see docs/SR_POC_QUERY_REWRITE_DEMO.md)"
 echo "  🔍 Redpanda console:      http://localhost:9090"
+echo "  🧭 CloudBeaver (StarRocks): http://localhost:8978 (admin / Sr_poc_admin_2026)"
 echo "  ⚙️  Dagster:               http://localhost:3000"
 echo "  📈 Modern dashboard:      http://localhost:4000 (API :8000, ML predictions :8001)"
