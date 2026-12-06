@@ -913,4 +913,18 @@ if __name__ == "__main__":
         f"http://localhost:{PORT}/jobotron (Dagster: {DAGSTER_URL})",
         flush=True,
     )
-    ThreadingHTTPServer(("127.0.0.1", PORT), Handler).serve_forever()
+    server = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
+    # daemon_threads: if the accept loop (main thread) dies for any reason, the
+    # process must die with it instead of lingering as a zombie socket that
+    # holds the port but RSTs every connection (seen 2026-12-06 mid-demo).
+    server.daemon_threads = True
+    try:
+        server.serve_forever()
+    except Exception:
+        # Log why the accept loop died before exiting, so the supervisor's
+        # restart is diagnosable from the log file.
+        import sys
+        import traceback
+
+        traceback.print_exc()
+        sys.exit(1)

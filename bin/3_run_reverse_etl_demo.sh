@@ -91,4 +91,13 @@ set -a
 . "$(dirname "$0")/../.env"
 set +a
 export PYTHONUNBUFFERED=1 PORT
-exec uv run python scripts/reverse_etl_demo_server.py
+# Supervised: if the demo server dies (or its accept loop wedges and the
+# process exits — daemon_threads makes that case exit too), bring it straight
+# back so a demo never loses the UI. Ctrl-C / runner-stop kills the whole
+# group, so stopping the script still stops the server.
+while true; do
+    uv run python scripts/reverse_etl_demo_server.py
+    rc=$?
+    echo "⚠️  demo server exited (rc=$rc) — restarting in 2s" >&2
+    sleep 2
+done
