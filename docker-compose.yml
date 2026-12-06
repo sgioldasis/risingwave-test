@@ -2,7 +2,7 @@ x-image: &image
   image: ${RW_IMAGE:-risingwavelabs/risingwave:v3.1.1}
 
 x-lakekeeper-image: &lakekeeper-image
-  image: ${LAKEKEEPER__SERVER_IMAGE:-quay.io/lakekeeper/catalog:v0.15.0}
+  image: ${LAKEKEEPER__SERVER_IMAGE:-quay.io/lakekeeper/catalog:v0.15.1}
 
 x-lakekeeper-environment: &lakekeeper-environment
   - LAKEKEEPER__PG_ENCRYPTION_KEY=This-is-NOT-Secure!
@@ -352,7 +352,7 @@ services:
 
   
   postgres-0:
-    image: "postgres:17-alpine"
+    image: "postgres:18-alpine"
     environment:
       - POSTGRES_HOST_AUTH_METHOD=trust
       - POSTGRES_USER=postgres
@@ -363,7 +363,9 @@ services:
     ports:
       - "8432:5432"
     volumes:
-      - "postgres-0:/var/lib/postgresql/data"
+      # PG18+ images store data in major-version subdirs (e.g. /var/lib/postgresql/18)
+      # and refuse a legacy mount at /var/lib/postgresql/data — mount the parent.
+      - "postgres-0:/var/lib/postgresql"
     deploy:
       resources:
         limits:
@@ -558,7 +560,7 @@ services:
       iceberg_net:
 
   lakekeeper-db:
-    image: "postgres:17-alpine"
+    image: "postgres:18-alpine"
     environment:
       - POSTGRES_PASSWORD=postgres
       - PGDATA=/var/lib/postgresql/data/pgdata
@@ -630,7 +632,7 @@ services:
   #   networks:
   #     iceberg_net:
   redpanda:
-    image: redpandadata/redpanda:v26.2.6
+    image: redpandadata/redpanda:v26.2.8
     command:
       - redpanda
       - start
@@ -697,7 +699,7 @@ services:
       iceberg_net:
 
   redpanda-init:
-    image: redpandadata/redpanda:v26.2.6
+    image: redpandadata/redpanda:v26.2.8
     restart: "no"
     depends_on:
       redpanda:
@@ -779,7 +781,7 @@ services:
       - iceberg_net
 
   grafana-0:
-    image: grafana/grafana:13.2.5
+    image: grafana/grafana:13.3.2
     container_name: grafana-0
     deploy:
       resources:
@@ -1121,7 +1123,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile.trino
-    image: risingwave-test/trino:481-hadoop-azure
+    image: risingwave-test/trino:484-hadoop-azure
     ports:
       - "9080:8080"
     environment:
@@ -1259,7 +1261,7 @@ services:
     # found. See the doc for the full investigation. Bumped again to 4.1.6 on
     # 2026-10-21 for the 4.1.x patch fixes (docs.starrocks.io release notes 4.1),
     # and to 4.1.7 on 2026-11-07 (latest 4.1 patch).
-    image: starrocks/fe-ubuntu:4.1.7
+    image: starrocks/fe-ubuntu:4.1.8
     hostname: starrocks
     container_name: starrocks
     user: root
@@ -1302,7 +1304,7 @@ services:
       iceberg_net:
 
   starrocks-cn:
-    image: starrocks/cn-ubuntu:4.1.7
+    image: starrocks/cn-ubuntu:4.1.8
     hostname: starrocks-cn
     container_name: starrocks-cn
     user: root

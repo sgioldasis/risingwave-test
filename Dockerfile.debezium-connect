@@ -1,4 +1,4 @@
-ARG DEBEZIUM_VERSION=3.7.0.Final
+ARG DEBEZIUM_VERSION=3.7.1.Final
 
 # Confluent's AvroConverter and its dependencies, for syncs that use Avro. Checksums are verified
 # against Maven's published ones; the jackson jars are left out because the Connect image has its own.
@@ -10,7 +10,7 @@ RUN mvn -q -f /build/pom.xml -Dmaven.checksum.policy=fail dependency:copy-depend
 FROM quay.io/debezium/connect:${DEBEZIUM_VERSION}
 
 ARG DEBEZIUM_VERSION
-ARG JDBC_PLUGIN_SHA512=b0596cc663f197851565c6b7781be8049c2d3f06fe517384c1910d5078738e64c41c92f00fa1de7aeda92ef7fbf4d1ec037e02c770e6ae4b563c9f21c2600b95
+ARG JDBC_PLUGIN_SHA512=c8520f33a2176a55db677a164c3b77353242a422937f7056e0d53a85a9f078328a9a2ce62c6f803c447ae2b978df2a2d0af02792b0e27f7f751222c1e62e63fb
 
 # The base image ships only source connectors; the JDBC sink is a separate
 # artifact. Pinned by sha512 (matches Maven Central's published .sha512).
