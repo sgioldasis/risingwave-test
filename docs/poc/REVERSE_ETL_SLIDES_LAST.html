@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>Zero-DBU Reverse ETL — updated 2026-10-26</title>
+<title>Zero-DBU Reverse ETL — updated 2026-12-06</title>
 <style>
   @page { size: 1280px 720px; margin: 0; }
   * { margin: 0; padding: 0; box-sizing: border-box; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
@@ -160,6 +160,12 @@
       <path d="M6,88 C30,78 58,96 76,88" fill="none" stroke="#22d3ee" stroke-width="3.4" stroke-linecap="round" filter="url(#glc)"/>
       <polygon points="88,20 74,15 76,28" fill="#22d3ee"/><polygon points="88,53 74,48 76,61" fill="#22d3ee"/><polygon points="88,86 74,81 76,94" fill="#22d3ee"/>
     </symbol>
+    <symbol id="branch3" viewBox="0 0 80 270">
+      <path d="M6,135 C34,135 34,41 66,41" fill="none" stroke="#22d3ee" stroke-width="3.6" stroke-linecap="round" filter="url(#glc)"/>
+      <path d="M6,135 L66,135" fill="none" stroke="#22d3ee" stroke-width="3.6" stroke-linecap="round" filter="url(#glc)"/>
+      <path d="M6,135 C34,135 34,229 66,229" fill="none" stroke="#22d3ee" stroke-width="3.6" stroke-linecap="round" filter="url(#glc)"/>
+      <polygon points="78,41 64,35 65,49" fill="#22d3ee"/><polygon points="78,135 64,129 65,143" fill="#22d3ee"/><polygon points="78,229 64,222 65,236" fill="#22d3ee"/>
+    </symbol>
     <symbol id="branch2" viewBox="0 0 80 130">
       <path d="M6,65 C34,65 34,24 66,24" fill="none" stroke="#22d3ee" stroke-width="3.6" stroke-linecap="round" filter="url(#glc)"/>
       <path d="M6,65 C34,65 34,106 66,106" fill="none" stroke="#22d3ee" stroke-width="3.6" stroke-linecap="round" filter="url(#glc)"/>
@@ -210,15 +216,16 @@
 
 <!-- 2 · TL;DR -->
 <section class="slide">
-  <h1 class="title">Delta changes, two targets, zero DBUs</h1>
+  <h1 class="title">Delta changes, three targets, zero DBUs</h1>
   <div class="flow" style="margin:26px 0 30px;">
     <div class="node"><svg width="120" height="120"><use href="#dbstack"/></svg><div class="lbl">Lakehouse</div><div class="sub">Delta on ADLS</div></div>
     <div class="hop" style="margin:0 14px;"><svg width="86" height="106" style="margin-bottom:34px;"><use href="#arrows3"/></svg></div>
     <div class="node"><svg width="128" height="90"><use href="#kafkaslab"/></svg><div class="lbl">Kafka</div><div class="sub">Debezium format messages</div></div>
-    <div class="hop" style="margin:0 10px;"><svg width="76" height="128" style="margin-bottom:16px;"><use href="#branch2"/></svg></div>
-    <div style="display:flex;flex-direction:column;gap:16px;">
+    <div class="hop" style="margin:0 10px;"><svg width="76" height="270" style="margin-bottom:16px;"><use href="#branch3"/></svg></div>
+    <div style="display:flex;flex-direction:column;gap:12px;">
       <div class="node"><svg width="120" height="82"><use href="#plat-c"/></svg><div class="lbl">Postgres</div></div>
       <div class="node"><svg width="120" height="82"><use href="#plat-g"/></svg><div class="lbl">RisingWave</div></div>
+      <div class="node"><svg width="120" height="82"><use href="#plat-c"/></svg><div class="lbl">StarRocks</div></div>
     </div>
   </div>
   <div class="card">
@@ -226,7 +233,7 @@
     <div class="grid3" style="margin-top:12px;">
       <p><b style="color:var(--cyan)">Zero-DBU reads.</b> delta-rs reads Delta files straight from storage, no warehouse.</p>
       <p><b style="color:var(--orange)">Real change events.</b> Snapshot diffs per commit become Debezium c, u and d.</p>
-      <p><b style="color:var(--green)">One topic, two targets.</b> Postgres and RisingWave, run by Dagster.</p>
+      <p><b style="color:var(--green)">One topic, three targets.</b> Postgres, RisingWave and StarRocks, run by Dagster.</p>
     </div>
   </div>
   <div class="footer"><span>ZERO-DBU REVERSE ETL</span><span class="rule"></span><span>02 / 18</span></div>
@@ -277,6 +284,7 @@
     <div style="width:224px;display:flex;flex-direction:column;gap:10px;">
       <div class="card" style="text-align:center;padding:10px;"><div style="font-family:var(--mono);font-size:11px;letter-spacing:.2em;color:var(--dim);">TARGETS</div><div style="display:flex;align-items:center;justify-content:center;gap:8px;"><svg width="58" height="42" viewBox="0 0 120 84"><use href="#plat-c"/></svg><div style="text-align:left;"><div style="font-weight:700;font-size:15px;">Postgres</div><p style="font-size:12px;color:var(--dim);">Connect JDBC sink, upsert</p></div></div></div>
       <div class="card g" style="text-align:center;padding:10px;"><div style="display:flex;align-items:center;justify-content:center;gap:8px;"><svg width="58" height="42" viewBox="0 0 120 84"><use href="#plat-g"/></svg><div style="text-align:left;"><div style="font-weight:700;font-size:15px;">RisingWave</div><p style="font-size:12px;color:var(--dim);">FORMAT DEBEZIUM</p></div></div></div>
+      <div class="card o" style="text-align:center;padding:10px;"><div style="display:flex;align-items:center;justify-content:center;gap:8px;"><svg width="58" height="42" viewBox="0 0 120 84"><use href="#plat-c"/></svg><div style="text-align:left;"><div style="font-weight:700;font-size:15px;">StarRocks</div><p style="font-size:12px;color:var(--dim);">Routine Load, PK table</p></div></div></div>
     </div>
   </div>
   <div class="note"><div class="ic">&#9635;</div><div><b>Watermark:</b> one appended row per sync in the sync's own UC Delta table <span style="font-family:var(--mono);color:var(--cyan)">reverse_etl_&lt;label&gt;_state</span> — the <span style="font-family:var(--mono);color:var(--cyan)">state_backend</span> default is delta; postgres and a local DuckDB file remain for other deployments. Rows carry the guard columns <span style="font-family:var(--mono);color:var(--cyan)">source_fqn</span> and <span style="font-family:var(--mono);color:var(--cyan)">label</span>. delta-rs reads and writes the table over ADLS — no Spark, no warehouse; the one CREATE TABLE at setup is the only warehouse use.</div></div>
@@ -286,22 +294,22 @@
 <!-- 6 · one YAML (rewritten for the released component + guard) -->
 <section class="slide">
   <h1 class="title">One YAML file generates the whole sync</h1>
-  <div style="display:grid;grid-template-columns:440px 64px 1fr;gap:10px;align-items:center;">
-    <div class="code">type: orchestration.components.<span class="o">ReverseEtlCdfSync</span>
+  <div style="display:grid;grid-template-columns:500px 48px 1fr;gap:10px;align-items:center;">
+    <div class="code" style="font-size:12px;">type: <span class="o">ReverseEtlCdfDemo</span>  <span class="c"># demo wrapper over the library</span>
 <span class="k">name</span>: <span class="v">delta</span>
-<span class="k">catalog</span>: <span class="v">de_dev</span>
-<span class="k">schema_name</span>: <span class="v">sr_poc_external</span>
-<span class="k">source_table</span>: <span class="v">reverse_etl_delta_source</span>
-<span class="k">key_column</span>: <span class="v">id</span>
-<span class="k">state_backend</span>: <span class="v">delta</span>      <span class="c"># the demo default (2026-11-05)</span>
-<span class="k">encoding</span>: <span class="v">avro</span>            <span class="c"># optional: json | avro</span></div>
+<span class="k">sync</span>:
+  <span class="k">sync_name</span>: <span class="v">reverse_etl_delta</span>
+  <span class="k">source_table</span>: <span class="v">reverse_etl_delta_source</span>
+  <span class="k">state_backend</span>: <span class="v">delta</span>   <span class="c"># per-sync UC Delta watermark</span>
+  <span class="k">encoding</span>: <span class="v">avro</span>         <span class="c"># optional: json | avro</span>
+  <span class="k">propagate_drops</span>: <span class="v">true</span>  <span class="c"># drops + renames, schema-id gated</span></div>
     <div style="display:flex;justify-content:center;"><svg width="60" height="34" viewBox="0 0 90 44"><use href="#arrow"/></svg></div>
     <div style="display:flex;flex-direction:column;align-items:center;">
       <div class="card" style="width:540px;padding:11px 16px;"><span class="chip">reverse_etl_delta_topic_setup</span> <span style="font-size:13.5px;color:var(--dim)">Kafka topic, compacted</span></div>
       <div style="display:flex;align-items:center;gap:10px;margin:2px 0;"><svg width="30" height="52" viewBox="0 0 44 64"><use href="#arrowdown"/></svg><span class="chip" style="font-size:11.5px;">reverse_etl_delta_bootstrap_job</span></div>
       <div class="card o" style="width:540px;padding:11px 16px;"><span class="chip" style="border-color:rgba(245,158,11,.5);color:#fcd34d;background:rgba(245,158,11,.07);">reverse_etl_delta_to_kafka</span> <span style="font-size:13.5px;color:var(--dim)">Dagster sync asset — reads, produces, commits</span></div>
       <div style="display:flex;align-items:center;gap:10px;margin:2px 0;"><svg width="30" height="52" viewBox="0 0 44 64"><use href="#arrowdown"/></svg><span style="font-family:var(--mono);font-size:11.5px;color:var(--dim);">Debezium events</span></div>
-      <div class="card g" style="width:540px;padding:11px 16px;"><span style="font-size:13.5px;color:var(--dim)"><b>Targets are separate YAMLs</b> — RisingWave, Postgres, DuckDB; they consume the topic. The presence of a YAML is the selection.</span></div>
+      <div class="card g" style="width:540px;padding:11px 16px;"><span style="font-size:13.5px;color:var(--dim)"><b>Targets are separate YAMLs</b> — RisingWave, Postgres, DuckDB, StarRocks; they consume the topic. The presence of a YAML is the selection.</span></div>
     </div>
   </div>
   <div class="note" style="margin-top:24px;"><div class="ic">&lt;/&gt;</div><div><b>Names are derived, not retyped.</b> Everything <span style="font-family:var(--mono);color:var(--cyan)">reverse_etl_&lt;name&gt;_&lt;...&gt;</span> follows the label, so parallel syncs never collide. <b>A rename now fails loudly — the watermark guard — it never silently restarts;</b> the explicit <span style="font-family:var(--mono);color:var(--cyan)">sync_name</span> override keeps the watermark across a rename.</div></div>
@@ -447,16 +455,18 @@ undelivered = producer.flush(
 
 <!-- 13 · two readers -->
 <section class="slide">
-  <h1 class="title">One topic, two independent readers</h1>
+  <h1 class="title">One topic, three independent readers</h1>
   <div style="display:grid;grid-template-columns:430px 1fr;gap:24px;margin:16px 0 20px;align-items:start;">
     <div style="display:flex;flex-direction:column;gap:18px;">
       <div style="font-family:var(--mono);font-size:14px;color:var(--cyan);">sync topic &#8594; staging brokers</div>
       <div class="card o" style="padding:14px 18px;display:flex;align-items:center;gap:14px;"><svg width="92" height="64" viewBox="0 0 120 84"><use href="#kafkaslab"/></svg><span><b>Kafka Connect worker</b><br><span style="font-family:var(--mono);font-size:12.5px;color:var(--orange);">Debezium JDBC sink</span></span></div>
       <div class="card g" style="padding:14px 18px;display:flex;align-items:center;gap:14px;"><svg width="92" height="64" viewBox="0 0 120 84"><use href="#plat-g"/></svg><span><b>RisingWave</b><br><span style="font-family:var(--mono);font-size:12.5px;color:var(--green);">FORMAT DEBEZIUM ENCODE AVRO</span></span></div>
+      <div class="card" style="padding:14px 18px;display:flex;align-items:center;gap:14px;"><svg width="92" height="64" viewBox="0 0 120 84"><use href="#plat-c"/></svg><span><b>StarRocks</b><br><span style="font-family:var(--mono);font-size:12.5px;color:var(--cyan);">ROUTINE LOAD, PRIMARY KEY TABLE</span></span></div>
     </div>
     <div style="display:flex;flex-direction:column;gap:16px;">
       <div class="card"><p><b>Postgres.</b> Reads op d as DELETE and op c or u as UPSERT. Column adds use the sink's own schema evolution.</p></div>
       <div class="card g"><p><b>RisingWave.</b> Applies events straight to a keyed table.</p></div>
+      <div class="card"><p><b>StarRocks.</b> Routine Load maps the envelope into a Primary Key table: the key comes from the after-image (before-image on deletes), op d becomes the delete marker, ZonedTimestamps cast to DATETIME. Replays converge like RisingWave.</p></div>
       <div class="card"><p><b>Kafka Connect: open source.</b> Part of Apache Kafka; the Debezium JDBC sink is an open-source plugin (Apache 2.0). <b>What we run.</b> One worker container with a 1 GB limit: the Debezium Connect image plus the JDBC sink and Avro converter. <b>What it needs.</b> Kafka topics for its own config, offsets and status (local Redpanda), and network access to the brokers and Postgres.</p></div>
     </div>
   </div>
@@ -488,8 +498,8 @@ undelivered = producer.flush(
 <section class="slide">
   <h1 class="title">Releasing to a team: one YAML per concern</h1>
   <div style="display:grid;grid-template-columns:470px 1fr;gap:26px;align-items:start;margin-top:6px;">
-    <div class="code" style="font-size:13px;"># the sync — six typed facts, nothing else
-<span class="k">type</span>: <span class="o">ReverseEtlCdfSync</span>
+    <div class="code" style="font-size:13px;"># the sync — typed facts from the vendored library
+<span class="k">type</span>: <span class="o">kaizen_dagster_reverse_etl...ReverseEtlCdfSync</span>
 <span class="k">name</span>: <span class="v">company</span>
 <span class="k">catalog</span>: <span class="v">de_dev</span>
 <span class="k">schema_name</span>: <span class="v">their_schema</span>
@@ -503,7 +513,7 @@ undelivered = producer.flush(
 <span class="k">source_fqn</span>: <span class="v">de_dev.their_schema.dim_company</span>
 <span class="k">key_column</span>: <span class="v">Company_ID</span></div>
     <div style="display:flex;flex-direction:column;gap:13px;">
-      <div class="card" style="padding:13px 18px;"><p><b>Zero Python files adopted.</b> Teams drop YAMLs into their defs folders; the loader merges them.</p></div>
+      <div class="card" style="padding:13px 18px;"><p><b>Zero Python files adopted.</b> The sync ships as the vendored <span style="font-family:var(--mono)">kaizen-dagster-reverse-etl</span> wheel (0.1.5); teams drop YAMLs into their defs folders and the loader merges them. The demo wraps it with one thin component (<span style="font-family:var(--mono)">ReverseEtlCdfDemo</span>).</p></div>
       <div class="card" style="padding:13px 18px;"><p><b>No Dagster resources.</b> One defs.yaml deploys to staging and production unchanged — values live in the environment (the env contract), never in the YAML.</p></div>
       <div class="card g" style="padding:13px 18px;"><p><b>Names derived by construction.</b> Everything <span style="font-family:var(--mono);color:var(--cyan)">reverse_etl_&lt;name&gt;_&lt;...&gt;</span> follows the label; typed fields are only what exists independently.</p></div>
       <div class="card o" style="padding:13px 18px;"><p><b>The watermark guard ships with it.</b> A renamed label fails loudly instead of silently restarting; <span style="font-family:var(--mono);color:var(--cyan)">sync_name</span> carries a watermark across a rename.</p></div>
