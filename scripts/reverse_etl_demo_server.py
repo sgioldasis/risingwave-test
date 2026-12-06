@@ -847,6 +847,12 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         try:
+            if self.path.split("?")[0] == "/favicon_jobotron.ico":
+                icon = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><text y=".9em" font-size="90">🤖</text></svg>'
+                return self._send(200, icon.encode(), "image/svg+xml")
+            if self.path.split("?")[0] == "/favicon.ico":
+                icon = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><text y=".9em" font-size="90">🔁</text></svg>'
+                return self._send(200, icon.encode(), "image/svg+xml")
             if self.path.split("?")[0] in ("/", "/reverse_etl_data_flow.html"):
                 return self._send(200, PAGE.read_bytes(), "text/html; charset=utf-8")
             if self.path.split("?")[0] in ("/jobotron", "/jobotron_data_flow.html"):
