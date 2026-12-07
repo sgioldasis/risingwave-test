@@ -86,6 +86,21 @@ echo "=== Setting up CloudBeaver (admin + demo connections) ==="
 python3 scripts/setup_cloudbeaver.py \
     || echo "⚠️  CloudBeaver setup failed — open http://localhost:8978 and configure manually" >&2
 
+# System One adapter (:8010) for the AI Risk demo: RisingWave's ai_risk UDF
+# calls it per purchase; it bridges to the LLM gateway (token from env /
+# .env / ~/.claude/settings.json, never RisingWave). Port-guarded + supervised;
+# detached like the producers so the runner's cleanup can't take it down.
+if lsof -ti :8010 -sTCP:LISTEN >/dev/null 2>&1; then
+    echo "✅ systemone-adapter already running (AI Risk demo)."
+else
+    echo "=== Starting the systemone-adapter (AI Risk demo, :8010) ==="
+    python3 -c "import subprocess; subprocess.Popen(['./bin/4_run_ai_adapter.sh'], stdout=open('/tmp/systemone_adapter.log','w'), stderr=subprocess.STDOUT, start_new_session=True)"
+    sleep 3
+    lsof -ti :8010 -sTCP:LISTEN >/dev/null 2>&1 \
+        && echo "✅ systemone-adapter up (log: /tmp/systemone_adapter.log)." \
+        || echo "⚠️  adapter did not come up — check /tmp/systemone_adapter.log; the AI Risk tab will show 'Degraded'" >&2
+fi
+
 PRODUCER_RUNNING=$(pgrep -f "scripts/producer.py" || true)
 WALLET_PRODUCER_RUNNING=$(pgrep -f "scripts/wallet_producer.py" || true)
 
@@ -179,6 +194,23 @@ while True:
         print("   poll error:", e, flush=True)
     time.sleep(15)
 PYEOF
+fi
+
+# === AI Risk demo objects (purchase_risk MV + ai_risk UDF) ===
+# Idempotent (CREATE ... IF NOT EXISTS); needs src_purchase, which the setup
+# job above created. Empty-topic backfill is trivial, so the MV starts
+# adjudicating as soon as the producer below feeds purchases. Non-fatal: a
+# failure only costs the AI Risk tab (it degrades to empty), never the dashboards.
+echo "=== Creating the AI Risk demo objects (ai_risk UDF + purchase_risk MV) ==="
+for i in 1 2 3; do
+    psql -h localhost -p 4566 -U root -d dev -v ON_ERROR_STOP=1 -f sql/ai_decide_demo.sql >/dev/null 2>&1 && break
+    echo "   attempt $i failed — retrying in 5s" >&2
+    sleep 5
+done
+if psql -h localhost -p 4566 -U root -d dev -tAc "SELECT count(*) FROM purchase_risk" >/dev/null 2>&1; then
+    echo "✅ purchase_risk MV live (AI Risk tab: http://localhost:4000 → AI Risk)."
+else
+    echo "⚠️  AI Risk objects not created — the AI Risk tab will show 'Degraded'" >&2
 fi
 
 # === Delta federation (delta_federation catalog over UC-minted storage) ===
