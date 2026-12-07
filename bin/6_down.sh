@@ -77,6 +77,17 @@ fi
 echo ""
 
 echo "=== Stopping Reverse-ETL Demo ==="
+# Kill the supervisor script FIRST: it's a `while true` loop that respawns
+# the server ~2s after we kill the python child (see the demo-server
+# hardening commit), so killing only the server just resurrects it.
+if pgrep -f "3_run_reverse_etl_demo" > /dev/null 2>&1; then
+    pkill -f "3_run_reverse_etl_demo" 2>/dev/null || true
+    sleep 1
+    if pgrep -f "3_run_reverse_etl_demo" > /dev/null 2>&1; then
+        pkill -9 -f "3_run_reverse_etl_demo" 2>/dev/null || true
+    fi
+    echo "Stopped reverse-ETL demo supervisor"
+fi
 if pgrep -f "scripts/reverse_etl_demo_server.py" > /dev/null 2>&1; then
     echo "Stopping reverse-ETL demo helper..."
     pkill -f "scripts/reverse_etl_demo_server.py" 2>/dev/null || true
