@@ -82,6 +82,6 @@ FROM src_purchase;
 --        verdict->'team'->>'choice'           AS team,
 --        verdict->'urgency'->>'score'         AS urgency
 -- FROM purchase_risk
--- WHERE (verdict->'high_risk'->>'probability')::double precision > 0.8
+-- WHERE (verdict->'high_risk'->>'probability')::double precision >= 0.5
 -- ORDER BY (verdict->'urgency'->>'score')::double precision DESC
 -- LIMIT 10;

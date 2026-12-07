@@ -8,7 +8,7 @@ const RISK_GRID = '90px 110px 240px 130px 110px 1fr';
 const card = { background: 'rgba(255,255,255,0.04)', border: '1px solid rgba(255,255,255,0.08)', borderRadius: 12 };
 const label = { fontFamily: "'Outfit', sans-serif", fontWeight: 700, fontSize: 10, textTransform: 'uppercase', letterSpacing: '0.06em', opacity: 0.5 };
 
-const riskColor = (r) => (r >= 0.8 ? '#ef4444' : r >= 0.5 ? '#f59e0b' : '#00cc96');
+const riskColor = (r) => (r >= 0.5 ? '#ef4444' : r >= 0.3 ? '#f59e0b' : '#00cc96');
 const teamStyle = (team) => ({
     fontSize: 10, padding: '2px 8px', borderRadius: 999, textTransform: 'uppercase', letterSpacing: '0.05em', fontWeight: 700,
     fontFamily: "'Outfit', sans-serif",
@@ -20,6 +20,7 @@ const RiskTab = () => {
     const [data, setData] = useState({ degraded: true, items: [], stats: null });
     const [error, setError] = useState(false);
     const [lastFetch, setLastFetch] = useState(null);
+    const [flaggedOnly, setFlaggedOnly] = useState(false);
 
     const fetchRisk = () => {
         fetch(`${API_BASE}/api/risk/current`)
@@ -35,11 +36,14 @@ const RiskTab = () => {
     }, []);
 
     const stats = data.stats;
+    const shown = flaggedOnly
+        ? data.items.filter((it) => it.team && it.team !== 'none')
+        : data.items;
 
     return (
-        <div style={{ width: '100%', padding: 24, display: 'flex', gap: 24, overflow: 'auto', alignItems: 'flex-start' }}>
+        <div style={{ width: '100%', padding: '16px 24px', display: 'flex', gap: 24, overflow: 'auto', alignItems: 'stretch' }}>
             {/* Left: live verdicts */}
-            <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 16 }}>
+            <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 12 }}>
             {/* Explainer */}
             <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
@@ -54,7 +58,7 @@ const RiskTab = () => {
                         LLM in the streaming path
                     </span>
                 </div>
-                <div style={{ opacity: 0.75, fontSize: 13.5, lineHeight: 1.5, fontFamily: "'Outfit', sans-serif", maxWidth: 1100 }}>
+                <div style={{ opacity: 0.75, fontSize: 13, lineHeight: 1.45, fontFamily: "'Outfit', sans-serif" }}>
                     An <strong style={{ color: '#a78bfa' }}>AI model</strong> (GLM-5.3, served through the team's LLM
                     gateway) adjudicates <strong>every purchase</strong> as it streams through RisingWave: the
                     database's <code style={{ fontFamily: 'monospace' }}>ai_decide</code> UDF sends each event's context
@@ -70,12 +74,12 @@ const RiskTab = () => {
                 {[
                     { label: 'Scored purchases', value: stats ? stats.scored : '—', color: '#ffffff' },
                     { label: 'Avg risk', value: stats && stats.avg_high_risk != null ? stats.avg_high_risk.toFixed(2) : '—', color: riskColor(stats?.avg_high_risk ?? 0) },
-                    { label: 'Flagged (>0.8)', value: stats ? stats.flagged : '—', color: '#ef4444' },
+                    { label: 'Flagged (≥0.5)', value: stats ? stats.flagged : '—', color: '#ef4444' },
                     { label: 'Latest verdict', value: stats && stats.latest ? new Date(stats.latest).toLocaleTimeString() : '—', color: '#ffffff' },
                 ].map((s) => (
-                    <div key={s.label} style={{ ...card, flex: 1, padding: '14px 16px' }}>
+                    <div key={s.label} style={{ ...card, flex: 1, padding: '9px 14px' }}>
                         <div style={label}>{s.label}</div>
-                        <div style={{ fontFamily: 'monospace', fontSize: 24, fontWeight: 700, color: s.color }}>{s.value}</div>
+                        <div style={{ fontFamily: 'monospace', fontSize: 21, fontWeight: 700, color: s.color }}>{s.value}</div>
                     </div>
                 ))}
                 <div style={{ display: 'flex', alignItems: 'center', opacity: 0.4, fontSize: 12, fontFamily: 'monospace' }}>
@@ -97,12 +101,41 @@ const RiskTab = () => {
             )}
 
             {/* Top risky purchases */}
-            <div style={{ ...card, overflow: 'hidden' }}>
-                <div style={{ display: 'flex', alignItems: 'center', padding: '12px 16px', borderBottom: '1px solid rgba(255,255,255,0.08)' }}>
-                    <ShieldAlert size={14} style={{ marginRight: 8, color: '#ef4444' }} />
-                    <span style={{ ...label, fontSize: 11, opacity: 0.7 }}>LLM-adjudicated purchases — most recent</span>
+            {/* flex-grow + a definite max-height: the card takes the leftover
+                space between the stats row and the questions strip, while the
+                max-height clamps its intrinsic size — without it the 200-row
+                content inflates the page to full table height. */}
+            <div style={{ ...card, overflow: 'hidden', flex: 1, minHeight: 0, maxHeight: 'calc(100vh - 440px)', display: 'flex', flexDirection: 'column' }}>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '12px 16px', borderBottom: '1px solid rgba(255,255,255,0.08)' }}>
+                    <span style={{ display: 'flex', alignItems: 'center' }}>
+                        <ShieldAlert size={14} style={{ marginRight: 8, color: '#ef4444' }} />
+                        <span style={{ ...label, fontSize: 11, opacity: 0.7 }}>LLM-adjudicated purchases — most recent</span>
+                    </span>
+                    <button
+                        onClick={() => setFlaggedOnly((v) => !v)}
+                        style={{
+                            display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer',
+                            fontFamily: "'Outfit', sans-serif", fontSize: 10, fontWeight: 700,
+                            textTransform: 'uppercase', letterSpacing: '0.05em',
+                            padding: '4px 10px', borderRadius: 999, border: '1px solid',
+                            borderColor: flaggedOnly ? 'rgba(239,68,68,0.5)' : 'rgba(255,255,255,0.12)',
+                            background: flaggedOnly ? 'rgba(239,68,68,0.15)' : 'transparent',
+                            color: flaggedOnly ? '#ef4444' : 'rgba(255,255,255,0.5)',
+                        }}
+                        title="Hide purchases the model routed to no team">
+                        <span style={{
+                            width: 22, height: 12, borderRadius: 999, position: 'relative',
+                            background: flaggedOnly ? '#ef4444' : 'rgba(255,255,255,0.15)',
+                        }}>
+                            <span style={{
+                                position: 'absolute', top: 2, left: flaggedOnly ? 12 : 2,
+                                width: 8, height: 8, borderRadius: 999, background: '#fff',
+                            }} />
+                        </span>
+                        Needs review
+                    </button>
                 </div>
-                <div style={{ padding: '4px 16px' }}>
+                <div style={{ padding: '4px 16px', flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
                     <div style={{ display: 'grid', gridTemplateColumns: RISK_GRID, columnGap: 14, padding: '8px 0', ...label }}>
                         <span>User</span>
                         <span>Amount</span>
@@ -111,19 +144,25 @@ const RiskTab = () => {
                         <span>Urgency</span>
                         <span>Time</span>
                     </div>
-                    {data.items.length === 0 && !data.degraded && !error && (
-                        <div style={{ padding: '24px 0', fontSize: 13, opacity: 0.4, fontFamily: 'monospace' }}>waiting for decisions…</div>
+                    {/* Rows scroll inside the card (older verdicts stay reachable);
+                        the column header above stays pinned; the rows fill the
+                        card's height exactly (no dead space). */}
+                    <div style={{ flex: 1, minHeight: 0, overflowY: 'auto' }}>
+                    {shown.length === 0 && !data.degraded && !error && (
+                        <div style={{ padding: '24px 0', fontSize: 13, opacity: 0.4, fontFamily: 'monospace' }}>
+                            {flaggedOnly ? 'no purchases routed to a team yet' : 'waiting for decisions…'}
+                        </div>
                     )}
-                    {data.items.map((it, idx) => {
-                        const flagged = (it.high_risk ?? 0) >= 0.8;
+                    {shown.map((it) => {
+                        const flagged = (it.high_risk ?? 0) >= 0.5;
                         return (
-                        <motion.div key={`${it.user_id}-${it.event_time}-${idx}`}
+                        <motion.div key={`${it.user_id}-${it.event_time}`}
                             initial={{ opacity: 0, x: -12 }}
                             animate={{ opacity: 1, x: 0 }}
-                            transition={{ delay: idx * 0.03 }}
+                            transition={{ duration: 0.25 }}
                             style={{
                                 display: 'grid', gridTemplateColumns: RISK_GRID, columnGap: 14, alignItems: 'center',
-                                padding: '8px 0 8px 8px', borderTop: '1px solid rgba(255,255,255,0.05)',
+                                padding: '5px 0 5px 8px', borderTop: '1px solid rgba(255,255,255,0.05)',
                                 background: flagged ? 'rgba(239,68,68,0.10)' : 'transparent',
                                 borderLeft: flagged ? '3px solid #ef4444' : '3px solid transparent',
                                 borderRadius: 6,
@@ -131,11 +170,16 @@ const RiskTab = () => {
                             <span style={{ fontFamily: 'monospace', fontSize: 13, color: 'rgba(255,255,255,0.8)' }}>#{it.user_id}</span>
                             <span style={{ fontFamily: 'monospace', fontSize: 13, color: 'rgba(255,255,255,0.9)' }}>${Number(it.amount).toFixed(2)}</span>
                             <span style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                                <span style={{ fontFamily: 'monospace', fontSize: 13, fontWeight: 700, color: riskColor(it.high_risk ?? 0) }}>
+                                <span style={{
+                                    fontFamily: 'monospace', fontSize: 13, fontWeight: 700,
+                                    color: it.high_risk != null ? riskColor(it.high_risk) : 'rgba(255,255,255,0.30)',
+                                }}>
                                     {it.high_risk != null ? it.high_risk.toFixed(2) : 'null'}
                                 </span>
                                 <span style={{ flex: 1, height: 6, borderRadius: 999, overflow: 'hidden', background: 'rgba(255,255,255,0.08)', maxWidth: 120, minWidth: 70 }}>
-                                    <span style={{ display: 'block', height: '100%', borderRadius: 999, width: `${Math.round((it.high_risk ?? 0) * 100)}%`, background: riskColor(it.high_risk ?? 0) }} />
+                                    {it.high_risk != null && (
+                                        <span style={{ display: 'block', height: '100%', borderRadius: 999, width: `${Math.round(it.high_risk * 100)}%`, background: riskColor(it.high_risk) }} />
+                                    )}
                                 </span>
                             </span>
                             <span>
@@ -150,52 +194,35 @@ const RiskTab = () => {
                         </motion.div>
                         );
                     })}
+                    </div>
                 </div>
             </div>
 
-            {/* The typed question set */}
-            <div style={{ ...card, padding: 16 }}>
-                <div style={{ ...label, fontSize: 11, opacity: 0.7, marginBottom: 10 }}>The three questions (SQL constant)</div>
-                <div style={{ display: 'flex', gap: 16 }}>
-                    <pre style={{
-                        margin: 0, flex: 1, fontFamily: 'monospace', fontSize: 10.5, lineHeight: 1.55,
-                        color: 'rgba(255,255,255,0.75)', whiteSpace: 'pre-wrap',
-                        background: 'rgba(0,0,0,0.3)', padding: 12, borderRadius: 8, overflowX: 'auto',
-                    }}>{`{
-  "high_risk": {
-    "type": "noul",
-    "instructions": "Does this purchase look like bot or
-     fraud activity? Consider whether the amount
-     is unusual (very high or suspiciously round
-     like 99.00/100.00) for an e-commerce funnel
-     event."
-  },
-  "team": {
-    "type": "choice",
-    "instructions": "Which team should review this
-     purchase?",
-    "options": ["payments", "fraud", "none"]
-  },
-  "urgency": {
-    "type": "score",
-    "instructions": "How urgently should this purchase
-     be reviewed?",
-    "levels": ["routine", "today", "immediate"]
-  }
-}`}</pre>
-                    <div style={{ width: 220, fontSize: 11.5, lineHeight: 1.5, opacity: 0.65, fontFamily: "'Outfit', sans-serif", display: 'flex', flexDirection: 'column', gap: 8 }}>
-                        <span><strong style={{ color: '#00cc96' }}>noul</strong> — a probability in [0, 1]; SQL gates on it (<code style={{ fontFamily: 'monospace' }}>WHERE high_risk &gt; 0.8</code>).</span>
-                        <span><strong style={{ color: '#f59e0b' }}>choice</strong> — closed-world: exactly one declared label, so the verdict joins against a routing table.</span>
-                        <span><strong style={{ color: '#a78bfa' }}>score</strong> — a fractional position on the ordered levels (0 = routine, 2 = immediate), not a probability.</span>
-                        <span style={{ opacity: 0.7 }}>The model can refuse any question ({"{"}"type": "refusal"{'}'}), which surfaces as SQL NULL — unanswered ≠ zero. Full instructions in <code style={{ fontFamily: 'monospace' }}>sql/ai_decide_demo.sql</code>.</span>
-                    </div>
+            {/* The typed question set — compact strip; marginTop auto pins its
+                bottom edge to the bottom of the (taller) right sidebar */}
+            <div style={{ ...card, padding: '10px 16px 12px', marginTop: 'auto' }}>
+                <div style={{ ...label, fontSize: 11, opacity: 0.7, marginBottom: 8 }}>
+                    The three questions (SQL constant, in sql/ai_decide_demo.sql) — the model may refuse any of them, which surfaces as SQL NULL (unanswered ≠ zero)
+                </div>
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 12 }}>
+                    {[
+                        { name: 'high_risk', type: 'noul', color: '#00cc96', desc: 'Does this purchase look like bot or fraud activity? Consider whether the amount is unusual (very high, or suspiciously round like 99.00/100.00) for an e-commerce funnel event. Answer: probability in [0, 1] — SQL gates alerts on WHERE high_risk > 0.5.' },
+                        { name: 'team', type: 'choice', color: '#f59e0b', desc: 'Which team should review this purchase? Exactly one declared label: payments / fraud / none — closed-world, so verdicts join against a routing table.' },
+                        { name: 'urgency', type: 'score', color: '#a78bfa', desc: 'How urgently should this purchase be reviewed? A fractional position on the ordered levels routine → today → immediate (0 / 1 / 2), not a probability.' },
+                    ].map((q) => (
+                        <div key={q.name} style={{ background: 'rgba(0,0,0,0.3)', padding: '8px 10px', borderRadius: 8, borderLeft: `2px solid ${q.color}`, height: '100%', boxSizing: 'border-box' }}>
+                            <span style={{ fontFamily: 'monospace', fontSize: 11, fontWeight: 700, color: q.color }}>{q.name}</span>
+                            <span style={{ fontFamily: 'monospace', fontSize: 10, opacity: 0.45, marginLeft: 8 }}>{q.type}</span>
+                            <div style={{ fontSize: 10.5, lineHeight: 1.4, opacity: 0.65, fontFamily: "'Outfit', sans-serif", marginTop: 3 }}>{q.desc}</div>
+                        </div>
+                    ))}
                 </div>
             </div>
             </div>
 
             {/* Right: how it works */}
             <div style={{ width: 360, flexShrink: 0, display: 'flex', flexDirection: 'column', gap: 16 }}>
-                <div style={{ ...card, padding: 20 }}>
+                <div style={{ ...card, padding: 20, flex: 1 }}>
                 <div style={{ ...label, fontSize: 11, opacity: 0.7, marginBottom: 14 }}>How it works — component by component</div>
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
                     {[
@@ -203,7 +230,7 @@ const RiskTab = () => {
                         { n: 2, name: 'Kafka (Redpanda)', text: 'the durable event log — one topic feeds the dashboard, the syncs, and this pipeline independently.' },
                         { n: 3, name: 'RisingWave', text: 'the star: ingests the stream, and a materialized view calls the LLM per event as just another column. Verdicts are stored incrementally and queried like a normal table — no orchestrator, no cron.', star: true },
                         { n: 4, name: 'ai_risk UDF', text: 'packs each row’s context + three typed questions into one HTTP call (native ai_decide() from RW 3.1.2 — our alpha predates it).' },
-                        { n: 5, name: 'Adapter (:8010)', text: 'protocol shim: forces schema-valid JSON answers (never prose) and holds the only copy of the gateway token.' },
+                        { n: 5, name: 'Adapter (:8011)', text: 'protocol shim: forces schema-valid JSON answers (never prose) and holds the only copy of the gateway token.' },
                         { n: 6, name: 'LLM (GLM-5.3)', text: 'the judge — fraud probability, reviewing team, urgency score, per event.' },
                         { n: 7, name: 'This dashboard', text: 'just reads rows. No ML code, no AI SDK — all intelligence happened upstream, inside the database.' },
                     ].map((s) => (

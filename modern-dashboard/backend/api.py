@@ -1586,10 +1586,10 @@ def risk_current():
         stats = {
             "scored": len(risks),
             "avg_high_risk": round(sum(risks) / len(risks), 3) if risks else None,
-            "flagged": sum(1 for r in risks if r > 0.8),
+            "flagged": sum(1 for r in risks if r >= 0.5),
             "latest": max(times) if times else None,
         }
-        return {"degraded": False, "items": items[:10], "stats": stats}
+        return {"degraded": False, "items": items, "stats": stats}
     except Exception as e:
         logger.warning(f"Risk MV unavailable: {e}")
         return {"degraded": True, "items": [], "stats": None}
