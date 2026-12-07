@@ -86,17 +86,18 @@ echo "=== Setting up CloudBeaver (admin + demo connections) ==="
 python3 scripts/setup_cloudbeaver.py \
     || echo "⚠️  CloudBeaver setup failed — open http://localhost:8978 and configure manually" >&2
 
-# System One adapter (:8010) for the AI Risk demo: RisingWave's ai_risk UDF
+# System One adapter (:8011) for the AI Risk demo: RisingWave's ai_risk UDF
 # calls it per purchase; it bridges to the LLM gateway (token from env /
 # .env / ~/.claude/settings.json, never RisingWave). Port-guarded + supervised;
 # detached like the producers so the runner's cleanup can't take it down.
-if lsof -ti :8010 -sTCP:LISTEN >/dev/null 2>&1; then
+# (8010 is the starrocks container's published Arrow Flight port.)
+if lsof -ti :8011 -sTCP:LISTEN >/dev/null 2>&1; then
     echo "✅ systemone-adapter already running (AI Risk demo)."
 else
-    echo "=== Starting the systemone-adapter (AI Risk demo, :8010) ==="
+    echo "=== Starting the systemone-adapter (AI Risk demo, :8011) ==="
     python3 -c "import subprocess; subprocess.Popen(['./bin/4_run_ai_adapter.sh'], stdout=open('/tmp/systemone_adapter.log','w'), stderr=subprocess.STDOUT, start_new_session=True)"
     sleep 3
-    lsof -ti :8010 -sTCP:LISTEN >/dev/null 2>&1 \
+    lsof -ti :8011 -sTCP:LISTEN >/dev/null 2>&1 \
         && echo "✅ systemone-adapter up (log: /tmp/systemone_adapter.log)." \
         || echo "⚠️  adapter did not come up — check /tmp/systemone_adapter.log; the AI Risk tab will show 'Degraded'" >&2
 fi

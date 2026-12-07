@@ -1,5 +1,5 @@
 #!/bin/bash
-# Start the System One adapter for ai_decide (port 8010), supervised.
+# Start the System One adapter for ai_decide (port 8011), supervised.
 #
 # Bridges RisingWave's ai_decide() protocol to the team's Anthropic-style LLM
 # gateway. The gateway token comes from the environment (devbox/.claude
@@ -7,7 +7,8 @@
 # never enters RisingWave — the demo SQL passes a dummy Bearer key which the
 # adapter ignores. See scripts/systemone_adapter.py.
 #
-# model_url for ai_decide: http://host.docker.internal:8010/v1/systemone
+# model_url for ai_decide: http://host.docker.internal:8011/v1/systemone
+# (8010 is the starrocks container's published Arrow Flight port — keep clear.)
 set -e
 
 cd "$(dirname "$0")/.."
@@ -27,7 +28,7 @@ if [ -z "$ANTHROPIC_AUTH_TOKEN" ] && [ -f "$HOME/.claude/settings.json" ]; then
     export ANTHROPIC_MODEL="$(python3 -c "import json;print(json.load(open('$HOME/.claude/settings.json'))['env'].get('ANTHROPIC_MODEL','glm-5.3-flash'))")"
 fi
 
-export PORT="${PORT:-8010}"
+export PORT="${PORT:-8011}"
 
 if [ -z "$ANTHROPIC_AUTH_TOKEN" ] || [ -z "$ANTHROPIC_BASE_URL" ]; then
     cat >&2 <<'EOF'

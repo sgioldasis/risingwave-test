@@ -46,6 +46,34 @@ fi
 
 echo ""
 
+echo "=== Stopping System One Adapter (AI Risk demo, :8011) ==="
+STOPPED_ADAPTER=0
+if pgrep -f "bash bin/4_run_ai_adapter.sh" > /dev/null 2>&1; then
+    pkill -f "bash bin/4_run_ai_adapter.sh" 2>/dev/null || true
+    STOPPED_ADAPTER=1
+fi
+if pgrep -f "scripts/systemone_adapter.py" > /dev/null 2>&1; then
+    pkill -f "scripts/systemone_adapter.py" 2>/dev/null || true
+    sleep 1
+    # Force kill if still running
+    if pgrep -f "scripts/systemone_adapter.py" > /dev/null 2>&1; then
+        pkill -9 -f "scripts/systemone_adapter.py" 2>/dev/null || true
+    fi
+    STOPPED_ADAPTER=1
+fi
+# NOTE: no port cleanup for the adapter's port (:8011) — the pkill calls
+# above fully remove it, and port-8010 stays untouched regardless (OrbStack's
+# helper holds the wildcard *:8010 listener to forward the starrocks
+# container's published Arrow Flight port; killing listeners on 8010 would
+# take down OrbStack's Docker networking).
+if [ "$STOPPED_ADAPTER" = "1" ]; then
+    echo "✅ System One adapter stopped"
+else
+    echo "No system one adapter process found"
+fi
+
+echo ""
+
 echo "=== Stopping Reverse-ETL Demo ==="
 if pgrep -f "scripts/reverse_etl_demo_server.py" > /dev/null 2>&1; then
     echo "Stopping reverse-ETL demo helper..."

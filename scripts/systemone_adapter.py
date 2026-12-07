@@ -11,9 +11,9 @@ The real gateway token never enters RisingWave: demo SQL passes a dummy
 api_key (Bearer) which this adapter ignores. Run with the token in env:
 
     set -a; . .env 2>/dev/null; set +a   # or export ANTHROPIC_*
-    PORT=8010 uv run python scripts/systemone_adapter.py
+    PORT=8011 uv run python scripts/systemone_adapter.py
 
-model_url for ai_decide is then http://host.docker.internal:8010/v1/systemone
+model_url for ai_decide is then http://host.docker.internal:8011/v1/systemone
 (RW containers reach the host via host.docker.internal).
 """
 
@@ -25,7 +25,7 @@ import time
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-PORT = int(os.environ.get("PORT", "8010"))
+PORT = int(os.environ.get("PORT", "8011"))
 GATEWAY = os.environ.get("ANTHROPIC_BASE_URL", "").rstrip("/")
 TOKEN = os.environ.get("ANTHROPIC_AUTH_TOKEN", "")
 DEFAULT_MODEL = os.environ.get("ANTHROPIC_MODEL", "glm-5.3-flash")
