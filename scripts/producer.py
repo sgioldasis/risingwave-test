@@ -135,9 +135,18 @@ def main():
                 # 3. Purchases (Low volume)
                 # Only users who carted can purchase
                 if cart_created and random.random() < 0.33:
+                    # ~2% of purchases are deliberately suspicious for the AI
+                    # risk demo (sql/ai_decide_demo.sql): anomalous round
+                    # amounts far outside the normal range, so the LLM's
+                    # high_risk verdict occasionally crosses the 0.8 alert
+                    # threshold and the FLAGGED counter has something to count.
+                    if random.random() < 0.02:
+                        amount = random.choice([99.00, 100.00, 499.00, 999.00, 1000.00])
+                    else:
+                        amount = round(random.uniform(10, 500), 2)
                     purchase_data = {
                         "user_id": user_id,
-                        "amount": round(random.uniform(10, 500), 2),
+                        "amount": amount,
                         "event_time": event_time_str,
                         "produced_at": produced_at_str
                     }

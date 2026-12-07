@@ -6,13 +6,14 @@ import {
 } from 'recharts';
 import {
     TrendingUp, TrendingDown, Users, ShoppingCart, CreditCard,
-    Activity, Zap, Clock, Maximize2, MoreHorizontal, Brain, Search, Sparkles
+    Activity, Zap, Clock, Maximize2, MoreHorizontal, Brain, Search, Sparkles, Shield
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import PureCSSFunnel from './components/PureCSSFunnel';
 import PredictionsTab from './components/PredictionsTab';
 import QueriesTab from './components/QueriesTab';
 import EnrichedFunnelTab from './components/EnrichedFunnelTab';
+import RiskTab from './components/RiskTab';
 
 const isWebGLAvailable = () => {
     try {
@@ -285,6 +286,21 @@ const App = () => {
                         Predictions
                         <Brain size={14} className="ml-2 opacity-70" />
                     </button>
+                    <button
+                        onClick={() => setActiveTab('risk')}
+                        className={`tab-item ${activeTab === 'risk' ? 'active' : ''}`}
+                    >
+                        {activeTab === 'risk' && (
+                            <motion.div
+                                layoutId="activeTab"
+                                className="tab-active-pill"
+                                style={{ position: 'absolute', inset: '4px', zIndex: -1 }}
+                                transition={{ type: 'spring', bounce: 0.2, duration: 0.6 }}
+                            />
+                        )}
+                        AI Risk
+                        <Shield size={14} className="ml-2 opacity-70" />
+                    </button>
                 </nav>
                 </div>
 
@@ -318,6 +334,8 @@ const App = () => {
             <AnimatePresence mode="wait">
                 {activeTab === 'predictions' ? (
                         <PredictionsTab funnelData={data} />
+                    ) : activeTab === 'risk' ? (
+                        <RiskTab />
                     ) : activeTab === 'queries' ? (
                         <QueriesTab />
                     ) : activeTab === 'enriched' ? (

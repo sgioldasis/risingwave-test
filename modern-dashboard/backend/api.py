@@ -1541,6 +1541,60 @@ def query_funnel_aggregate_cached(
         raise _starrocks_http_error(e) from e
 
 
+@app.get("/api/risk/current")
+def risk_current():
+    """Live LLM adjudication of the purchase stream (ai_decide demo).
+
+    Reads the RisingWave `purchase_risk` MV, in which every purchase row is
+    scored by an LLM via ai_decide() (probability / choice / score verdict).
+    Degrades gracefully like the other RW-backed endpoints: when RW is down
+    the card renders empty with degraded=true instead of erroring.
+    """
+    if not _risingwave_reachable():
+        return {"degraded": True, "items": [], "stats": None}
+    try:
+        conn = psycopg2.connect(
+            host=RISINGWAVE_HOST, port=RISINGWAVE_PORT, user="root", dbname="dev",
+            connect_timeout=3,
+        )
+        try:
+            with conn.cursor() as cursor:
+                cursor.execute("SET statement_timeout = 4000")
+                cursor.execute("""
+                    SELECT user_id, amount, event_time,
+                           (verdict->'high_risk'->>'probability')::double precision,
+                           verdict->'team'->>'choice',
+                           (verdict->'urgency'->>'score')::double precision
+                    FROM purchase_risk
+                    ORDER BY event_time DESC
+                    LIMIT 200
+                """)
+                rows = cursor.fetchall()
+        finally:
+            conn.close()
+        items = [
+            {
+                "user_id": r[0], "amount": float(r[1]),
+                "event_time": r[2].isoformat() if r[2] else None,
+                "high_risk": float(r[3]) if r[3] is not None else None,
+                "team": r[4], "urgency": float(r[5]) if r[5] is not None else None,
+            }
+            for r in rows
+        ]
+        risks = [i["high_risk"] for i in items if i["high_risk"] is not None]
+        times = [i["event_time"] for i in items if i["event_time"]]
+        stats = {
+            "scored": len(risks),
+            "avg_high_risk": round(sum(risks) / len(risks), 3) if risks else None,
+            "flagged": sum(1 for r in risks if r > 0.8),
+            "latest": max(times) if times else None,
+        }
+        return {"degraded": False, "items": items[:10], "stats": stats}
+    except Exception as e:
+        logger.warning(f"Risk MV unavailable: {e}")
+        return {"degraded": True, "items": [], "stats": None}
+
+
 @app.get("/api/funnel/enriched")
 def get_enriched_funnel_data(
     limit: int = Query(100, description="Number of records to return")
