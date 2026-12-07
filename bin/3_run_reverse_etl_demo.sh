@@ -20,7 +20,11 @@
 PORT=${PORT:-4002}
 
 echo "=== Starting the demo's containers + the StarRocks serving stack ==="
-DEMO_SERVICES="redpanda redpanda-console kafka-connect meta-node-0 compute-node-0 frontend-node-0 compactor-0 compactor-1 dagster-webserver dagster-daemon starrocks starrocks-cn starrocks-init hms cloudbeaver"
+# redpanda-init must be here: it creates the demo topics (wallet_transactions,
+# purchases, ...). Without it, a fresh Redpanda volume leaves the topics
+# missing and starrocks_demo_setup_job fails creating src_wallet_transactions
+# ("topic wallet_transactions not found") -- seen 2026-12-07.
+DEMO_SERVICES="redpanda redpanda-init redpanda-console kafka-connect meta-node-0 compute-node-0 frontend-node-0 compactor-0 compactor-1 dagster-webserver dagster-daemon starrocks starrocks-cn starrocks-init hms cloudbeaver"
 if ! docker compose up -d $DEMO_SERVICES; then
     echo "❌ Container start failed — are the images built? Run ./bin/1_up.sh once" \
          "on a working network (VPN off) to build/pull them, then retry." >&2
