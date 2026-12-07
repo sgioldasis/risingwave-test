@@ -36,9 +36,11 @@ else
 fi
 
 # Also ensure producer port is closed if it uses one (though default is usually logic-based)
+# NOTE: -sTCP:LISTEN matters — an unfiltered lsof matches every process with a
+# CONNECTION on the port, including the browser (Zen) viewing the dashboard.
 if [[ "$OSTYPE" == "darwin"* ]]; then
     # macOS - use lsof instead
-    kill $(lsof -t -i:5000) 2>/dev/null || true
+    kill $(lsof -t -i:5000 -sTCP:LISTEN) 2>/dev/null || true
 else
     # Linux syntax
     fuser -k 5000/tcp 2>/dev/null || true
@@ -118,13 +120,15 @@ if pgrep -f "bash bin/4_run_dashboard.sh" > /dev/null 2>&1; then
 fi
 
 # Force kill ports used by dashboards and marimo
+# (-sTCP:LISTEN: never kill mere clients — the browser keeps live SSE
+# connections to :4000/:8000 and would be killed with them)
 echo "Cleaning up dashboard ports..."
 if [[ "$OSTYPE" == "darwin"* ]]; then
     # macOS - use lsof instead
-    kill $(lsof -t -i:4000) 2>/dev/null || true
-    kill $(lsof -t -i:8000) 2>/dev/null || true
-    kill $(lsof -t -i:8050) 2>/dev/null || true
-    kill $(lsof -t -i:2718) 2>/dev/null || true
+    kill $(lsof -t -i:4000 -sTCP:LISTEN) 2>/dev/null || true
+    kill $(lsof -t -i:8000 -sTCP:LISTEN) 2>/dev/null || true
+    kill $(lsof -t -i:8050 -sTCP:LISTEN) 2>/dev/null || true
+    kill $(lsof -t -i:2718 -sTCP:LISTEN) 2>/dev/null || true
 else
     # Linux syntax
     fuser -k 4000/tcp 2>/dev/null || true
@@ -209,11 +213,12 @@ else
     echo "No ML serving process found"
 fi
 
-# Kill port 8001 (ML serving default port)
+# Kill port 8001 (ML serving default port) — listeners only, same reason
+# as the dashboard ports above (the browser polls :8001's /health too).
 echo "Cleaning up ML serving port..."
 if [[ "$OSTYPE" == "darwin"* ]]; then
     # macOS - use lsof instead
-    kill $(lsof -t -i:8001) 2>/dev/null || true
+    kill $(lsof -t -i:8001 -sTCP:LISTEN) 2>/dev/null || true
 else
     # Linux syntax
     fuser -k 8001/tcp 2>/dev/null || true
@@ -319,12 +324,13 @@ echo "=== Final Port Cleanup ==="
 echo "Waiting for processes to fully terminate..."
 sleep 2
 
-# Force kill any remaining processes on dashboard ports
+# Force kill any remaining processes LISTENING on dashboard ports
+# (-sTCP:LISTEN: client connections, e.g. the browser's SSE tab, must not match)
 echo "Ensuring all dashboard ports are freed..."
-lsof -ti :4000 | xargs kill -9 2>/dev/null || true
-lsof -ti :8000 | xargs kill -9 2>/dev/null || true
-lsof -ti :8001 | xargs kill -9 2>/dev/null || true
-lsof -ti :8050 | xargs kill -9 2>/dev/null || true
+lsof -ti :4000 -sTCP:LISTEN | xargs kill -9 2>/dev/null || true
+lsof -ti :8000 -sTCP:LISTEN | xargs kill -9 2>/dev/null || true
+lsof -ti :8001 -sTCP:LISTEN | xargs kill -9 2>/dev/null || true
+lsof -ti :8050 -sTCP:LISTEN | xargs kill -9 2>/dev/null || true
 
 sleep 1
 
