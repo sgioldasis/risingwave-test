@@ -1465,6 +1465,12 @@ announce failure.
 > success on `sr_poc_external` was a fallback to the FE container's env SP credentials
 > (which have Azure RBAC on `sr-poc-cont1`) — the same catalog reads 20 rows there and
 > 403s on the vending-only schema. Only UC-native compute reads `sr_poc_vented_test`.
+> Upstream watch-list (checked 2026-12-09): RW — [#28355](https://github.com/risingwavelabs/risingwave/issues/28355);
+> StarRocks — the FileSystem-cache fix ([#83142](https://github.com/StarRocks/starrocks/pull/83142),
+> merged 2026-11-13) is on `main` only, absent from every released tag through 4.2.0 (and
+> [#77992](https://github.com/StarRocks/starrocks/pull/77992), mid-query vended-credential
+> refresh for Azure, is still open for scans outliving the ~2h SAS). `sr_poc_vented_test`
+> stays as the ready-made re-test target when either fix ships.
 > Until upstream fixes land, the v3.2.0-alpha pin + direct `adlsgen2.*` SP properties stay.
 > The subsections below are the earlier same-day state, kept for the investigation trail.
 
