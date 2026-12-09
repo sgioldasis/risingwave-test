@@ -15,7 +15,7 @@ RisingWave streams casino UC1 (Real Bet Amount) and UC2 (Turnover Percentage) in
 >
 > **Update (2026-11-08):** Full retest on RW `v3.2.0-alpha`. **Read path fixed** — UC Iceberg sources work via direct ADLS service-principal auth (`adlsgen2.*` + `catalog.type='rest_rust'`), which v3.1.1 silently drops. **Write path fully blocked** — the June "append-only works" rule no longer holds: IRC table creation is now 403 for everyone and IRC commits 500 for append and upsert alike (§20 has the full matrix). The only working upsert road into UC is Delta-direct over ADLS (delta-rs, the reverse-ETL pattern).
 >
-> **Update (2026-12-09):** UC credential vending was enabled (metastore `external_access_enabled: true` + `EXTERNAL USE SCHEMA` granted to the PoC SP — APR-351). **StarRocks now reads UC tables on vended credentials with zero static ADLS config** (verified: `databricks_uc.sr_poc_external.funnel_summary_historical`, 2,292 rows). RisingWave stable (v3.1.2) still cannot read: LoadTable with `X-Iceberg-Access-Delegation: vended-credentials` returns `config: {}` because the external location is backed by a **managed-identity** storage credential, which UC cannot vend to an external principal — the v3.2.0-alpha pin stays until the location is backed by an SP credential (ask filed on APR-351). See §21.
+> **Update (2026-12-09):** UC credential vending is now fully working (metastore toggle + `EXTERNAL USE SCHEMA` + a vendable backing credential — APR-351). **StarRocks reads UC tables on vended credentials with zero static ADLS config** (verified: `databricks_uc.sr_poc_external.funnel_summary_historical`, 2,292 rows). RisingWave — any version — still cannot read on vending alone: UC vends a **directory-scoped** ADLS SAS (`sr=d`/`sdd`) that RW's Rust storage client can't present; filed upstream as [risingwavelabs/risingwave#28355](https://github.com/risingwavelabs/risingwave/issues/28355). The v3.2.0-alpha pin + direct `adlsgen2.*` SP properties stay as the working RW read path until that fix ships. See §21.
 
 ---
 
@@ -1450,6 +1450,21 @@ announce failure.
 ---
 
 ## 21. 2026-12-09 retest — UC credential vending enabled, one blocker left
+
+> **Update (2026-12-09, later):** UC vending now **works end to end** — infra backed the
+> storage with a vendable credential (verified via the test schema `de_dev.sr_poc_vented_test`:
+> LoadTable with `X-Iceberg-Access-Delegation: vended-credentials` returns a real vended
+> ADLS SAS token, previously `config: {}`). **StarRocks-style ABFS-driver engines read UC
+> tables on pure vending with zero static config** (verified earlier same day: 2,292 rows
+> from `sr_poc_external.funnel_summary_historical`). RisingWave is the last holdout — not
+> because UC vends nothing any more, but because RW cannot consume the vended SAS: Databricks
+> vends a **directory-scoped** user-delegation SAS (`sr=d`, `sdd=7`), and RW's Rust azdls
+> FileIO presents it as a plain query-string SAS, which ADLS rejects (403). Filed upstream:
+> [risingwavelabs/risingwave#28355](https://github.com/risingwavelabs/risingwave/issues/28355).
+> Setting `vended_credentials = 'true'` on the source gets the SAS applied (fixes the
+> "no credential at all" half on the alpha; v3.1.2 predates that code entirely). Until a
+> stable RW carries the fix, the v3.2.0-alpha pin + direct `adlsgen2.*` SP properties stay.
+> The subsections below are the earlier same-day state, kept for the investigation trail.
 
 APR-351 landed its first two prerequisites, and the read matrix moved again.
 
