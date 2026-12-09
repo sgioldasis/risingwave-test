@@ -14,6 +14,8 @@ RisingWave streams casino UC1 (Real Bet Amount) and UC2 (Turnover Percentage) in
 > **Update (2026-09-02):** Newly created managed Iceberg tables in the current workspace receive the `delta.feature.catalogManaged` protocol feature. RisingWave, StarRocks, and Trino IRC commits failed with `ErrorCode: 2012` while that feature was enabled. Running `ALTER TABLE ... DROP FEATURE catalogManaged` on an isolated probe restored RisingWave and StarRocks writes while preserving `Provider = iceberg`, managed-table status, ownership, and predictive optimization. See §19 for the evidence and migration guardrails.
 >
 > **Update (2026-11-08):** Full retest on RW `v3.2.0-alpha`. **Read path fixed** — UC Iceberg sources work via direct ADLS service-principal auth (`adlsgen2.*` + `catalog.type='rest_rust'`), which v3.1.1 silently drops. **Write path fully blocked** — the June "append-only works" rule no longer holds: IRC table creation is now 403 for everyone and IRC commits 500 for append and upsert alike (§20 has the full matrix). The only working upsert road into UC is Delta-direct over ADLS (delta-rs, the reverse-ETL pattern).
+>
+> **Update (2026-12-09):** UC credential vending was enabled (metastore `external_access_enabled: true` + `EXTERNAL USE SCHEMA` granted to the PoC SP — APR-351). **StarRocks now reads UC tables on vended credentials with zero static ADLS config** (verified: `databricks_uc.sr_poc_external.funnel_summary_historical`, 2,292 rows). RisingWave stable (v3.1.2) still cannot read: LoadTable with `X-Iceberg-Access-Delegation: vended-credentials` returns `config: {}` because the external location is backed by a **managed-identity** storage credential, which UC cannot vend to an external principal — the v3.2.0-alpha pin stays until the location is backed by an SP credential (ask filed on APR-351). See §21.
 
 ---
 
@@ -1444,3 +1446,61 @@ while a quiet retry loop spins. Because the failure is semi-silent, anything
 built on `FULL_RELOAD`/refresh MVs should alert on `last_success_time` going
 stale (older than N × refresh interval) rather than trusting the refresh to
 announce failure.
+
+---
+
+## 21. 2026-12-09 retest — UC credential vending enabled, one blocker left
+
+APR-351 landed its first two prerequisites, and the read matrix moved again.
+
+### 21.1 What changed
+
+| Prerequisite | Status |
+|---|---|
+| Metastore `unity-northeurope` (`d3b7e1d5-…`) `external_access_enabled` | **true** (was false on 2026-11-19) |
+| `EXTERNAL USE SCHEMA` on `de_dev.sr_poc_external` → PoC SP `27a78a40-…` | granted 2026-12-09, self-service |
+| StarRocks read on vended credentials | **works** — `databricks_uc.sr_poc_external.funnel_summary_historical` returns 2,292 rows through the standard PoC catalog, whose properties contain only the OAuth catalog credential (no `aws.s3.*`/ADLS storage keys at all) |
+| Trino read without static ADLS identity | **still impossible** — upstream gap trinodb/trino#23238 (Trino cannot consume vended Azure credentials; it needs a directly configured identity) |
+| RisingWave stable (v3.1.2) read on vended credentials | **still blocked** — see 21.2 |
+
+### 21.2 RisingWave stable retest — UC still vends nothing
+
+Method: standalone `risingwavelabs/risingwave:v3.1.2` container, source created
+with `catalog.type = 'rest'` and **no `adlsgen2.*` properties** (pure vending
+path), plus a direct IRC probe with the SP's OAuth token:
+
+```
+GET /api/2.1/unity-catalog/iceberg-rest/v1/de_dev/sr_poc_external/iceberg_countries
+X-Iceberg-Access-Delegation: vended-credentials
+→ config: {}        (empty — UC vends nothing)
+```
+
+Data-plane read fails with the same quiet 10 s `Failed to load manifest list`
+io timeout as v3.1.1. Root cause is now isolated to a single item: the
+external location `stkznneusrpoccdddevstd_sr-poc-cont1` is backed by the
+`storage-connector` credential, an Azure **managed identity** — and UC cannot
+vend managed-identity-derived tokens to an external principal. The toggle and
+the schema grant were necessary but not sufficient.
+
+**Unblock ask (filed on APR-351):** back the external location with an
+SP (OAuth-secret) storage credential — the PoC SP already holds Azure RBAC on
+the container and `READ_FILES` on the location, so no further grants are
+needed. Once it lands: RW stable, Trino (via the vended token its SDK
+supports for non-Azure clouds; Azure still needs #23238 fixed) and DuckDB all
+get re-tested, and the v3.2.0-alpha image pin + `adlsgen2.*` properties can be
+retired from the PoC repo.
+
+### 21.3 Operational note — granting EXTERNAL USE SCHEMA
+
+`EXTERNAL USE SCHEMA` cannot be granted through the permissions API: a PATCH
+to `/api/2.1/unity-catalog/permissions/schema/…` is accepted but **silently
+ignores** the privilege, and the CLI's typed `grants update` models reject the
+request body. It requires a real SQL statement through a SQL warehouse:
+
+```sql
+GRANT EXTERNAL USE SCHEMA ON SCHEMA de_dev.sr_poc_external TO `<sp-app-id>`;
+```
+
+Executed via the Statement Execution API on the `risingwave-poc` warehouse by
+an operator whose identity is a member of the parent catalog owner group
+(`proj_dbw_dev_bigdata_admins-data_bristol_ug`). Verified with `grants get`.

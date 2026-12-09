@@ -3,6 +3,8 @@
 RisingWave reads Databricks Unity Catalog Iceberg tables back into itself as `CREATE SOURCE` + `CREATE VIEW` objects, then executes OLAP-style queries through the embedded DataFusion engine. Same psql connection, same SQL dialect — no SQL Warehouse cost, no Databricks compute.
 
 > **Status: WORKING ✅ (2026-06-07).** Both tables readable via `adlsgen2.account_key`. Sources created in `de_dev.rw_poc` which is backed by `stkznneurwpoccdddevstd`. See §9 for the investigation history and why vended credentials don't work.
+>
+> **Update (2026-12-09):** §13's "vended credentials don't work" conclusion is now only half the story — UC credential vending was enabled (metastore toggle + `EXTERNAL USE SCHEMA`, APR-351) and **StarRocks reads these UC tables on vended credentials with zero static ADLS config**. What still blocks RisingWave stable is that the external location is backed by a managed-identity credential, which UC cannot vend to an external principal (risingwave-poc ask filed on APR-351). Current working RW read path: `adlsgen2.*` SP auth on RW v3.2.0-alpha — see [`DATABRICKS_ICEBERG_SINK.md`](DATABRICKS_ICEBERG_SINK.md) §21 for the full 2026-12-09 matrix.
 
 ---
 

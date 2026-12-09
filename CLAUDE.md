@@ -41,6 +41,7 @@ devbox shell          # sets up venv, starts local Postgres, loads .env
 # Start services
 ./bin/4_run_modern.sh      # React dashboard (port 4000) + FastAPI backend
 ./bin/4_run_ml_serving.sh  # ML prediction API (port 8001)
+./bin/4_run_ai_adapter.sh  # System One adapter (port 8011): bridges RisingWave's ai_risk UDF to the LLM gateway; token from env/.env/~/.claude/settings.json
 
 # Query Iceberg externally
 ./bin/5_duckdb_iceberg.sh
@@ -110,6 +111,10 @@ On-run-start hooks in `dbt_project.yml` create Python UDFs and the Iceberg conne
 
 `ml/` contains River-based online learning. `OnlineLearner` / `KafkaOnlineLearner` call `learn_one()` incrementally, checkpoint to MinIO every 60s. `ml/serving/api.py` (FastAPI, port 8001) exposes `/predict`, `/online/status`, `/learn`.
 
+### AI Risk demo
+
+Every purchase is adjudicated by an LLM inside RisingWave: `sql/ai_decide_demo.sql` defines an embedded Python UDF `ai_risk` + `purchase_risk` MV whose verdicts surface in the dashboard's AI Risk tab. The UDF calls the **System One adapter** (`scripts/systemone_adapter.py`, port **8011** — 8010 is StarRocks's Arrow Flight port), which holds the only LLM gateway token and speaks the strict JSON answer contract. Both start automatically with `./bin/3_run_starrocks_superset_demo.sh`; Stop Everything (`6_down.sh`) stops the adapter too. `scripts/producer.py` injects ~2% suspicious round amounts so the ≥0.5 flag threshold fires. See `docs/poc/AI_RISK_DEMO.md`.
+
 ### Orchestration
 
 Dagster (`orchestration/`) runs on ports 3000 (webserver) + daemon. Storage is SQLite under `./dagster_storage`. After any dbt model tag or config change, run `dbt parse` and restart the Dagster daemon.
@@ -130,6 +135,7 @@ Dagster (`orchestration/`) runs on ports 3000 (webserver) + daemon. Storage is S
 | React dashboard | http://localhost:4000 |
 | Superset (BI) | http://localhost:3002 (admin/sr_poc_admin_2026) |
 | ML API docs | http://localhost:8001/docs |
+| System One adapter (AI Risk) | http://localhost:8011 (health GET; holds the only LLM gateway token — never echoed, never in RisingWave) |
 | PostgreSQL | `localhost:5432` |
 
 ## Known RisingWave constraints
