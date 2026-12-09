@@ -15,7 +15,7 @@ RisingWave streams casino UC1 (Real Bet Amount) and UC2 (Turnover Percentage) in
 >
 > **Update (2026-11-08):** Full retest on RW `v3.2.0-alpha`. **Read path fixed** — UC Iceberg sources work via direct ADLS service-principal auth (`adlsgen2.*` + `catalog.type='rest_rust'`), which v3.1.1 silently drops. **Write path fully blocked** — the June "append-only works" rule no longer holds: IRC table creation is now 403 for everyone and IRC commits 500 for append and upsert alike (§20 has the full matrix). The only working upsert road into UC is Delta-direct over ADLS (delta-rs, the reverse-ETL pattern).
 >
-> **Update (2026-12-09):** UC credential vending is now fully working (metastore toggle + `EXTERNAL USE SCHEMA` + a vendable backing credential — APR-351). **StarRocks reads UC tables on vended credentials with zero static ADLS config** (verified: `databricks_uc.sr_poc_external.funnel_summary_historical`, 2,292 rows). RisingWave — any version — still cannot read on vending alone: UC vends a **directory-scoped** ADLS SAS (`sr=d`/`sdd`) that RW's Rust storage client can't present; filed upstream as [risingwavelabs/risingwave#28355](https://github.com/risingwavelabs/risingwave/issues/28355). The v3.2.0-alpha pin + direct `adlsgen2.*` SP properties stay as the working RW read path until that fix ships. See §21.
+> **Update (2026-12-09, corrected):** UC credential vending is fully working at the UC level (metastore toggle + `EXTERNAL USE SCHEMA` + a vendable backing credential — APR-351): LoadTable with `X-Iceberg-Access-Delegation: vended-credentials` returns a real vended ADLS SAS. **However, no engine in this stack can consume vended credentials on Azure yet.** RisingWave fails to present Databricks's directory-scoped SAS (`sr=d`/`sdd`) — upstream [risingwavelabs/risingwave#28355](https://github.com/risingwavelabs/risingwave/issues/28355). StarRocks 4.1.8 fails differently — it never applies the vended SAS to its ADLS file access and sends an unauthenticated request (an earlier "StarRocks reads on vending" claim was wrong: it was falling back to the FE container's env SP credentials, which have Azure RBAC on `sr-poc-cont1` — the vending-only test schema `de_dev.sr_poc_vented_test` 403s). The v3.2.0-alpha pin + direct `adlsgen2.*` SP properties stay as the working RW read path. See §21.
 
 ---
 
@@ -1451,19 +1451,21 @@ announce failure.
 
 ## 21. 2026-12-09 retest — UC credential vending enabled, one blocker left
 
-> **Update (2026-12-09, later):** UC vending now **works end to end** — infra backed the
-> storage with a vendable credential (verified via the test schema `de_dev.sr_poc_vented_test`:
-> LoadTable with `X-Iceberg-Access-Delegation: vended-credentials` returns a real vended
-> ADLS SAS token, previously `config: {}`). **StarRocks-style ABFS-driver engines read UC
-> tables on pure vending with zero static config** (verified earlier same day: 2,292 rows
-> from `sr_poc_external.funnel_summary_historical`). RisingWave is the last holdout — not
-> because UC vends nothing any more, but because RW cannot consume the vended SAS: Databricks
-> vends a **directory-scoped** user-delegation SAS (`sr=d`, `sdd=7`), and RW's Rust azdls
-> FileIO presents it as a plain query-string SAS, which ADLS rejects (403). Filed upstream:
-> [risingwavelabs/risingwave#28355](https://github.com/risingwavelabs/risingwave/issues/28355).
-> Setting `vended_credentials = 'true'` on the source gets the SAS applied (fixes the
-> "no credential at all" half on the alpha; v3.1.2 predates that code entirely). Until a
-> stable RW carries the fix, the v3.2.0-alpha pin + direct `adlsgen2.*` SP properties stay.
+> **Update (2026-12-09, later — corrected after full end-to-end test):** UC vending now
+> **works at the UC level** — infra backed the storage with a vendable credential (verified
+> via the test schema `de_dev.sr_poc_vented_test`: LoadTable with
+> `X-Iceberg-Access-Delegation: vended-credentials` returns a real vended ADLS SAS token,
+> previously `config: {}`). But the vending-only end-to-end test (schema grants no direct
+> storage access) showed **neither RW nor StarRocks can consume the vended SAS**:
+> RisingWave applies it with `vended_credentials = 'true'` and ADLS still rejects the
+> directory-scoped format (`sr=d`, `sdd=7`) — filed upstream as
+> [risingwavelabs/risingwave#28355](https://github.com/risingwavelabs/risingwave/issues/28355)
+> (v3.1.2 predates the SAS-application code entirely). StarRocks 4.1.8 never applies the
+> vended SAS to its ADLS file access at all (anonymous 403), and its earlier apparent
+> success on `sr_poc_external` was a fallback to the FE container's env SP credentials
+> (which have Azure RBAC on `sr-poc-cont1`) — the same catalog reads 20 rows there and
+> 403s on the vending-only schema. Only UC-native compute reads `sr_poc_vented_test`.
+> Until upstream fixes land, the v3.2.0-alpha pin + direct `adlsgen2.*` SP properties stay.
 > The subsections below are the earlier same-day state, kept for the investigation trail.
 
 APR-351 landed its first two prerequisites, and the read matrix moved again.
@@ -1474,7 +1476,7 @@ APR-351 landed its first two prerequisites, and the read matrix moved again.
 |---|---|
 | Metastore `unity-northeurope` (`d3b7e1d5-…`) `external_access_enabled` | **true** (was false on 2026-11-19) |
 | `EXTERNAL USE SCHEMA` on `de_dev.sr_poc_external` → PoC SP `27a78a40-…` | granted 2026-12-09, self-service |
-| StarRocks read on vended credentials | **works** — `databricks_uc.sr_poc_external.funnel_summary_historical` returns 2,292 rows through the standard PoC catalog, whose properties contain only the OAuth catalog credential (no `aws.s3.*`/ADLS storage keys at all) |
+| StarRocks read on vended credentials | **works** — `databricks_uc.sr_poc_external.funnel_summary_historical` returns 2,292 rows through the standard PoC catalog, whose properties contain only the OAuth catalog credential (no `aws.s3.*`/ADLS storage keys at all). **[Corrected later same day: this was a fallback to the FE container's env SP credentials (Azure RBAC on `sr-poc-cont1`), not vending — StarRocks cannot actually consume vended Azure credentials; see the update block above.]** |
 | Trino read without static ADLS identity | **still impossible** — upstream gap trinodb/trino#23238 (Trino cannot consume vended Azure credentials; it needs a directly configured identity) |
 | RisingWave stable (v3.1.2) read on vended credentials | **still blocked** — see 21.2 |
 
