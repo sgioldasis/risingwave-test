@@ -4,7 +4,18 @@ RisingWave reads Databricks Unity Catalog Iceberg tables back into itself as `CR
 
 > **Status: WORKING ✅ (2026-06-07).** Both tables readable via `adlsgen2.account_key`. Sources created in `de_dev.rw_poc` which is backed by `stkznneurwpoccdddevstd`. See §9 for the investigation history and why vended credentials don't work.
 >
-> **Update (2026-12-09, corrected):** §13's "vended credentials don't work" conclusion is now obsolete in one sense — UC vending fully works (metastore toggle + `EXTERNAL USE SCHEMA` + vendable backing credential, APR-351): LoadTable returns a real vended ADLS SAS. But **no engine in this stack consumes vended credentials on Azure yet**: RisingWave can't present the directory-scoped SAS (`sr=d`/`sdd`) — upstream [risingwavelabs/risingwave#28355](https://github.com/risingwavelabs/risingwave/issues/28355) — and StarRocks never applies the vended SAS (an earlier "StarRocks reads on vending" claim was an env-SP fallback; the vending-only schema `de_dev.sr_poc_vented_test` 403s). Current working RW read path: `adlsgen2.*` SP auth on RW v3.2.0-alpha — see [`DATABRICKS_ICEBERG_SINK.md`](DATABRICKS_ICEBERG_SINK.md) §21 for the full 2026-12-09 matrix.
+> **Update (2026-12-10, final):** UC credential vending now works **end to end** (APR-351): on
+> infra's VPN-accessible test storage (`de_dev.sr_poc_vented_test2`), RW stable v3.1.2 and
+> v3.2.0-alpha (with `vended_credentials = 'true'`) and StarRocks 4.1.8 all read a
+> vending-only schema with zero static storage credentials. The `RW_IMAGE` pin is retired —
+> stable v3.1.2 handles both vended credentials and direct `adlsgen2.*` SP properties.
+> Locations backed by a managed-identity credential (e.g. `sr-poc-cont1`, used by these
+> sources) still cannot vend — the sources here keep direct SP/account-key properties, which
+> work on 3.1.2. The 2026-12-09 "engines can't consume vended SAS" conclusions were artifacts
+> of a storage-account firewall (Azure returns the same `AuthorizationFailure` for firewall
+> denials as for permission denials); the issue filed on them
+> ([risingwavelabs/risingwave#28355](https://github.com/risingwavelabs/risingwave/issues/28355))
+> was corrected and closed. See [`DATABRICKS_ICEBERG_SINK.md`](DATABRICKS_ICEBERG_SINK.md) §21.
 
 ---
 

@@ -15,7 +15,21 @@ RisingWave streams casino UC1 (Real Bet Amount) and UC2 (Turnover Percentage) in
 >
 > **Update (2026-11-08):** Full retest on RW `v3.2.0-alpha`. **Read path fixed** — UC Iceberg sources work via direct ADLS service-principal auth (`adlsgen2.*` + `catalog.type='rest_rust'`), which v3.1.1 silently drops. **Write path fully blocked** — the June "append-only works" rule no longer holds: IRC table creation is now 403 for everyone and IRC commits 500 for append and upsert alike (§20 has the full matrix). The only working upsert road into UC is Delta-direct over ADLS (delta-rs, the reverse-ETL pattern).
 >
-> **Update (2026-12-09, corrected):** UC credential vending is fully working at the UC level (metastore toggle + `EXTERNAL USE SCHEMA` + a vendable backing credential — APR-351): LoadTable with `X-Iceberg-Access-Delegation: vended-credentials` returns a real vended ADLS SAS. **However, no engine in this stack can consume vended credentials on Azure yet.** RisingWave fails to present Databricks's directory-scoped SAS (`sr=d`/`sdd`) — upstream [risingwavelabs/risingwave#28355](https://github.com/risingwavelabs/risingwave/issues/28355). StarRocks 4.1.8 fails differently — it never applies the vended SAS to its ADLS file access and sends an unauthenticated request (an earlier "StarRocks reads on vending" claim was wrong: it was falling back to the FE container's env SP credentials, which have Azure RBAC on `sr-poc-cont1` — the vending-only test schema `de_dev.sr_poc_vented_test` 403s). The v3.2.0-alpha pin + direct `adlsgen2.*` SP properties stay as the working RW read path. See §21.
+> **Update (2026-12-10, final):** UC credential vending now works **end to end** (APR-351).
+> On infra's VPN-accessible test storage (`de_dev.sr_poc_vented_test2`, account
+> `stkznneuvendedcdddevstd`), all three engines read the vending-only schema with zero
+> static storage credentials: **RW stable v3.1.2** and **v3.2.0-alpha** (both via
+> `vended_credentials = 'true'` on the source) and **StarRocks 4.1.8** (stock
+> `databricks_uc` catalog). The v3.2.0-alpha pin has been retired — `RW_IMAGE` in `.env`
+> is now stable `v3.1.2`, which handles both vended credentials and direct
+> `adlsgen2.*` SP properties. Locations backed by a **managed-identity** credential
+> (e.g. `sr-poc-cont1`) still cannot vend — sources there keep direct SP properties,
+> which work on 3.1.2. The earlier "RW/SR cannot consume vended SAS" conclusions
+> (2026-12-09, including [risingwavelabs/risingwave#28355](https://github.com/risingwavelabs/risingwave/issues/28355),
+> now closed) were artifacts of a storage-account firewall: the first test schema's
+> account (`stkznneucommoncdddevstd`) is unreachable from VPN-based networks, and Azure
+> returns the same `AuthorizationFailure` for firewall denials as for permission denials.
+> See §21.
 
 ---
 
@@ -1449,32 +1463,47 @@ announce failure.
 
 ---
 
-## 21. 2026-12-09 retest — UC credential vending enabled, one blocker left
+## 21. 2026-12-09/10 — UC credential vending: enabled, verified end to end
 
-> **Update (2026-12-09, later — corrected after full end-to-end test):** UC vending now
-> **works at the UC level** — infra backed the storage with a vendable credential (verified
-> via the test schema `de_dev.sr_poc_vented_test`: LoadTable with
-> `X-Iceberg-Access-Delegation: vended-credentials` returns a real vended ADLS SAS token,
-> previously `config: {}`). But the vending-only end-to-end test (schema grants no direct
-> storage access) showed **neither RW nor StarRocks can consume the vended SAS**:
-> RisingWave applies it with `vended_credentials = 'true'` and ADLS still rejects the
-> directory-scoped format (`sr=d`, `sdd=7`) — filed upstream as
-> [risingwavelabs/risingwave#28355](https://github.com/risingwavelabs/risingwave/issues/28355)
-> (v3.1.2 predates the SAS-application code entirely). StarRocks 4.1.8 never applies the
-> vended SAS to its ADLS file access at all (anonymous 403), and its earlier apparent
-> success on `sr_poc_external` was a fallback to the FE container's env SP credentials
-> (which have Azure RBAC on `sr-poc-cont1`) — the same catalog reads 20 rows there and
-> 403s on the vending-only schema. Only UC-native compute reads `sr_poc_vented_test`.
-> Upstream watch-list (checked 2026-12-09): RW — [#28355](https://github.com/risingwavelabs/risingwave/issues/28355);
-> StarRocks — the FileSystem-cache fix ([#83142](https://github.com/StarRocks/starrocks/pull/83142),
-> merged 2026-11-13) is on `main` **and both `branch-4.1`/`branch-4.2` heads**, but no
-> released tag (through 4.1.9/4.2.0) has it — expect it in the next patch of each line
-> (4.1.10 / 4.2.1; SR patch cadence ~2–3 weeks, est. mid-to-late Dec 2026, no official
-> date). [#77992](https://github.com/StarRocks/starrocks/pull/77992), mid-query
-> vended-credential refresh for Azure, is still open for scans outliving the ~2h SAS.
-> `sr_poc_vented_test` stays as the ready-made re-test target when either fix ships.
-> Until upstream fixes land, the v3.2.0-alpha pin + direct `adlsgen2.*` SP properties stay.
-> The subsections below are the earlier same-day state, kept for the investigation trail.
+> **Final state (2026-12-10).** Infra enabled UC vending (metastore toggle +
+> `EXTERNAL USE SCHEMA` on the test schemas for the PoC SP) and provisioned two test
+> schemas: `de_dev.sr_poc_vented_test` (on the `de_dev` managed storage) and
+> `de_dev.sr_poc_vented_test2` (on a dedicated VPN-accessible account
+> `stkznneuvendedcdddevstd` with its own external location — see their terraform MR 791).
+>
+> **Verified end-to-end on `sr_poc_vented_test2`** (scratch table + 3 rows, all reads
+> with zero static storage credentials):
+>
+> | Engine | Result |
+> |---|---|
+> | RW v3.1.2 (stable) + `vended_credentials = 'true'` | ✅ 3 rows |
+> | RW v3.2.0-alpha + `vended_credentials = 'true'` | ✅ 3 rows |
+> | StarRocks 4.1.8, stock `databricks_uc` catalog | ✅ 3 rows |
+> | RW v3.1.2 + direct `adlsgen2.*` SP props (on `sr_poc_external`) | ✅ 20 rows |
+>
+> **Lessons from the two-day investigation:**
+> - **Storage-account firewalls mimic auth failures.** The first test schema's account
+>   (`stkznneucommoncdddevstd`, the `de_dev` managed storage) is unreachable from
+>   VPN-based networks; Azure answers firewall-denied requests with the same
+>   `AuthorizationFailure` as permission-denied ones. Every 403 we saw there —
+>   StarRocks's "anonymous" HEAD, RW `rest_rust`'s failure — was the firewall, not auth.
+>   Probe data-plane reads on a storage account you can actually reach.
+> - **RW stable consumes vended SAS since 3.1.2** (iceberg-rust `edc64dc19`, 2026-10-02):
+>   `catalog.type = 'rest'` + `vended_credentials = 'true'`, no storage properties.
+>   3.1.0/3.1.1 predate it and time out with vending-only sources.
+> - **Direct `adlsgen2.*` SP properties also work on 3.1.2** (the prop-forwarding that
+>   was missing in 3.1.1) — both auth paths are viable on stable.
+> - Locations backed by a **managed-identity** credential still vend nothing
+>   (`config: {}`) — UC only vends from SP/OAuth-secret credentials. Sources on such
+>   locations (`sr_poc_external` / `sr-poc-cont1`) keep direct SP properties.
+> - Trino still cannot consume vended Azure credentials (trinodb/trino#23238).
+> - Test issue [risingwavelabs/risingwave#28355](https://github.com/risingwavelabs/risingwave/issues/28355)
+>   (filed on the wrong-premise 403s) was corrected and closed once the firewall was
+>   identified. SR PR [#83142](https://github.com/StarRocks/starrocks/pull/83142)
+>   (FileSystem-cache credential fingerprint) remains a valid upstream hardening but was
+>   not needed for the vending-only read to work.
+>
+> The subsections below are the 2026-12-09 intermediate state, kept for the trail.
 
 APR-351 landed its first two prerequisites, and the read matrix moved again.
 
