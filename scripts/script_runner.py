@@ -681,9 +681,19 @@ HTML_TEMPLATE = '''<!DOCTYPE html>
         }
         
         function connectWebSocket() {
-            ws = new WebSocket(`ws://${window.location.host}/ws`);
+            // Close any superseded socket first: leftover half-open sockets from server
+            // restarts otherwise accumulate, and every broadcast then renders once per
+            // socket (the "multiple outputs" of one script run).
+            if (ws) {
+                ws.onclose = null;
+                ws.onerror = null;
+                ws.onmessage = null;
+                try { ws.close(); } catch (e) { /* already closing */ }
+            }
+            const socket = new WebSocket(`ws://${window.location.host}/ws`);
+            ws = socket;
             
-            ws.onopen = () => {
+            socket.onopen = () => {
                 console.log('WebSocket connected');
                 document.getElementById('connectionStatus').textContent = '⚡ Connected';
                 if (reconnectInterval) {
@@ -692,12 +702,15 @@ HTML_TEMPLATE = '''<!DOCTYPE html>
                 }
             };
             
-            ws.onmessage = (event) => {
+            socket.onmessage = (event) => {
                 const data = JSON.parse(event.data);
                 handleMessage(data);
             };
             
-            ws.onclose = () => {
+            socket.onclose = () => {
+                // Only the current socket schedules a reconnect — a superseded one
+                // closing must not spawn duplicate connections.
+                if (socket !== ws) return;
                 console.log('WebSocket disconnected');
                 document.getElementById('connectionStatus').textContent = '🔌 Disconnected';
                 if (!reconnectInterval) {
@@ -705,7 +718,7 @@ HTML_TEMPLATE = '''<!DOCTYPE html>
                 }
             };
             
-            ws.onerror = (error) => {
+            socket.onerror = (error) => {
                 console.error('WebSocket error:', error);
             };
         }
