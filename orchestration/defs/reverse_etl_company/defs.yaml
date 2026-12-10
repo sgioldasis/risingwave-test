@@ -18,7 +18,8 @@ attributes:
     state_table: reverse_etl_company_state
     # The watermark lives in this UC-named Delta table (setup creates it with one
     # warehouse statement); the comparison notebook derives the same name.
-    state_backend: delta
+    state_schema: sr_poc_vented_test2
+    state_backend: iceberg
     kafka_topic: reverse_etl_company_topic
     catalog: de_dev
     schema_name: sr_poc_external

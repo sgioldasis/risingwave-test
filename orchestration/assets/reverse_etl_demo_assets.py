@@ -6,7 +6,7 @@ existing table brings their own table and their own state, and gets neither asse
 """
 
 from dagster import AssetExecutionContext, AssetKey, MetadataValue, asset
-from kaizen_dagster_reverse_etl.core.state import delta_state_ddl
+from kaizen_dagster_reverse_etl.core.state import delta_state_ddl, iceberg_state_ddl
 
 from . import reverse_etl_connections as connections
 from .databricks_cost_meter import reset as meter_reset
@@ -100,6 +100,16 @@ def build_table_setup_asset(cfg: ReverseEtlSyncConfig):
             # RowTracking off — both Databricks defaults break delta-rs).
             databricks.run_sql(token, delta_state_ddl(cfg.state_fqn).replace("CREATE TABLE ", "CREATE TABLE IF NOT EXISTS ", 1))
             state_desc = f"{cfg.state_fqn} (Delta, resolved through UC at run time)"
+        elif cfg.state_backend == "iceberg":
+            # The vendable-storage path: the state table is an Iceberg table created by
+            # warehouse statements (the UC REST catalog returns 403 for external table
+            # creation), then unlocked for external writers by dropping catalogManaged.
+            # The sync itself reads/writes it through pyiceberg with vended credentials —
+            # no direct storage identity anywhere. IF NOT EXISTS + the idempotent DROP
+            # FEATURE keep re-runs green.
+            for statement in iceberg_state_ddl(cfg.state_fqn).split(";\n"):
+                databricks.run_sql(token, statement)
+            state_desc = f"{cfg.state_fqn} (Iceberg, read and written by pyiceberg over vended credentials)"
         else:
             PostgresSyncState(postgres, cfg.state_table).create()
             state_desc = f"{cfg.state_table} (Postgres)"

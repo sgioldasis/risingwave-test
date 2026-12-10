@@ -30,7 +30,8 @@ attributes:
     # time -- no Postgres, no warehouse compute. Its own table on purpose: the library's
     # inverness instance writes its reverse_etl_sync_state rows keyed by the same
     # sync_name, and a shared watermark would advance against this demo's runs.
-    state_backend: delta
+    state_schema: sr_poc_vented_test2
+    state_backend: iceberg
     kafka_topic: reverse_etl_delta_topic
     # The point of this sync (see the header): create the source as plain Delta --
     # Change Data Feed plus column mapping, no UniForm/Iceberg compat.

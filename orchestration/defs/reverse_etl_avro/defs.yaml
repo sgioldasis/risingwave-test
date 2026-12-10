@@ -23,7 +23,8 @@ attributes:
     state_table: reverse_etl_avro_state
     # The watermark lives in this UC-named Delta table (setup creates it with one
     # warehouse statement); the comparison notebook derives the same name.
-    state_backend: delta
+    state_schema: sr_poc_vented_test2
+    state_backend: iceberg
     kafka_topic: reverse_etl_avro_topic
     # The Kafka message format: "avro" = Confluent wire format with the schemas in
     # the staging registry (one <topic>-key and <topic>-value subject per topic);

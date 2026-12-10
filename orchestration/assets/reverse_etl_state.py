@@ -281,9 +281,21 @@ def build_sync_state(cfg, postgres=None, databricks=None) -> SyncState:
     """The state backend the config chose. Postgres needs the postgres resource; DuckDB needs
     only its file path — a duckdb-state sync never requires the postgres resource; Delta needs
     the databricks connection for the UC storage lookup (the table itself is the deployment's
-    one-time setup — the sync never creates it)."""
+    one-time setup — the sync never creates it); Iceberg needs the workspace URL and talks to
+    the UC Iceberg REST catalog with vended credentials (the wheel's IcebergSyncState)."""
     if cfg.state_backend == "duckdb":
         return DuckDBSyncState(cfg.state_path)
+    if cfg.state_backend == "iceberg":
+        if databricks is None:
+            raise ValueError("the iceberg state backend needs the databricks connection (the workspace URL)")
+        from kaizen_dagster_reverse_etl.core.connections import iceberg_state_catalog
+        from kaizen_dagster_reverse_etl.core.state import IcebergSyncState
+
+        warehouse = cfg.state_catalog or cfg.catalog
+        identifier = f"{cfg.state_schema or cfg.schema}.{cfg.state_table}"
+        return IcebergSyncState(
+            iceberg_state_catalog(databricks.workspace_url, warehouse), identifier
+        )
     if cfg.state_backend == "delta":
         if databricks is None:
             raise ValueError("the delta state backend needs the databricks connection (the UC storage lookup)")
