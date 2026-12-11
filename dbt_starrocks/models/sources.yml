@@ -9,7 +9,7 @@ sources:
 
   - name: databricks_uc
     database: databricks_uc
-    schema: sr_poc_external
+    schema: sr_poc_vented_test2
     tables:
       - name: funnel_summary_historical
       - name: iceberg_countries

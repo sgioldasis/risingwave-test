@@ -55,13 +55,13 @@ echo "Checking StarRocks catalogs..."
 run_sql "SHOW CATALOGS LIKE 'databricks_uc'; SHOW CATALOGS LIKE 'lakekeeper_local'; SHOW CATALOGS LIKE 'risingwave';"
 
 echo "Checking Databricks Unity Catalog namespace..."
-run_sql "SHOW DATABASES FROM databricks_uc; SHOW TABLES FROM databricks_uc.rw_poc;"
+run_sql "SHOW DATABASES FROM databricks_uc; SHOW TABLES FROM databricks_uc.sr_poc_vented_test2;"
 
 echo "Reading Databricks table metadata..."
-run_sql "DESCRIBE databricks_uc.rw_poc.rw_casino_transactions;"
+run_sql "DESCRIBE databricks_uc.sr_poc_vented_test2.rw_casino_transactions;"
 
 echo "Reading Databricks table data..."
-run_sql "SELECT * FROM databricks_uc.rw_poc.rw_casino_transactions LIMIT 5;"
+run_sql "SELECT * FROM databricks_uc.sr_poc_vented_test2.rw_casino_transactions LIMIT 5;"
 
 echo "StarRocks Databricks smoke test passed."
 echo "MySQL: mysql -h 127.0.0.1 -P 9030 -u root"

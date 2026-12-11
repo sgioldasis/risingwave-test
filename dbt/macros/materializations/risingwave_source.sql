@@ -23,6 +23,8 @@
   {%- set oauth2_server_uri      = config.get('oauth2_server_uri') -%}
   {%- set catalog_credential     = config.get('catalog_credential') -%}
   {%- set catalog_scope          = config.get('catalog_scope') -%}
+  {# UC credential vending (RW >= 3.1.2): when set, no adlsgen2.* storage properties are rendered #}
+  {%- set vended_credentials     = config.get('vended_credentials') -%}
   {%- set adlsgen2_account_name  = config.get('adlsgen2_account_name') -%}
   {%- set adlsgen2_account_key   = config.get('adlsgen2_account_key') -%}
 
@@ -54,9 +56,14 @@
         {%- if oauth2_server_uri %},
         catalog.oauth2_server_uri = '{{ oauth2_server_uri }}',
         catalog.credential        = '{{ catalog_credential }}',
-        catalog.scope             = '{{ catalog_scope }}',
+        catalog.scope             = '{{ catalog_scope }}'
+        {%- if adlsgen2_account_key %},
         adlsgen2.account_name     = '{{ adlsgen2_account_name }}',
         adlsgen2.account_key      = '{{ adlsgen2_account_key }}'
+        {%- endif %}
+        {%- if vended_credentials %},
+        vended_credentials        = '{{ vended_credentials }}'
+        {%- endif %}
         {%- endif %}
     );
   {% endcall %}

@@ -229,7 +229,14 @@ class DemoSyncHooks(SyncHooks):
             # would be detected twice and the second ALTER would fail on the already-renamed column.
             # The event-era ids come from the event-era version: the final ids no longer contain the
             # old name, and an id-less recorded column would read as a drop instead of the rename it was.
-            event_ids = get_column_ids(schema["source_location"], version=schema["event_fields_version"])
+            # The SQL read engine has no columnMapping ids anywhere (information_schema
+            # cannot see them) — an empty id map is that engine's honest answer, and the
+            # event-era diff then treats renames as drop + add like any unmapped table.
+            event_ids = (
+                {}
+                if cfg.read_engine == "databricks_sql"
+                else get_column_ids(schema["source_location"], version=schema["event_fields_version"])
+            )
             event_recorded = [{"name": field[0], "id": event_ids.get(field[0])} for field in schema["event_row_fields"]]
             for old_to_new in schema_changes["renamed"]:
                 old, new = [part.strip() for part in old_to_new.split("->")]

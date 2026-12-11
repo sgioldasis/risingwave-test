@@ -29,8 +29,8 @@ PROTO_DIR = Path(__file__).parent.parent.parent / "proto"
 # TBLPROPERTIES are appended uniformly below.
 _UC_TABLES = [
     (
-        "de_dev.rw_poc.rw_casino_transactions",
-        """CREATE TABLE IF NOT EXISTS de_dev.rw_poc.rw_casino_transactions (
+        "de_dev.sr_poc_vented_test2.rw_casino_transactions",
+        """CREATE TABLE IF NOT EXISTS de_dev.sr_poc_vented_test2.rw_casino_transactions (
     customer_id              INT           NOT NULL,
     message_type_id          INT           NOT NULL,
     account_id               INT           NOT NULL,
@@ -42,8 +42,8 @@ _UC_TABLES = [
 TBLPROPERTIES ('history.expire.min-snapshots-to-keep' = '50')""",
     ),
     (
-        "de_dev.rw_poc.rw_sportsbook_bets",
-        """CREATE TABLE IF NOT EXISTS de_dev.rw_poc.rw_sportsbook_bets (
+        "de_dev.sr_poc_vented_test2.rw_sportsbook_bets",
+        """CREATE TABLE IF NOT EXISTS de_dev.sr_poc_vented_test2.rw_sportsbook_bets (
     bet_id               BIGINT        NOT NULL,
     customer_id          INT           NOT NULL,
     customer_segment_id  INT,
@@ -59,8 +59,8 @@ TBLPROPERTIES ('history.expire.min-snapshots-to-keep' = '50')""",
 TBLPROPERTIES ('history.expire.min-snapshots-to-keep' = '50')""",
     ),
     (
-        "de_dev.rw_poc.rw_casino_turnover_90d",
-        """CREATE TABLE IF NOT EXISTS de_dev.rw_poc.rw_casino_turnover_90d (
+        "de_dev.sr_poc_vented_test2.rw_casino_turnover_90d",
+        """CREATE TABLE IF NOT EXISTS de_dev.sr_poc_vented_test2.rw_casino_turnover_90d (
     customer_id          INT           NOT NULL,
     event_ts             TIMESTAMP     NOT NULL,
     rolling_7d_turnover  DECIMAL(38,8)
@@ -68,8 +68,8 @@ TBLPROPERTIES ('history.expire.min-snapshots-to-keep' = '50')""",
 TBLPROPERTIES ('history.expire.min-snapshots-to-keep' = '50')""",
     ),
     (
-        "de_dev.rw_poc.rw_casino_landing",
-        """CREATE TABLE IF NOT EXISTS de_dev.rw_poc.rw_casino_landing (
+        "de_dev.sr_poc_vented_test2.rw_casino_landing",
+        """CREATE TABLE IF NOT EXISTS de_dev.sr_poc_vented_test2.rw_casino_landing (
     payload          BINARY,
     kafka_key        BINARY,
     kafka_timestamp  TIMESTAMP,
@@ -80,8 +80,8 @@ TBLPROPERTIES ('history.expire.min-snapshots-to-keep' = '50')""",
 TBLPROPERTIES ('history.expire.min-snapshots-to-keep' = '50')""",
     ),
     (
-        "de_dev.rw_poc.rw_sportsbook_landing",
-        """CREATE TABLE IF NOT EXISTS de_dev.rw_poc.rw_sportsbook_landing (
+        "de_dev.sr_poc_vented_test2.rw_sportsbook_landing",
+        """CREATE TABLE IF NOT EXISTS de_dev.sr_poc_vented_test2.rw_sportsbook_landing (
     payload          BINARY,
     kafka_key        BINARY,
     kafka_timestamp  TIMESTAMP,

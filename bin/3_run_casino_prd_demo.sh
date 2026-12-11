@@ -35,10 +35,15 @@ fi
 
 : "${KAFKA_CASINO_BOOTSTRAP:?KAFKA_CASINO_BOOTSTRAP must be set in .env}"
 : "${KAFKA_BETS_BOOTSTRAP:?KAFKA_BETS_BOOTSTRAP must be set in .env}"
-: "${ADLS_ACCOUNT_NAME:?ADLS_ACCOUNT_NAME must be set in .env}"
-: "${ADLS_ACCOUNT_KEY:?ADLS_ACCOUNT_KEY must be set in .env}"
-: "${ADLS_PROTO_SAS_TOKEN:?ADLS_PROTO_SAS_TOKEN must be set in .env (run: bin/gen_adls_sas_token.sh)}"
-: "${ADLS_CONTAINER:?ADLS_CONTAINER must be set in .env}"
+# The proto descriptors come from Apicurio (verified 2026-12-11: RW fetches them
+# over plain HTTP, no credentials) when PROTO_CASINO_URL/PROTO_BETS_URL are set —
+# the ADLS+SAS path below is only the legacy fallback and needs the ADLS trio.
+if [ -z "${PROTO_CASINO_URL:-}" ] || [ -z "${PROTO_BETS_URL:-}" ]; then
+    : "${ADLS_ACCOUNT_NAME:?ADLS_ACCOUNT_NAME must be set in .env}"
+    : "${ADLS_ACCOUNT_KEY:?ADLS_ACCOUNT_KEY must be set in .env}"
+    : "${ADLS_PROTO_SAS_TOKEN:?ADLS_PROTO_SAS_TOKEN must be set in .env (or set PROTO_CASINO_URL/PROTO_BETS_URL)}"
+    : "${ADLS_CONTAINER:?ADLS_CONTAINER must be set in .env}"
+fi
 KAFKA_SASL_USERNAME="${KAFKA_SASL_USERNAME:-}"
 KAFKA_SASL_PASSWORD="${KAFKA_SASL_PASSWORD:-}"
 
@@ -48,9 +53,14 @@ else
     USE_SASL="false"
 fi
 
-ADLS_PROTO_BASE="https://${ADLS_ACCOUNT_NAME}.blob.core.windows.net/${ADLS_CONTAINER}/proto"
-PROTO_CASINO_URL="${ADLS_PROTO_BASE}/casinoroundinfodto.pb?${ADLS_PROTO_SAS_TOKEN}"
-PROTO_BETS_URL="${ADLS_PROTO_BASE}/betinfo.desc?${ADLS_PROTO_SAS_TOKEN}"
+if [ -z "${PROTO_CASINO_URL:-}" ]; then
+    ADLS_PROTO_BASE="https://${ADLS_ACCOUNT_NAME}.blob.core.windows.net/${ADLS_CONTAINER}/proto"
+    PROTO_CASINO_URL="${ADLS_PROTO_BASE}/casinoroundinfodto.pb?${ADLS_PROTO_SAS_TOKEN}"
+fi
+if [ -z "${PROTO_BETS_URL:-}" ]; then
+    ADLS_PROTO_BASE="${ADLS_PROTO_BASE:-https://${ADLS_ACCOUNT_NAME}.blob.core.windows.net/${ADLS_CONTAINER}/proto}"
+    PROTO_BETS_URL="${ADLS_PROTO_BASE}/betinfo.desc?${ADLS_PROTO_SAS_TOKEN}"
+fi
 
 PROTO_DIR="proto"
 CASINO_PROTO_FILE="${PROTO_DIR}/casinoroundinfodto.proto"

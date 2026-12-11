@@ -242,7 +242,7 @@ from kaizen_dagster_jobotron.components.jobotron.source.authentication import (
     read_credentials,
 )
 
-FQN = "de_dev.sr_poc_external.reverse_etl_company_source"
+FQN = "de_dev.sr_poc_vented_test2.reverse_etl_company_source"
 deadline = time.time() + 180
 attempt = 0
 while True:

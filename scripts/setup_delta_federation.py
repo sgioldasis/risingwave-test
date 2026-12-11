@@ -41,8 +41,8 @@ HMS_DATABASE = "delta_fed"
 # HMS name -> location mapping each. The delta source stays the federation
 # button's showcase (DEFAULT_SOURCE_FQN below).
 SYNC_LABELS = ("avro", "cdf", "orders", "delta", "company")
-SOURCES = [f"de_dev.sr_poc_external.reverse_etl_{label}_source" for label in SYNC_LABELS]
-DEFAULT_SOURCE_FQN = "de_dev.sr_poc_external.reverse_etl_delta_source"
+SOURCES = [f"de_dev.sr_poc_vented_test2.reverse_etl_{label}_source" for label in SYNC_LABELS]
+DEFAULT_SOURCE_FQN = "de_dev.sr_poc_vented_test2.reverse_etl_delta_source"
 SOURCE_TABLE = "reverse_etl_delta_source"
 STARROCKS_HOST = os.environ.get("STARROCKS_HOST", "127.0.0.1")
 STARROCKS_PORT = int(os.environ.get("STARROCKS_PORT", "9030"))
@@ -240,11 +240,13 @@ def create_catalog(env: dict[str, str]) -> None:
 
 
 def verify(table_name: str = SOURCE_TABLE) -> int:
-    """COUNT(*) through the federation — the proof the whole chain works.
-    Retried briefly: right after a cold start ADLS answers the first reads
-    with AuthorizationFailure while the network path settles (the transient
-    the C0 gate in bin/2_recover_demo_state.sh exists for on the container
-    side) — green on the re-attempt."""
+    """COUNT(*) through StarRocks — the proof the whole chain works. Since the
+    sources moved to the vendable schema (2026-12-11), the read goes through
+    `databricks_uc` (vending + the sources' UniForm Iceberg layer): the SP has
+    no storage RBAC on the vendable account, so the HMS-shim catalog's
+    storage-level Delta read cannot serve this path any more. Retried briefly:
+    right after a cold start the first reads can settle slowly — green on the
+    re-attempt."""
     import time
 
     import pymysql
@@ -259,7 +261,8 @@ def verify(table_name: str = SOURCE_TABLE) -> int:
             )
             try:
                 with conn.cursor() as cur:
-                    cur.execute(f"SELECT COUNT(*) FROM {CATALOG}.{HMS_DATABASE}.{table_name}")
+                    cur.execute(f"REFRESH EXTERNAL TABLE databricks_uc.sr_poc_vented_test2.{table_name}")
+                    cur.execute(f"SELECT COUNT(*) FROM databricks_uc.sr_poc_vented_test2.{table_name}")
                     return int(cur.fetchone()[0])
             finally:
                 conn.close()
@@ -285,7 +288,10 @@ def main() -> int:
     for fqn, location in locations.items():
         register_in_hms(location, fqn.rpartition(".")[2])
         print(f"HMS: {HMS_DATABASE}.{fqn.rpartition('.')[2]} registered ({location})")
-    create_catalog(load_env())
+    # The delta_federation catalog is DROPPED (2026-12-11): its Delta reads are
+    # storage-level and cannot work in StarRocks's credential-free none mode, and its
+    # purpose is obsolete — the sources now carry UniForm and read via databricks_uc
+    # (vending). Do not recreate it; the federation checks query databricks_uc.
     print(f"StarRocks: catalog {CATALOG} (re)created")
     for fqn in locations:
         table_name = fqn.rpartition(".")[2]

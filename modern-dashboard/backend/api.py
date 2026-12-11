@@ -1202,7 +1202,7 @@ def query_funnel_data(
                     f.view_to_cart_rate,
                     f.cart_to_buy_rate
                 FROM dashboard_funnel_serving f
-                LEFT JOIN databricks_uc.sr_poc_external.iceberg_countries c
+                LEFT JOIN databricks_uc.sr_poc_vented_test2.iceberg_countries c
                   ON f.country = c.country
                 WHERE f.window_start >= :start_time
                   AND f.window_end <= :end_time

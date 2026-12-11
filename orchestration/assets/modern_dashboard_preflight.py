@@ -54,11 +54,11 @@ def modern_dashboard_preflight(context: AssetExecutionContext) -> dict:
         checks = {
             "country_reference": (
                 "SELECT country, country_name "
-                "FROM databricks_uc.sr_poc_external.iceberg_countries LIMIT 1"
+                "FROM databricks_uc.sr_poc_vented_test2.iceberg_countries LIMIT 1"
             ),
             "databricks_history": (
                 "SELECT window_start, country "
-                "FROM databricks_uc.sr_poc_external.funnel_summary_historical LIMIT 1"
+                "FROM databricks_uc.sr_poc_vented_test2.funnel_summary_historical LIMIT 1"
             ),
         }
         for name, query in checks.items():

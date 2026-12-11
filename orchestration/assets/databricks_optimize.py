@@ -22,9 +22,9 @@ CLIENT_SECRET   = os.environ.get("DATABRICKS_AZURE_CLIENT_SECRET", "")
 WAREHOUSE_ID    = os.environ.get("DATABRICKS_WAREHOUSE_ID", "d1f1631fdd2cb0bf")
 
 TABLES = [
-    "de_dev.rw_poc.rw_casino_transactions",
-    "de_dev.rw_poc.rw_sportsbook_bets",
-    "de_dev.rw_poc.rw_casino_turnover_90d",
+    "de_dev.sr_poc_vented_test2.rw_casino_transactions",
+    "de_dev.sr_poc_vented_test2.rw_sportsbook_bets",
+    "de_dev.sr_poc_vented_test2.rw_casino_turnover_90d",
 ]
 
 

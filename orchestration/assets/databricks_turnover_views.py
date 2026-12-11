@@ -1,7 +1,7 @@
 """Create the Databricks-side "latest turnover per customer" view.
 
 RisingWave lands per-event rolling-turnover snapshots append-only into
-de_dev.rw_poc.rw_casino_turnover_90d (sink_casino_turnover_90d_databricks).
+de_dev.sr_poc_vented_test2.rw_casino_turnover_90d (sink_casino_turnover_90d_databricks).
 Unity Catalog does not support Iceberg delete files, so the upsert / latest-row
 collapse cannot happen at the sink (see docs/poc/DATABRICKS_ICEBERG_SINK.md §16).
 Instead it is applied here at read time: a view that keeps only the most recent
@@ -22,8 +22,8 @@ from .databricks_optimize import (
     _submit,
 )
 
-SOURCE_TABLE = "de_dev.rw_poc.rw_casino_turnover_90d"
-VIEW_NAME = "de_dev.rw_poc.v_casino_turnover_latest"
+SOURCE_TABLE = "de_dev.sr_poc_vented_test2.rw_casino_turnover_90d"
+VIEW_NAME = "de_dev.sr_poc_vented_test2.v_casino_turnover_latest"
 
 # Mirrors mv_casino_turnover_latest: latest row per customer over the
 # append-only turnover snapshots. ORDER BY event_ts DESC matches the MV exactly

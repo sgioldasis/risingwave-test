@@ -2,7 +2,7 @@
 
 # Lake-scan data cache benchmark — quantifies what StarRocks' block/metadata
 # caches buy on the Rewrite-OFF Iceberg query (the raw
-# databricks_uc.sr_poc_external.funnel_summary_historical scan that the Query
+# databricks_uc.sr_poc_vented_test2.funnel_summary_historical scan that the Query
 # Rewrite dashboard's OFF chart runs). Method: REFRESH EXTERNAL TABLE drops the
 # catalog's metadata cache, then the identical query runs twice with rewrite
 # disabled and EXPLAIN ANALYZE reports each wall time — cold (metadata + data
@@ -12,7 +12,7 @@
 
 set -e
 
-Q="SELECT DATE(window_start) AS day, country, SUM(viewers) AS viewers FROM databricks_uc.sr_poc_external.funnel_summary_historical GROUP BY day, country"
+Q="SELECT DATE(window_start) AS day, country, SUM(viewers) AS viewers FROM databricks_uc.sr_poc_vented_test2.funnel_summary_historical GROUP BY day, country"
 
 cat <<'INTRO'
 
@@ -41,7 +41,7 @@ echo ""
 
 echo "=== Step 1: drop the metadata cache (input: REFRESH EXTERNAL TABLE) ==="
 docker exec starrocks mysql -h 127.0.0.1 -P 9030 -u root \
-  -e "REFRESH EXTERNAL TABLE databricks_uc.sr_poc_external.funnel_summary_historical;" 2>&1 | head -1
+  -e "REFRESH EXTERNAL TABLE databricks_uc.sr_poc_vented_test2.funnel_summary_historical;" 2>&1 | head -1
 
 echo ""
 echo "=== Step 2: Run 1 (cold: metadata cache + block cache cold) ==="

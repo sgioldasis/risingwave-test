@@ -15,8 +15,8 @@ from pyspark.sql.protobuf.functions import from_protobuf
 
 DESCRIPTOR_PATH = "/Volumes/de_dev/rw_poc/proto/casinoroundinfodto.pb"
 MESSAGE_NAME    = "Cronus.CasinoService.RoundInfo.Abstractions.CasinoRoundInfoDto"
-LANDING_TABLE   = "de_dev.rw_poc.rw_casino_landing"
-BRONZE_TABLE    = "de_dev.rw_poc.rw_casino_landing_bronze"
+LANDING_TABLE   = "de_dev.sr_poc_vented_test2.rw_casino_landing"
+BRONZE_TABLE    = "de_dev.sr_poc_vented_test2.rw_casino_landing_bronze"
 
 with open(DESCRIPTOR_PATH, "rb") as f:
     descriptor_bytes = f.read()
@@ -152,5 +152,5 @@ SELECT
     COUNT(DISTINCT customer_id)     AS unique_customers,
     MIN(transaction_created_at)     AS earliest,
     MAX(transaction_created_at)     AS latest
-FROM de_dev.rw_poc.rw_casino_transactions
+FROM de_dev.sr_poc_vented_test2.rw_casino_transactions
 """))

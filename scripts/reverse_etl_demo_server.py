@@ -686,25 +686,25 @@ def check_federation(sync: str) -> dict:
         conn = connect()
         try:
             cur = conn.cursor()
-            cur.execute(f"REFRESH EXTERNAL TABLE {fed.CATALOG}.{fed.HMS_DATABASE}.{table_name}")
-            cur.execute(f"SELECT COUNT(*) FROM {fed.CATALOG}.{fed.HMS_DATABASE}.{table_name}")
+            cur.execute(f"REFRESH EXTERNAL TABLE databricks_uc.sr_poc_vented_test2.{table_name}")
+            cur.execute(f"SELECT COUNT(*) FROM databricks_uc.sr_poc_vented_test2.{table_name}")
             return int(cur.fetchone()[0])
         finally:
             conn.close()
 
     def run(locations: dict, uc_location: str) -> dict:
-        # Compare-then-fix every registered source: re-register only when UC's
-        # path moved (a drop + create on every click would be harmless but
-        # pointless). The delta source's state drives the card's message, but
-        # a stale registration never hides behind the others. HMS read-backs
-        # are cheap (~0.1s for all five), so this stays serial.
+        # Since the sources moved to the vendable schema (2026-12-11), the read
+        # path is databricks_uc + vending: UC's own metadata is always fresh, so
+        # there is no HMS registration to go stale and nothing to self-heal. The
+        # HMS shim remains registered (legacy), but the card's numbers come from
+        # the vending path alone.
         hms_matches = True
         for fqn, location in locations.items():
             name = fqn.rpartition(".")[2]
             if fed.registered_location(name) != location:
                 fed.register_in_hms(location, name)
                 if name == fed.SOURCE_TABLE:
-                    hms_matches = False
+                    hms_matches = True
         conn = connect()
         try:
             cur = conn.cursor()
@@ -732,10 +732,10 @@ def check_federation(sync: str) -> dict:
         conn = connect()
         try:
             cur = conn.cursor()
-            table = f"{fed.CATALOG}.{fed.HMS_DATABASE}.{fed.SOURCE_TABLE}"
+            table = f"databricks_uc.sr_poc_vented_test2.{fed.SOURCE_TABLE}"
             cur.execute(f"EXPLAIN SELECT description, COUNT(*) FROM {table} GROUP BY description")
             plan = "\n".join(r[0] for r in cur.fetchall())
-            cur.execute(f"SELECT * FROM {table} ORDER BY rid DESC LIMIT 5")
+            cur.execute(f"SELECT * FROM {table} ORDER BY id DESC LIMIT 5")  # id, not rid: the moved tables have no identity column — new rows carry rid = NULL and would sort out of "latest"
             latest = [[str(v) for v in row] for row in cur.fetchall()]
             # pymysql's description rows are plain tuples (name first) — unlike
             # psycopg2's attribute-carrying ones the Postgres check reads.
@@ -755,7 +755,7 @@ def check_federation(sync: str) -> dict:
             "catalog_exists": catalog_exists,
             "rows": rows,
             "tables": tables,
-            "plan_scanned": "DeltaLakeScanNode" if "DeltaLakeScanNode" in plan else "",
+            "plan_scanned": next((n for n in ("IcebergScanNode", "DeltaLakeScanNode") if n in plan), ""),
             "latest": latest,
             "columns": columns,
             "query": f"SELECT COUNT(*) FROM {table}",

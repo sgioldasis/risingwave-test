@@ -127,7 +127,7 @@ position:
       height: 64
       code: "**Demo:** StarRocks transparent materialized-view query rewrite. Both\
         \ charts run the *exact same query* (`SELECT DATE(window_start) AS day, country,\
-        \ SUM(viewers) AS viewers FROM databricks_uc.sr_poc_external.funnel_summary_historical\
+        \ SUM(viewers) AS viewers FROM databricks_uc.sr_poc_vented_test2.funnel_summary_historical\
         \ GROUP BY day, country`) against the raw base Iceberg table \u2014 neither\
         \ one mentions `mv_funnel_daily_country_rollup` at all. See `docs/SR_POC_QUERY_REWRITE_DEMO.md`.\n\
         \n- **Rewrite ON** (left) is the query as-is, on the normal StarRocks connection.\
@@ -160,7 +160,7 @@ position:
         \ it's transpiled in transit, harmlessly now). Full story: `docs/SR_POC_QUERY_REWRITE_DEMO.md`,\
         \ \"Superset sqlglot gotcha (2026-11-13)\".\n\n**Confirmed live via `EXPLAIN`**\
         \ (run directly, outside Superset): rewrite ON shows `TABLE: mv_funnel_daily_country_rollup`\
-        \ / `MaterializedView: true`; rewrite OFF shows `TABLE: sr_poc_external.funnel_summary_historical`\
+        \ / `MaterializedView: true`; rewrite OFF shows `TABLE: sr_poc_vented_test2.funnel_summary_historical`\
         \ (the raw Iceberg table). **Timing:** ~0.8s (MV) vs. ~4.2s (raw Iceberg scan)\
         \ at the 2026-11-13 re-measurement after PO compacted the table (2026-09:\
         \ ~0.6-0.7s vs ~7.2s); after the same day's Iceberg metadata-cache change,\

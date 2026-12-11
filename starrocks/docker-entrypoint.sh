@@ -2,7 +2,11 @@
 set -e
 
 # Configure ABFS authentication for both FE and BE before StarRocks starts.
-: "${ADLS_ACCOUNT_NAME:?ADLS_ACCOUNT_NAME must be set}"
+# Only the storage-auth modes need the account name; "none" (UC credential
+# vending) never builds an ADLS path from it.
+if [ "${STARROCKS_ADLS_AUTH_MODE:-oauth}" != "none" ]; then
+  : "${ADLS_ACCOUNT_NAME:?ADLS_ACCOUNT_NAME must be set}"
+fi
 
 ADLS_AUTH_MODE="${STARROCKS_ADLS_AUTH_MODE:-oauth}"
 
@@ -61,6 +65,13 @@ elif [ "$ADLS_AUTH_MODE" = "account_key" ]; then
     <name>fs.azure.account.key.${ADLS_ACCOUNT_NAME}.dfs.core.windows.net</name>
     <value>${ADLS_ACCOUNT_KEY}</value>
   </property>
+</configuration>"
+elif [ "$ADLS_AUTH_MODE" = "none" ]; then
+  # No storage credentials: every Iceberg read goes through UC credential vending
+  # (the databricks_uc catalog's own OAuth identity), so the FE/BE never touches
+  # ADLS directly. The empty core-site.xml keeps the write below well-formed.
+  AZURE_XML="
+<configuration>
 </configuration>"
 else
   echo "Unsupported STARROCKS_ADLS_AUTH_MODE: ${STARROCKS_ADLS_AUTH_MODE}" >&2

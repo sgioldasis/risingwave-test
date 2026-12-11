@@ -1,7 +1,7 @@
 {#
   Macro: create_watermark_task
   Purpose: (Re)create the StarRocks scheduled task that lands closed funnel
-  windows into databricks_uc.sr_poc_external.funnel_summary_historical.
+  windows into databricks_uc.sr_poc_vented_test2.funnel_summary_historical.
   This task is the RW-free data path for the historical table -- the Dagster
   watermark asset's schedule is retired (default STOPPED); the task owns it.
 
@@ -20,7 +20,7 @@
 
 {% macro create_watermark_task() %}
     {% set task_name = 'sr_local_db.funnel_historical_watermark' %}
-    {% set target = 'databricks_uc.sr_poc_external.funnel_summary_historical' %}
+    {% set target = 'databricks_uc.sr_poc_vented_test2.funnel_summary_historical' %}
     {% set source_view = 'sr_local_db.funnel_summary_direct' %}
 
     {% if execute %}

@@ -5,7 +5,7 @@ ingests the raw funnel topics into StarRocks (funnel_events_direct_kafka)
 and recomputes the 1-minute window aggregates at query time
 (funnel_summary_direct VIEW). This asset closes the last gap the RW Iceberg
 sink used to cover -- landing those windows into
-databricks_uc.sr_poc_external.funnel_summary_historical -- with a scheduled
+databricks_uc.sr_poc_vented_test2.funnel_summary_historical -- with a scheduled
 micro-batch INSERT instead of a streaming sink.
 
 Design decisions (validated live 2026-11-15, see the insert guard test):
@@ -35,7 +35,7 @@ Design decisions (validated live 2026-11-15, see the insert guard test):
   if you want Dagster as a second (idempotent) writer.
 
 The scratch probe used to validate the write path lives at
-databricks_uc.sr_poc_external.starrocks_write_probe (drop at leisure).
+databricks_uc.sr_poc_vented_test2.starrocks_write_probe (drop at leisure).
 """
 
 import os
@@ -52,7 +52,7 @@ from sqlalchemy import create_engine, text
 
 from .funnel_direct_kafka_setup import funnel_events_direct_kafka
 
-TARGET = "databricks_uc.sr_poc_external.funnel_summary_historical"
+TARGET = "databricks_uc.sr_poc_vented_test2.funnel_summary_historical"
 SOURCE_VIEW = "sr_local_db.funnel_summary_direct"
 
 # One statement, idempotent by construction: the watermark skips everything

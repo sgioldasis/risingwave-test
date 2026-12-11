@@ -20,9 +20,10 @@ attributes:
     # warehouse statement); the comparison notebook derives the same name.
     state_schema: sr_poc_vented_test2
     state_backend: iceberg
+    read_engine: databricks_sql
     kafka_topic: reverse_etl_company_topic
     catalog: de_dev
-    schema_name: sr_poc_external
+    schema_name: sr_poc_vented_test2
     key_column: Company_ID
     encoding: json
     propagate_drops: false

@@ -42,6 +42,11 @@ class SyncAttributes(dg.Model):
     # The delta backend's table placement; empty inherits the source's catalog/schema.
     state_catalog: str | None = None
     state_schema: str | None = None
+    # How the sync reads the source's change feed: "delta_rss" (default, delta-rs over
+    # the source's storage with the SP's storage identity) or "databricks_sql" (the
+    # same CDF rows via table_changes() on the warehouse — no storage access at all;
+    # the option-b engine, see the library's core/databricks_sql_reader.py).
+    read_engine: str | None = None
     # False creates the source table as plain Delta (Change Data Feed only, no
     # UniForm/Iceberg) — see the delta sync's defs.yaml.
     uniform: bool | None = None
@@ -160,7 +165,7 @@ class ReverseEtlCdfDemo(dg.Component, dg.Model, dg.Resolvable):
         overrides.update(
             {
                 field: getattr(self.sync, field)
-                for field in ("uniform", "propagate_drops", "encoding", "schema_registry_url", "state_backend", "state_path", "state_schema", "state_catalog")
+                for field in ("uniform", "propagate_drops", "encoding", "schema_registry_url", "state_backend", "state_path", "state_schema", "state_catalog", "read_engine")
                 if getattr(self.sync, field) is not None
             }
         )

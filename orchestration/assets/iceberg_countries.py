@@ -1,6 +1,7 @@
 """Validate the Iceberg country reference table through StarRocks.
 
-Moved to Databricks Unity Catalog (de_dev.sr_poc_external.iceberg_countries)
+Moved to Databricks Unity Catalog (de_dev.sr_poc_vented_test2.iceberg_countries) —
+migrated off sr_poc_external on 2026-12-11 so the table rides UC credential vending
 on 2026-09-07, created and loaded once via Databricks SQL as a Managed
 Iceberg table (USING ICEBERG, catalogManaged feature dropped) matching the
 format/properties of the existing funnel_summary_historical table. Read here
@@ -21,7 +22,7 @@ import os
 from dagster import AssetExecutionContext, MetadataValue, asset
 from sqlalchemy import create_engine, text
 
-TABLE_FQN = "databricks_uc.sr_poc_external.iceberg_countries"
+TABLE_FQN = "databricks_uc.sr_poc_vented_test2.iceberg_countries"
 
 
 @asset(

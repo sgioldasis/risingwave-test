@@ -5,7 +5,7 @@ import os
 from dagster import AssetExecutionContext, MetadataValue, asset
 from sqlalchemy import create_engine, text
 
-TABLE_FQN = "databricks_uc.sr_poc_external.funnel_summary_historical"
+TABLE_FQN = "databricks_uc.sr_poc_vented_test2.funnel_summary_historical"
 
 
 @asset(

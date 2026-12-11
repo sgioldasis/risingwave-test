@@ -190,7 +190,7 @@ _UC_WEEKLY_ROLLUP = """
     SELECT DATE_TRUNC('week', window_date) AS week,
            SUM(viewers) AS viewers, SUM(purchasers) AS purchasers,
            ROUND(SUM(purchasers) / NULLIF(SUM(viewers), 0) * 100, 2) AS conv_pct
-    FROM databricks_uc.sr_poc_external.funnel_summary_historical
+    FROM databricks_uc.sr_poc_vented_test2.funnel_summary_historical
     GROUP BY 1
 """
 
@@ -201,7 +201,7 @@ def _setup() -> None:
         star(_UC_WEEKLY_ROLLUP, name="uc_funnel")
     except Exception as exc:
         # UC token expiry is the known cause -- fix live with:
-        #   REFRESH EXTERNAL TABLE databricks_uc.sr_poc_external.funnel_summary_historical
+        #   REFRESH EXTERNAL TABLE databricks_uc.sr_poc_vented_test2.funnel_summary_historical
         # then re-run beat 4a (the star(...) call below) by hand.
         print(f"  uc_funnel NOT pre-loaded: {exc}\n")
     print(
@@ -247,7 +247,7 @@ def _setup() -> None:
         "        SELECT DATE_TRUNC('week', window_date) AS week,\n"
         "               SUM(viewers) AS viewers, SUM(purchasers) AS purchasers,\n"
         "               ROUND(SUM(purchasers) / NULLIF(SUM(viewers), 0) * 100, 2) AS conv_pct\n"
-        "        FROM databricks_uc.sr_poc_external.funnel_summary_historical\n"
+        "        FROM databricks_uc.sr_poc_vented_test2.funnel_summary_historical\n"
         "        GROUP BY 1\n"
         "      \"\"\", name=\"uc_funnel\")\n"
         "\n"

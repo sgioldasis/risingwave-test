@@ -15,11 +15,8 @@ WITH (
     catalog.credential                   = '{{ env_var("DATABRICKS_AZURE_CLIENT_ID") }}:{{ env_var("DATABRICKS_AZURE_CLIENT_SECRET") }}',
     catalog.scope                        = '2ff814a6-3304-4ab8-85cb-cd0e6f879c1d/.default',
     warehouse.path                       = '{{ env_var("DATABRICKS_CATALOG") }}',
-    database.name                        = 'rw_poc',
+    database.name                        = 'sr_poc_vented_test2',
     table.name                           = 'rw_sportsbook_landing',
-    adlsgen2.account_name                = '{{ env_var("ADLS_ACCOUNT_NAME") }}',
-    adlsgen2.tenant_id                   = '{{ env_var("DATABRICKS_AZURE_TENANT_ID") }}',
-    adlsgen2.client_id                   = '{{ env_var("DATABRICKS_AZURE_CLIENT_ID") }}',
-    adlsgen2.client_secret               = '{{ env_var("DATABRICKS_AZURE_CLIENT_SECRET") }}',
+    vended_credentials                    = 'true',
     commit_checkpoint_interval           = 5
 )

@@ -193,7 +193,7 @@ mechanics are identical at hundreds of millions):
         SELECT DATE_TRUNC('week', window_date) AS week,
                SUM(viewers) AS viewers, SUM(purchasers) AS purchasers,
                ROUND(SUM(purchasers) / NULLIF(SUM(viewers), 0) * 100, 2) AS conv_pct
-        FROM databricks_uc.sr_poc_external.funnel_summary_historical
+        FROM databricks_uc.sr_poc_vented_test2.funnel_summary_historical
         GROUP BY 1
       \"\"\", name="uc_funnel")
 
