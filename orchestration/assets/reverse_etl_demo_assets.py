@@ -31,8 +31,17 @@ def build_table_setup_asset(cfg: ReverseEtlSyncConfig):
         token = databricks.token()
         meter_reset()
 
+        # The key column leads the DDL, NOT NULL, no IDENTITY: the identity variant
+        # was the UniForm blocker (2026-11) and rid's retirement (2026-12-12) leaves
+        # the natural key (id) as the column anyway — the seeds and the change helper
+        # supply key values explicitly (max+1), so the table needs no sequence. The
+        # key column is deduped against source_columns (which also names it).
+        key_ddl = f"{cfg.key_column} BIGINT NOT NULL"
         columns = ",\n            ".join(
-            [f"{cfg.key_column} BIGINT GENERATED ALWAYS AS IDENTITY", *cfg.source_columns]
+            [
+                key_ddl,
+                *[c for c in cfg.source_columns if not c.split()[0] == cfg.key_column],
+            ]
         )
         if cfg.uniform:
             # UniForm (Iceberg compat) so other engines — StarRocks via UC's Iceberg

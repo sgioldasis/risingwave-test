@@ -40,7 +40,7 @@ CONNECTIONS = [
     # StarRocks over its dedicated driver (bundled-but-unlisted in CloudBeaver;
     # enabled by the jar bind-mounts in docker-compose.yml). Unlike the MySQL
     # driver it is catalog-aware: all external catalogs (databricks_uc,
-    # lakekeeper_local, delta_federation, postgres_demo, risingwave) show in
+    # lakekeeper_local, delta_federation, postgres_local, risingwave) show in
     # the tree, matching desktop DBeaver.
     {"name": "StarRocks", "driverId": "starrocks:starrocks",
      "host": "starrocks", "port": "9030",

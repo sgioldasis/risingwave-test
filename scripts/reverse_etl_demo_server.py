@@ -736,7 +736,7 @@ def check_federation(sync: str) -> dict:
             table = f"databricks_uc.sr_poc_vented_test2.{fed.SOURCE_TABLE}"
             cur.execute(f"EXPLAIN SELECT description, COUNT(*) FROM {table} GROUP BY description")
             plan = "\n".join(r[0] for r in cur.fetchall())
-            cur.execute(f"SELECT * FROM {table} ORDER BY id DESC LIMIT 5")  # id, not rid: the moved tables have no identity column — new rows carry rid = NULL and would sort out of "latest"
+            cur.execute(f"SELECT * FROM {table} ORDER BY id DESC LIMIT 5")  # id: the natural key (rid retired 2026-12-12)
             latest = [[str(v) for v in row] for row in cur.fetchall()]
             # pymysql's description rows are plain tuples (name first) — unlike
             # psycopg2's attribute-carrying ones the Postgres check reads.

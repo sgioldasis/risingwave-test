@@ -16,7 +16,7 @@ from deltalake import DeltaTable
 from orchestration.assets.reverse_etl_config import ReverseEtlSyncConfig
 
 
-def make_config(source_columns=("description STRING",), key_column="rid", **overrides) -> ReverseEtlSyncConfig:
+def make_config(source_columns=("description STRING",), key_column="id", **overrides) -> ReverseEtlSyncConfig:
     cfg = ReverseEtlSyncConfig.for_name(
         "unittest", catalog="de_dev", schema="sr_poc_external", source_columns=source_columns, key_column=key_column
     )

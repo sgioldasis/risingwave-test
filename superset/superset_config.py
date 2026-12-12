@@ -22,7 +22,7 @@ RW_ERROR_MARKERS = (
     # FE-side Hikari pool bootstrap failure when the JDBC catalog can't reach
     # RisingWave (the fast-fail path since connectTimeout=2 on the catalog).
     # Safe to attribute to RW: no chart's dataset touches the other PG JDBC
-    # catalog (postgres_demo backs no datasets).
+    # catalog (postgres_local backs no datasets).
     "Failed to initialize pool",
 )
 RW_ERROR_GENERIC = "RisingWave not available"

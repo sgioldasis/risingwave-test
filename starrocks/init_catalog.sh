@@ -115,10 +115,10 @@ PROPERTIES (
 );
 SQL
 
-echo "Creating demo Postgres JDBC catalog (postgres_demo)..."
+echo "Creating demo Postgres JDBC catalog (postgres_local)..."
 mysql -h starrocks -P 9030 -u root <<SQL
-DROP CATALOG IF EXISTS postgres_demo;
-CREATE EXTERNAL CATALOG postgres_demo
+DROP CATALOG IF EXISTS postgres_local;
+CREATE EXTERNAL CATALOG postgres_local
 COMMENT "Demo Postgres target (Debezium JDBC sink) via JDBC federation"
 PROPERTIES (
   "type"            = "jdbc",
@@ -164,5 +164,5 @@ echo "Raising planner optimize timeout for external-catalog queries..."
 mysql -h starrocks -P 9030 -u root -e "SET GLOBAL new_planner_optimize_timeout = 15000;"
 
 echo "Verifying catalogs..."
-mysql -h starrocks -P 9030 -u root -e "SHOW CATALOGS LIKE 'databricks_uc'; SHOW CATALOGS LIKE 'lakekeeper_local'; SHOW CATALOGS LIKE 'risingwave'; SHOW CATALOGS LIKE 'postgres_demo';"
+mysql -h starrocks -P 9030 -u root -e "SHOW CATALOGS LIKE 'databricks_uc'; SHOW CATALOGS LIKE 'lakekeeper_local'; SHOW CATALOGS LIKE 'risingwave'; SHOW CATALOGS LIKE 'postgres_local';"
 echo "StarRocks init complete."

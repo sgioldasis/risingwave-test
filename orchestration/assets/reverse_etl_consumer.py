@@ -14,9 +14,10 @@ from .reverse_etl_config import PostgresTargetConfig
 from .reverse_etl_debezium_sink import CONNECT_URL, build_debezium_sink_asset
 
 # The demo's delta sync (orchestration/defs/reverse_etl_delta/defs.yaml): the source is
-# rid BIGINT GENERATED ALWAYS AS IDENTITY (see docs/poc/REVERSE_ETL_DEBEZIUM_JDBC_SINK.md),
-# and the sync's ZONED_TIMESTAMP logical type maps to timestamptz in Postgres. The connector
-# upserts by the record key (primary.key.fields = rid), so rid is the primary key here.
+# keyed on id (rid retired 2026-12-12 — it was the Delta-identity demo artifact, NULL
+# for every row since the UniForm migration), and the sync's ZONED_TIMESTAMP logical
+# type maps to timestamptz in Postgres. The connector upserts by the record key
+# (primary.key.fields = id), so id is the primary key here.
 TARGET_TABLE = "reverse_etl_delta_target"
 CONNECTOR_NAME = "reverse_etl_delta_sink"
 SINK_ASSET = "reverse_etl_delta_json_jdbc_sink"
@@ -30,7 +31,7 @@ reverse_etl_delta_json_jdbc_sink = build_debezium_sink_asset(
     PostgresTargetConfig(
         label="delta",
         kafka_topic="reverse_etl_delta_topic",
-        key_column="rid",
+        key_column="id",
         sink_asset=SINK_ASSET,
         deps=("reverse_etl_delta_postgres_target",),
     )
@@ -38,11 +39,10 @@ reverse_etl_delta_json_jdbc_sink = build_debezium_sink_asset(
 
 TARGET_TABLE_DDL = f"""
 CREATE TABLE IF NOT EXISTS {TARGET_TABLE} (
-    rid BIGINT NOT NULL,
-    id BIGINT,
+    id BIGINT NOT NULL,
     description TEXT,
     updated_at TIMESTAMPTZ,
-    PRIMARY KEY (rid)
+    PRIMARY KEY (id)
 );
 """
 

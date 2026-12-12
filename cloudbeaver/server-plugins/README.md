@@ -3,7 +3,7 @@
 These two jars are bind-mounted over the image's copies by `docker-compose.yml`
 to enable the **bundled-but-unlisted StarRocks driver** (the only one whose tree
 shows all StarRocks external catalogs — databricks_uc, lakekeeper_local,
-delta_federation, postgres_demo, risingwave — like desktop DBeaver).
+delta_federation, postgres_local, risingwave — like desktop DBeaver).
 
 Image: `dbeaver/cloudbeaver:latest`, build `202611300933` (CloudBeaver CE 26.3.0,
 pulled 2026-12-05). Both patches strip the jars' DBeaver signature files

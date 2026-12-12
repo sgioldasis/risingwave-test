@@ -37,7 +37,6 @@ class FakeConnection:
             self._result = [(self.row_count,)]
         elif "information_schema.columns" in sql:
             self._result = [
-                ("rid", "bigint"),
                 ("id", "bigint"),
                 ("description", "text"),
                 ("updated_at", "timestamp with time zone"),
@@ -86,11 +85,11 @@ def _connectable(conn):
 
 
 class TestPostgresTarget:
-    def test_it_creates_the_target_table_with_rid_as_the_key(self, fake_db):
+    def test_it_creates_the_target_table_with_id_as_the_key(self, fake_db):
         consumer.reverse_etl_delta_postgres_target(build_asset_context())
         (ddl,) = [sql for sql in fake_db.sql if "CREATE TABLE" in sql]
         assert "CREATE TABLE IF NOT EXISTS reverse_etl_delta_target" in ddl
-        assert "rid BIGINT NOT NULL" in ddl and "PRIMARY KEY (rid)" in ddl
+        assert "id BIGINT NOT NULL" in ddl and "PRIMARY KEY (id)" in ddl
 
     def test_it_is_idempotent(self, fake_db):
         consumer.reverse_etl_delta_postgres_target(build_asset_context())
@@ -159,7 +158,7 @@ class TestTheJob:
             consumer.PostgresTargetConfig(
                 label="delta",
                 kafka_topic="reverse_etl_delta_topic",
-                key_column="rid",
+                key_column="id",
                 sink_asset=consumer.SINK_ASSET,
             )
         )

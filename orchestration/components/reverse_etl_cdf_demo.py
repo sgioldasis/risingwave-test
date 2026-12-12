@@ -26,7 +26,7 @@ class SyncAttributes(dg.Model):
     # for an existing table: the setup asset then only checks that it exists and
     # fails if it does not, instead of creating it.
     source_columns: list[str] | None = None
-    key_column: str = "rid"
+    key_column: str = "id"
     # Demo seed: SQL run against the source table as the last step of the setup job.
     # Each statement may use {source_table}. Leave unset for a real table.
     seed_statements: list[str] | None = None
