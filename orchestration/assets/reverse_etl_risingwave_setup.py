@@ -106,12 +106,11 @@ def _kafka_connector_options(cfg: RisingwaveTargetConfig) -> str:
 
 
 def _column_defs(cfg: RisingwaveTargetConfig, field: RowField) -> list[str]:
-    """Column definition(s) for one field. With Avro, RisingWave cannot read the ZonedTimestamp string as
-    TIMESTAMPTZ: it reads it as VARCHAR, plus a generated TIMESTAMPTZ column named <column>_ts (section 14.1
-    of the sink doc)."""
+    """Column definition for one field. The Avro wire carries timestamps as epoch
+    microseconds under the timestamp-micros logical type (library 0.2.7), which RW
+    3.1.2 ingests as TIMESTAMPTZ natively (verified live 2026-12-12) -- the old
+    VARCHAR + generated <column>_ts workaround is retired with the ISO-string wire."""
     name, connect_type, _ = field
-    if cfg.encoding == "avro" and connect_type == ZONED_TIMESTAMP:
-        return [f"{_quote(name)} VARCHAR", f"{_quote(name + '_ts')} TIMESTAMPTZ AS {_quote(name)}::timestamptz"]
     return [f"{_quote(name)} {_RISINGWAVE_TYPE_BY_CONNECT_TYPE[connect_type]}"]
 
 

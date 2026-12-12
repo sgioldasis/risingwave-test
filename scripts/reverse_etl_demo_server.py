@@ -372,8 +372,10 @@ def run_status(run_id: str) -> dict:
         ][-10:]
 
     # Databricks cost, from the meter metadata the assets emit
-    # (orchestration/assets/databricks_cost_meter.py). The delta-rs sync reads
-    # for free; only the watermark write meters a second or two.
+    # (orchestration/assets/databricks_cost_meter.py). The sync reads the CDF
+    # through the SQL warehouse: 1-2 statements per run, change-proportional
+    # (the DESCRIBE HISTORY probe + the table_changes read), plus the state
+    # write.
     warehouse, cluster, compute = 0.0, 0.0, []
     change = None
     for mat in info.get("assetMaterializations") or []:

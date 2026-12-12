@@ -162,11 +162,11 @@ class TestConnectorOptions:
 
 
 class TestColumnDefinitions:
-    def test_an_avro_timestamp_is_read_as_text_with_a_generated_timestamptz_companion(self):
-        assert rw._column_defs(cfg_for("avro"), ("seen", rw.ZONED_TIMESTAMP, True)) == [
-            '"seen" VARCHAR',
-            '"seen_ts" TIMESTAMPTZ AS "seen"::timestamptz',
-        ]
+    def test_an_avro_timestamp_is_read_as_timestamptz_natively(self):
+        # Library 0.2.7: the Avro wire carries epoch micros (timestamp-micros), which
+        # RW 3.1.2 maps onto TIMESTAMPTZ directly -- the VARCHAR + generated
+        # <column>_ts workaround is retired.
+        assert rw._column_defs(cfg_for("avro"), ("seen", rw.ZONED_TIMESTAMP, True)) == ['"seen" TIMESTAMPTZ']
 
     def test_a_json_timestamp_is_a_timestamptz(self):
         assert rw._column_defs(cfg_for("json"), ("seen", rw.ZONED_TIMESTAMP, True)) == ['"seen" TIMESTAMPTZ']
@@ -183,10 +183,10 @@ class TestCreateTable:
         assert '"id" BIGINT PRIMARY KEY, "name" VARCHAR, "seen" TIMESTAMPTZ, "born" DATE' in sql
         assert sql.endswith("FORMAT DEBEZIUM ENCODE JSON")
 
-    def test_avro_names_the_registry_and_adds_the_generated_companion(self, monkeypatch):
+    def test_avro_names_the_registry(self, monkeypatch):
         monkeypatch.setenv("KAFKA_OUTPUT_BOOTSTRAP", "kafka.invalid:9093")
         sql = " ".join(rw._create_table_sql(cfg_for("avro"), FIELDS).split())
-        assert '"seen" VARCHAR, "seen_ts" TIMESTAMPTZ AS "seen"::timestamptz' in sql
+        assert '"seen" TIMESTAMPTZ' in sql
         assert sql.endswith("FORMAT DEBEZIUM ENCODE AVRO (schema.registry = 'http://registry.invalid')")
 
 
@@ -241,12 +241,12 @@ class TestAddMissingColumns:
         table = StatefulRisingWave({"id": "bigint", "name": "varchar"}, calls=calls)
         added, _ = self.run(table, "avro", calls=calls)
         assert added == ["seen", "born"]
-        assert [kind for kind, _ in calls] == ["registry", "registry", "risingwave", "risingwave", "risingwave"]  # both subjects first
+        assert [kind for kind, _ in calls] == ["registry", "registry", "risingwave", "risingwave"]  # both subjects first
 
-    def test_an_avro_timestamp_adds_its_generated_companion_too(self):
+    def test_an_avro_timestamp_adds_a_plain_timestamptz(self):
         table = StatefulRisingWave({"id": "bigint", "name": "varchar", "born": "date"})
         self.run(table, "avro")
-        assert [s.split(" ADD COLUMN ")[1] for s in table.ddl()] == ['"seen" VARCHAR', '"seen_ts" TIMESTAMPTZ AS "seen"::timestamptz']
+        assert [s.split(" ADD COLUMN ")[1] for s in table.ddl()] == ['"seen" TIMESTAMPTZ']
 
 
 # --- dropping columns --------------------------------------------------------------------------------------------------
@@ -302,13 +302,15 @@ class TestRenameColumns:
         assert table.commits == 3  # each DDL commits before the next one, so a failed run can resume
 
     def test_an_avro_timestamp_rename_moves_the_companion_with_it(self):
+        # The target here still carries the pre-0.2.7 wire's <col>_ts companion, so the
+        # rename drops it first; the new column itself is a plain TIMESTAMPTZ now.
         fields = [("id", "int64", False), ("moment", rw.ZONED_TIMESTAMP, True)]
         table = StatefulRisingWave({"id": "bigint", "seen": "varchar", "seen_ts": "timestamptz"})
         applied, _ = self.run(table, [("seen", "moment")], fields, "avro")
         assert applied == ["seen -> moment"]
-        assert set(table.columns) == {"id", "moment", "moment_ts"}
+        assert set(table.columns) == {"id", "moment"}
         drops = [s for s in table.ddl() if "DROP COLUMN" in s]
-        assert [s.split("DROP COLUMN ")[1] for s in drops] == ['"seen_ts"', '"seen"']  # the companion first
+        assert [s.split("DROP COLUMN ")[1] for s in drops] == ['"seen_ts"', '"seen"']  # the legacy companion first
 
     def test_avro_registers_a_schema_that_still_has_the_old_name(self):
         table = StatefulRisingWave({"id": "bigint", "name": "varchar"})
@@ -357,7 +359,9 @@ class TestTableAsset:
     def kafka_env(self, monkeypatch):
         monkeypatch.setenv("KAFKA_OUTPUT_BOOTSTRAP", "kafka.invalid:9093")
         monkeypatch.delenv("KAFKA_OUTPUT_SASL_USERNAME", raising=False)
-        monkeypatch.setattr(rw, "get_row_fields", lambda location: FIELDS)
+        # The CREATE reads the source's columns through the shared engine-following helper
+        # (connections.source_row_fields); the tests pin its answer.
+        monkeypatch.setattr(connections, "source_row_fields", lambda databricks, token, cfg: FIELDS)
 
     def materialize(self, table, encoding, calls, monkeypatch):
         bind_connections(monkeypatch, {**fake_resources(calls), "risingwave": table, "registry": FakeSchemaRegistry(calls)})

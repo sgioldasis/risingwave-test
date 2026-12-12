@@ -49,6 +49,25 @@ def statements(calls) -> list:
     return [text for kind, text in calls if kind == "starrocks"]
 
 
+class TestRoutineLoadDdl:
+    def test_the_timestamp_derivation_preserves_micros(self, sr_env):
+        """The wire's epoch microseconds must land with their fraction: SR 4.1.7's bare
+        from_unixtime(micros / 1e6) truncates (verified live 2026-12-12), so the
+        derivation is whole seconds + INTERVAL remainder MICROSECOND."""
+        from orchestration.assets.reverse_etl_starrocks_target import (
+            ZONED_TIMESTAMP,
+            _routine_load_ddl,
+        )
+
+        ddl = _routine_load_ddl(cfg(), [("rid", "int64", False), ("updated_at", ZONED_TIMESTAMP, True)])
+        assert (
+            "`updated_at` = from_unixtime(`updated_at_raw` div 1000000) + interval (`updated_at_raw` % 1000000) microsecond"
+            in ddl
+        )
+        assert "$.after.updated_at" in ddl
+        assert "`rid` = if(`rid_a` IS NULL, `rid_b`, `rid_a`)" in ddl
+
+
 def test_a_new_column_is_added_and_the_load_rebuilt_from_the_beginning(calls, sr_env):
     res = FakeStarrocks(calls, columns=["rid", "keep"], routine_load=RUNNING_LOAD)
     added = add_missing_columns_to_starrocks(res, cfg(), ROW_FIELDS)

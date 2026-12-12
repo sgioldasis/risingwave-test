@@ -56,17 +56,18 @@ def build_table_setup_asset(cfg: ReverseEtlSyncConfig):
             )
             ready = f"{cfg.source_fqn} ready (CDF + UniForm Iceberg enabled)"
         else:
-            # Plain Delta on purpose: this sync shows the pipeline is
-            # UniForm-agnostic. Column mapping is on anyway — it is NOT a
-            # UniForm feature, and without it Delta refuses DROP COLUMN (and
-            # renames) outright, which the drop-propagation demo needs. Note:
-            # such a table still will NOT appear in StarRocks' databricks_uc
-            # catalog (that needs UniForm's Iceberg metadata). Deletion vectors
-            # are OFF on purpose too: with DVs enabled, a 1-row DELETE makes the
-            # Change Data Feed emit the whole touched file (verified live: two
-            # single-row deletes on 100k-row files produced 200000 delete +
-            # 100000 insert CDF rows, and the targets lost 100000 legitimate
-            # rows) — the sync would relay that verbatim.
+            # The non-UniForm path, kept for deployments that opt out (no demo
+            # sync uses it since 2026-12-11: StarRocks's databricks_uc catalog
+            # needs UniForm's Iceberg metadata, so every demo source enables
+            # it). Column mapping is on anyway — it is NOT a UniForm feature,
+            # and without it Delta refuses DROP COLUMN (and renames) outright,
+            # which the drop-propagation demo needs. Note: such a table will
+            # NOT appear in StarRocks' databricks_uc catalog. Deletion vectors
+            # are OFF: with DVs enabled, a 1-row DELETE makes the Change Data
+            # Feed emit the whole touched file (verified live: two single-row
+            # deletes on 100k-row files produced 200000 delete + 100000 insert
+            # CDF rows, and the targets lost 100000 legitimate rows) — the sync
+            # would relay that verbatim.
             properties = (
                 "'delta.enableChangeDataFeed' = 'true',\n"
                 "            'delta.columnMapping.mode' = 'name',\n"

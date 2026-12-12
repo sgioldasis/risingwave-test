@@ -51,10 +51,12 @@ _STARROCKS_TYPE_BY_CONNECT_TYPE = {
     DATE: "DATE",
 }
 
-# Debezium ZonedTimestamp: ISO-8601 with microseconds and a trailing zone designator
-# ('2026-11-08T15:48:23.247543Z'). StarRocks's implicit cast of that shape is unreliable;
-# str_to_date with an explicit format is what the live test validated.
-_TIMESTAMP_FORMAT = "%Y-%m-%dT%H:%i:%s.%fZ"
+# Debezium ZonedTimestamp on the Avro wire: epoch MICROSECONDS under the
+# timestamp-micros logical type (library 0.2.7). The load converts to DATETIME as
+# from_unixtime(whole seconds) + INTERVAL (remainder) MICROSECOND -- verified live
+# 2026-12-12 that SR 4.1.7's bare from_unixtime(micros / 1e6) TRUNCATES the
+# fractional seconds (the double carries .354; the returned DATETIME doesn't).
+_TIMESTAMP_MICROS = 1_000_000
 
 _TIMEOUT_SECONDS = 60
 
@@ -86,9 +88,9 @@ def _routine_load_ddl(cfg: StarrocksTargetConfig, row_fields: list[RowField], pa
 
     jsonpaths address the envelope's nesting; COLUMNS names each path's value and derives the
     two StarRocks specifics: the key's before-image fallback and the __op delete marker. A
-    ZonedTimestamp column reads into a _raw temp column and casts to DATETIME. The key and the
-    timestamps read into temp names (never the plain column names) so the derivations below
-    can assign the real columns.
+    ZonedTimestamp column arrives as epoch microseconds and reads into a _raw temp column,
+    derived to DATETIME via from_unixtime. The key and the timestamps read into temp names
+    (never the plain column names) so the derivations below can assign the real columns.
 
     `partitions` (with `offsets`, defaulting to each partition's beginning) pins the start
     offsets in the CREATE itself — the replay path. The alternative, an ALTER after creation,
@@ -116,7 +118,9 @@ def _routine_load_ddl(cfg: StarrocksTargetConfig, row_fields: list[RowField], pa
     # before-image), then the timestamp casts, then the delete marker.
     derived = [f"`{key}` = if(`{key}_a` IS NULL, `{key}_b`, `{key}_a`)"]
     for name, connect_type in temps:
-        derived.append(f"`{name}` = str_to_date(`{name}_raw`, '{_TIMESTAMP_FORMAT}')")
+        derived.append(
+            f"`{name}` = from_unixtime(`{name}_raw` div {_TIMESTAMP_MICROS}) + interval (`{name}_raw` % {_TIMESTAMP_MICROS}) microsecond"
+        )
     derived.append("`__op` = if(`op` = 'd', 1, 0)")
 
     offsets = (
