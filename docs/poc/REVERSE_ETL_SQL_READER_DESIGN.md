@@ -50,10 +50,12 @@ CdfSyncConfig
 
 **The three flows, all verified:**
 
-1. **Idle** — pre-check the source's latest version from the UC tables API:
-   `GET /api/2.1/unity-catalog/tables/{fqn}` → `properties.delta.lastUpdateVersion`. This is the
-   **same endpoint the library already fetches and disk-caches** (`table_location_cached`) — the
-   idle check costs zero extra statements. If `lastUpdateVersion <= watermark`: no-op.
+1. **Idle** — pre-check the source's latest version. **Superseded 2026-12-12 (library 0.2.4):** the
+   UC tables API's `properties.delta.lastUpdateVersion` LAGS commits by minutes on catalogManaged
+   tables (live: property said 1, `DESCRIBE HISTORY` said 4), silently idling syncs on fresh
+   commits — so the version now comes from the warehouse itself:
+   `SELECT max(version) FROM (DESCRIBE HISTORY fqn)` (~1s statement; the idle check costs one
+   statement, inside the sync's existing 1–2 budget). If `latest <= watermark`: no-op.
 2. **Incremental** — `table_changes(fqn, watermark + 1)` → same CDF rows delta-rs produces → the
    existing `to_debezium_events` grouping → same wire. On success: append the new watermark.
 3. **First run (empty watermark)** — snapshot read `SELECT * FROM fqn` as inserts at
@@ -99,6 +101,7 @@ add one real `table_changes` round-trip against `sr_poc_vented_test2`.
 | Dependency | Credential | Fate |
 |---|---|---|
 | Sync CDF reads | SP RBAC via delta-rs | **This design replaces it** |
+| *Future:* `delta_rss` + vending (would restore the zero-DBU engine credential-free) | IRC-vended SAS | **Storage access PROVEN** (2026-12-12: the vended SAS fed to delta-rs's `sas_token` option reads the unity-storage `_delta_log` — no 403) but blocked by the `catalogManaged` protocol feature: delta-rs demands the max catalog version and the deltalake Python binding (1.7.0, latest; `main` checked) exposes no `with_max_catalog_version` — tracked upstream as delta-io/delta-rs#4549, maintainer stance "not sure when". Revisit on a release that wraps it; until then `databricks_sql` is the only credential-free engine (the ~2–5s warehouse cost per sync is the price) |
 | Casino demo tables (5 UC tables) | `adlsgen2.account_key` in RW DDLs | **MIGRATED 2026-12-11** to `sr_poc_vented_test2` + `vended_credentials='true'` — round trip verified (prd2 Kafka → MV → sink → UC rows → source read-back, zero static creds) |
 | `funnel_summary_historical` + `iceberg_countries` | FE env SP / Trino identity | **MIGRATED 2026-12-11** (data copied via warehouse, SR reads verified 2297 + 20 rows through `databricks_uc`); the SR watermark task's target repointed in the macro — recreated at the new fqn on the next demo setup run |
 | Casino prd Kafka sources' proto descriptor | ~~`ADLS_PROTO_SAS_TOKEN` → blob fetch~~ → **Apicurio (SOLVED 2026-12-11)** | The compiled descriptors now live in the staging Apicurio registry (group `bigdata`, artifacts `casinoroundinfodto-desc` / `betinfo-desc`), served over plain HTTP. **Verified end to end**: RW fetched the descriptor from the RW container (HTTP 200, byte-exact), created `src_casino_prd` against prd2 via SASL_SSL, and decoded real messages with the full typed schema. `bin/3_run_casino_prd_demo.sh` prefers `PROTO_CASINO_URL`/`PROTO_BETS_URL` (set in .env) over the legacy ADLS+SAS construction — the last direct-storage read in the demo is gone |
@@ -124,7 +127,10 @@ add one real `table_changes` round-trip against `sr_poc_vented_test2`.
    STRING (backticks resolve as a column → UNRESOLVED_COLUMN); information_schema is
    per-catalog (query `<catalog>.information_schema.columns`, the statement has no catalog
    context); the column is `is_nullable` ('YES'/'NO'), not `nullable`; same-version wheel
-   rebuilds are defeated by the image's uv cache mount — bump the version.
+   rebuilds are defeated by the image's uv cache mount — bump the version. **0.2.4**: the UC
+   `delta.lastUpdateVersion` property lags warehouse commits by minutes on catalogManaged
+   tables → the version probe moved to `DESCRIBE HISTORY` (see §2/flow 1); also fixed the
+   idle log line that said "delta-rs pre-check" on the SQL branch.
 
 **The remaining SR-oauth unlock — EXECUTED 2026-12-11 (see §8):**
 
