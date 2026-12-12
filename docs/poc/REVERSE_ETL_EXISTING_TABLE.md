@@ -27,8 +27,8 @@ note records the steps and the traps. Written 2026-10-20.
 - **Column mapping** — only needed if you want drop/rename propagation. Without
   it, keep `propagate_drops: false`; column adds still flow.
 - **Pick the key.** The reader diffs keyed on one column; choose the table's
-  real primary key (unique, non-null). The demo's `rid` identity column will
-  not exist on a real table.
+  real primary key (unique, non-null) — the component's `id` default is the
+  demo's natural key, and the retired `rid` never existed on real tables.
 - **Storage access.** The service principal needs direct read on the table's
   ADLS location (the same mechanism the demo syncs already use — no warehouse,
   no DBUs).
@@ -129,7 +129,7 @@ attributes:
   catalog: de_dev
   schema_name: my_schema     # the existing table's schema
   source_table: customers_raw   # OVERRIDE: point at the existing table (bare name)
-  key_column: customer_id       # the table's real PK, not the demo's rid
+  key_column: customer_id       # the table's real PK
   encoding: avro                # or json
   propagate_drops: false        # true only if the source has column mapping
   sink_tasks_max: 4             # raise for the initial backfill

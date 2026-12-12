@@ -80,7 +80,7 @@ The five existing `defs.yaml` files that use today's `ReverseEtlCdfSync` change 
 |---|---|---|
 | `name` | yes | Label. Derives the sync name (the watermark key and Debezium envelope prefix) and the asset name, as today |
 | `catalog`, `schema_name`, `source_table` | yes | The existing table. Today `source_table` is derived from `name`; for teams it is given explicitly |
-| `key_column` | yes | No default. `rid` is the demo's surrogate key and means nothing for a real table |
+| `key_column` | yes | The table's real primary key (the demo keys on `id` since its surrogate `rid` was retired; the component's default is `id`) |
 | `kafka_topic` | yes | Must already exist |
 | `encoding` | no | `json` (default) or `avro` |
 | `schema_registry_url` | no | Needed for `avro` |

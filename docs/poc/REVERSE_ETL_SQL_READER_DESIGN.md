@@ -140,7 +140,8 @@ The five source tables were CTAS-copied to `de_dev.sr_poc_vented_test2` as Delta
 tables (`columnMapping.mode='name'`, DVs off, `enableIcebergCompatV2=true`,
 `universalFormat.enabledFormats='iceberg'`, CDF on; the copy strips the avro/cdf/delta/orders
 `rid` identity columns to plain nullable bigints — the change droplet keys on `id`, so the
-demo flows are unaffected; new rows simply carry `rid = NULL`). All five syncs ran green on
+demo flows are unaffected; new rows simply carried `rid = NULL` — until the rid retirement
+(2026-12-12) dropped the column from the demo's tables entirely). All five syncs ran green on
 the moved sources (first-run snapshots baselined at version 1, new `source_fqn` in the state
 rows — the guard behaved exactly as designed), and SR reads all five through `databricks_uc`
 with vending. The federation's read path moved with them: `setup_delta_federation.py`'s
@@ -165,6 +166,7 @@ credentials** (2 rows), (b) `table_changes()` still returns the full CDF history
 read keeps working — UniForm and CDF coexist by design). The migration recipe: CTAS the five
 sources to `sr_poc_vented_test2` with those properties (the copy also strips the avro
 source's GENERATED ALWAYS AS IDENTITY `rid` — the one UniForm blocker — which means the
-demo's rid-less inserts must start supplying rid explicitly), watermarks reset (the SQL
+demo's rid-less inserts must start supplying rid explicitly; superseded 2026-12-12 when the
+rid retirement removed the column altogether), watermarks reset (the SQL
 engine's first-run snapshot path absorbs it), repoint the federation + REFRESH EXTERNAL
 TABLE, verify, then `ADLS_CLIENT_ID/SECRET/TENANT` are commentable.

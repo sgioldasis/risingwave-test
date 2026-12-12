@@ -561,6 +561,12 @@ targets were untouched — SR is just one more consumer group.
 
 ### Setup
 
+> **Historical (2026-11 test day).** The snippet keys on `rid` and keeps `updated_at` as
+> VARCHAR — both superseded: the key is the natural `id` since the rid retirement
+> (2026-12-12), and the wire's timestamp is epoch microseconds (library 0.2.8) with the
+> load deriving DATETIME via `from_unixtime(secs) + INTERVAL (micros) MICROSECOND` (the
+> asset builds this from the source's row fields — see the timestamp bullet below).
+
 Table (PK keyed on the sync's identity key `rid`):
 
 ```sql
@@ -630,15 +636,22 @@ safe to re-run).
   FROM KAFKA custom property and as a PROPERTIES entry.
 - `DROP ROUTINE LOAD FOR db.name` prints a parser error ("No viable
   statement") but takes effect — a following CREATE with the same name works.
-- `updated_at` is mapped to VARCHAR on purpose: the wire is Debezium
+- `updated_at` was mapped to VARCHAR on purpose (2026-11 wire): the wire was Debezium
   `io.debezium.time.ZonedTimestamp` (ISO-8601 string — Avro has no
-  zone-aware timestamp logical type). RW's own target does the same (VARCHAR
+  zone-aware timestamp logical type). RW's own target did the same (VARCHAR
   + generated `updated_at_ts` cast column). **DATETIME also works (tested,
   same day):** declare the column `DATETIME` and cast in COLUMNS with
   `updated_at = str_to_date(updated_at_raw, '%Y-%m-%dT%H:%i:%s.%fZ')` —
   microseconds preserved, 5/5 rows loaded. Trade-off: DATETIME is
   zone-less, so it fixes the value to UTC (the source's `Z` offset is
   discarded); the VARCHAR contract keeps the raw offset queryable.
+  **Superseded 2026-12-12:** the wire carries epoch MICROSECONDS
+  (`timestamp-micros` + `io.debezium.time.MicroTimestamp`, library 0.2.8 —
+  the string form forced the RW workaround it retired), and the asset's load
+  derives DATETIME with `from_unixtime(updated_at_raw div 1000000) +
+  INTERVAL (updated_at_raw % 1000000) MICROSECOND` — bare
+  `from_unixtime(micros / 1e6)` truncates the fraction on SR 4.1.7
+  (verified live).
 - Network: the CN (not the FE) makes the broker + registry connections; both
   are plain outbound from the container (broker :9096, registry :443).
 

@@ -118,7 +118,7 @@ class ReverseEtlSyncConfig:
     state_table: str          # "reverse_etl_avro_state" — this sync's own watermark table,
                               # explicit per sync since the explicit-names refactor
                               # (decoupling plan §11)
-    key_column: str           # "rid" (identity column, see below)
+    key_column: str           # "id" (the natural key, see below)
     source_columns: tuple[str, ...]  # empty for an existing table: the setup then only checks it exists
     kafka_topic: str          # "reverse_etl_avro_topic"
     connector_name: str       # "reverse_etl_avro_sink"
@@ -146,11 +146,13 @@ name (`<sync_name>.<schema>.<source_table>`), and the Connect consumer group
 
 Three deliberate details:
 
-- **`key_column = "rid"`** is an identity column Databricks fills on insert. The
-  business `id` is *not* the key: the source table does not enforce uniqueness on
-  it (a duplicate-keyed row is a real, reachable state here — `_to_debezium_events`
-  handles that, see §4). An identity column cannot be added to an existing table,
-  so it must exist from creation.
+- **`key_column = "id"`** is the natural key, as of the rid retirement
+  (2026-12-12): the surrogate `rid` identity column was a Delta/UniForm demo
+  artifact the seeds had to populate explicitly, and since the UniForm migration
+  it was a nullable passenger — the demo's sources no longer carry it. The setup
+  creates the table with the key column leading the DDL (`BIGINT NOT NULL`, no
+  identity), deduped against `source_columns`; a duplicate-keyed row is still a
+  real, reachable state, and `_to_debezium_events` handles it (see §4).
 - **`reset_name_prefixes` + `reset_schema`** are the reset job's safety allowlist
   (§8): the reset drops tables, a connector and a topic, and refuses to touch
   anything outside the prefix/schema.
@@ -324,7 +326,8 @@ The asset skeleton:
    name and fail the add path in the same sync (verified live). A recorded
    column with no surviving id is a
    **drop**: dropped from RisingWave (`drop_columns_from_risingwave`, which
-   takes the generated `<col>_ts` companions down first) and from Postgres
+   takes the pre-0.2.8 wire's generated `<col>_ts` companions down first, in
+   case the table still carries them) and from Postgres
    (`drop_absent_columns`, the broader "not mirrored any more" rule, which also
    re-drops a column a sink replay might resurrect — the sink creates that table
    purely from message fields, so it has no designed extras). The

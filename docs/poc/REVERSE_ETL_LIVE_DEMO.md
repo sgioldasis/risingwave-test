@@ -102,7 +102,7 @@ the Kaizen STG box (consumer group lag).
 
 | Object | What it is |
 |---|---|
-| `reverse_etl_avro_source` | The Databricks table you change in the demo. It is also a UniForm table, so Iceberg readers can query it (see section 6). Change Data Feed is on, and `rid` is an identity column Databricks assigns on insert; it is the key everywhere downstream. |
+| `reverse_etl_avro_source` | The Databricks table you change in the demo. It is also a UniForm table, so Iceberg readers can query it (see section 6). Change Data Feed is on, and `id` is the key everywhere downstream (the demo retired its surrogate `rid` identity column on 2026-12-12). |
 | `reverse_etl_avro_state` | The watermark table — a UC Delta table per sync (the `delta` state backend, the demo default since 2026-11-05). Append-only watermark rows, freshest row wins, with the last table version already synced; the next run reads from the version after it. delta-rs reads and writes it over ADLS, so a sync run touches no warehouse — the one `CREATE TABLE` at setup is the only warehouse use. |
 | Notebook `reverse_etl_cdf_to_kafka` | The sync as a PySpark notebook, one notebook for every label (the `label` and `encoding` widgets choose the sync and the format). |
 | Databricks job `reverse_etl_notebook_sync` | Runs that notebook, with `label` and `encoding` as job parameters. It runs on the author's cluster and exists only in the DEV workspace. |
@@ -128,7 +128,7 @@ the Kaizen STG box (consumer group lag).
 
 | Object | What it is |
 |---|---|
-| Topic `reverse_etl_avro_topic` | On Kaizen's staging Kafka cluster. Each message is one change: the key is `{rid}`, the value has `before`, `after`, `op` (`c`, `u` or `d`) and `source`, in Avro. |
+| Topic `reverse_etl_avro_topic` | On Kaizen's staging Kafka cluster. Each message is one change: the key is `{id}`, the value has `before`, `after`, `op` (`c`, `u` or `d`) and `source`, in Avro. |
 | Apicurio registry | The shared staging registry (anonymous read and write, used by other teams). Holds the schemas `reverse_etl_avro_topic-key` and `reverse_etl_avro_topic-value`, through its Confluent-compatible API (`/apis/ccompat/v7`), in the default group. Messages carry only a schema id; readers look the schema up. Every sync run registers both schemas again; an identical schema returns the existing version, so a version is added only when the schema changes. One wrinkle the sync handles for you: re-registering a schema that matches an OLDER version (the demo's second add → rename → drop → add cycle) does not make it the latest — the registry returns the old version's id and RisingWave then rejects the new column. The sync verifies the built schema IS the latest (deciding from the register's returned id — the registry's latest-version read lags its writes for a few seconds) and, when it deduped to an older version, soft-deletes the versions after it and registers again, so the version list can shrink by those retired numbers. |
 | Container `kafka-connect` | Kafka Connect with the Debezium JDBC sink plugin and the Confluent Avro converter, running locally. Its own bookkeeping topics are on the local Redpanda. |
 | Connector `reverse_etl_avro_sink` | Reads the topic (consumer group `connect-reverse_etl_avro_sink`) and upserts or deletes rows in Postgres, one task. Created by the `reverse_etl_avro_jdbc_sink` asset. |
@@ -197,7 +197,7 @@ syncs run in parallel, about 70 seconds in total instead of about 4 minutes one 
 ## 2. Setup
 
 Run **`reverse_etl_avro_setup_job`**. It creates the Databricks source and watermark tables (Change Data Feed on,
-UniForm Iceberg reads on, with an identity `rid` key), the topic, the RisingWave table and the Debezium sink, and last
+UniForm Iceberg reads on, keyed on `id`), the topic, the RisingWave table and the Debezium sink, and last
 seeds three rows into Databricks (an insert, an update and a delete). Run it on its own if nothing exists yet; run
 reset first if the objects are already there.
 
@@ -237,7 +237,7 @@ commit version. The sync joins an update's old and new rows into one event with 
 (`c`, `u`, `d`). On the first run there is no watermark, so it starts at version 0 and reads the whole history.
 
 Show:
-- `select * from reverse_etl_avro_target order by rid;` in `pg` and in `rw`: two rows, the updated one and the
+- `select * from reverse_etl_avro_target order by id;` in `pg` and in `rw`: two rows, the updated one and the
   inserted one. The deleted row never appears.
 - In RisingWave, `updated_at_ts` is a real `timestamptz` with microseconds (generated from the Avro string).
 - In the asset's run metadata, `kafka_messages_raw` shows the messages as hex: a zero byte, the 4-byte schema id,
@@ -458,7 +458,7 @@ Kafka. A schedule runs it every 5 minutes through `reverse_etl_avro_sink_health_
    docker exec kafka-connect curl -s localhost:8083/connectors/reverse_etl_avro_sink/status
    ```
    The sink resumes from where it stopped, so Postgres applies what was produced while it was paused within a few
-   seconds (`select * from reverse_etl_avro_target order by rid`, compare with RisingWave). Then launch
+   seconds (`select * from reverse_etl_avro_target order by id`, compare with RisingWave). Then launch
    `reverse_etl_avro_sink_health_job` again (or wait for the schedule): the check is green again.
 
 **If the task is `FAILED` rather than paused** (for example the one-off DNS error `No resolvable bootstrap urls`),

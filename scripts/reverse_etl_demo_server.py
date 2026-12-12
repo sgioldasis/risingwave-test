@@ -297,12 +297,16 @@ def _launch_run(params: dict, _retried: bool = False) -> dict:
 
 def _avro_field_type(field_type) -> str:
     """Human-readable type for one Avro field: unwrap null-unions, map Debezium's
-    logical timestamp marker to 'timestamp'."""
+    logical timestamp markers to 'timestamp'. The Avro wire's timestamp is epoch
+    microseconds declared as timestamp-micros AND io.debezium.time.MicroTimestamp
+    (library 0.2.8); the old JSON path still uses ZonedTimestamp."""
     if isinstance(field_type, list):
         field_type = next(t for t in field_type if t != "null")
     if isinstance(field_type, dict):
+        if field_type.get("logicalType", "") == "timestamp-micros":
+            return "timestamp"
         logical = field_type.get("connect.name", "")
-        if "ZonedTimestamp" in logical:
+        if "Timestamp" in logical:
             return "timestamp"
         return str(field_type.get("type", "record"))
     return str(field_type)
@@ -371,11 +375,13 @@ def run_status(run_id: str) -> dict:
             if event and event.get("stepKey")
         ][-10:]
 
-    # Databricks cost, from the meter metadata the assets emit
-    # (orchestration/assets/databricks_cost_meter.py). The sync reads the CDF
-    # through the SQL warehouse: 1-2 statements per run, change-proportional
-    # (the DESCRIBE HISTORY probe + the table_changes read), plus the state
-    # write.
+    # Databricks cost, from the meter metadata the assets emit. Two meters feed
+    # the same keys: the demo's own (orchestration/assets/databricks_cost_meter.py,
+    # the change/setup/notebook SQL) and the vendored library's
+    # (core/warehouse_meter.py — the sync's CDF reads run on the SQL warehouse:
+    # the version probe, the column reads and the table_changes/snapshot read,
+    # change-proportional). The sync asset writes its snapshot after the hooks',
+    # so its real numbers are what a run's chip shows.
     warehouse, cluster, compute = 0.0, 0.0, []
     change = None
     for mat in info.get("assetMaterializations") or []:

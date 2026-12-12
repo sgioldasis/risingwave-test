@@ -405,7 +405,7 @@
 }</div>
   </div>
   <div class="grid2">
-    <div class="note"><div class="ic">&#128161;</div><div><b>What the key has to be.</b> Unique and non-null, and nothing enforces it, since Databricks doesn't enforce primary keys. In the demo it's the rid identity column. On a real table you pick the primary key yourself.</div></div>
+    <div class="note"><div class="ic">&#128161;</div><div><b>What the key has to be.</b> Unique and non-null, and nothing enforces it, since Databricks doesn't enforce primary keys. In the demo it's the business <span style="font-family:var(--mono);color:var(--cyan)">id</span> (the surrogate rid identity column was retired). On a real table you pick the primary key yourself.</div></div>
     <div class="note"><div class="ic">&lt;/&gt;</div><div><b>Where metadata goes.</b> Row columns go in before and after. The commit version and time go in a separate source block, as Debezium consumers expect.</div></div>
   </div>
   <div class="footer"><span>ZERO-DBU REVERSE ETL</span><span class="rule"></span><span>10 / 18</span></div>
@@ -466,7 +466,7 @@ undelivered = producer.flush(
     <div style="display:flex;flex-direction:column;gap:16px;">
       <div class="card"><p><b>Postgres.</b> Reads op d as DELETE and op c or u as UPSERT. Column adds use the sink's own schema evolution.</p></div>
       <div class="card g"><p><b>RisingWave.</b> Applies events straight to a keyed table.</p></div>
-      <div class="card"><p><b>StarRocks.</b> Routine Load maps the envelope into a Primary Key table: the key comes from the after-image (before-image on deletes), op d becomes the delete marker, ZonedTimestamps cast to DATETIME. Replays converge like RisingWave.</p></div>
+      <div class="card"><p><b>StarRocks.</b> Routine Load maps the envelope into a Primary Key table: the key comes from the after-image (before-image on deletes), op d becomes the delete marker, epoch-microsecond timestamps convert to DATETIME. Replays converge like RisingWave.</p></div>
       <div class="card"><p><b>Kafka Connect: open source.</b> Part of Apache Kafka; the Debezium JDBC sink is an open-source plugin (Apache 2.0). <b>What we run.</b> One worker container with a 1 GB limit: the Debezium Connect image plus the JDBC sink and Avro converter. <b>What it needs.</b> Kafka topics for its own config, offsets and status (local Redpanda), and network access to the brokers and Postgres.</p></div>
     </div>
   </div>

@@ -103,8 +103,8 @@ Key properties:
 | Distributed vs standalone Connect | Distributed, with internal topics on **local Redpanda** | Avoids needing topic-create ACLs on the external cluster while keeping the standard Debezium image behaviour. |
 | How to reach the external SASL_SSL cluster | Per-connector `consumer.override.*` | Requires `connector.client.config.override.policy=All` on the worker. |
 | Secrets | `${env:NAME}` references via Kafka's `EnvVarConfigProvider` | Secret values never appear in the stored connector config or the REST API. |
-| Key | Surrogate identity column **`rid`**, not the business `id` | The source table does not enforce unique ids, and a delete by key removed a different row that shared the id (section 4.6). Delta row tracking was tested and cannot be used (its row id is not in the change feed). |
-| `TIMESTAMP` columns | Sent as `io.debezium.time.ZonedTimestamp` strings | Gives `timestamp with time zone` in Postgres and `TIMESTAMPTZ` in RisingWave instead of text (section 4.3). |
+| Key | The business **`id`** (the surrogate identity column `rid` was retired 2026-12-12 — the UniForm migration had made it a nullable passenger, and the natural key keys the demo now) | Originally `rid` because the source table does not enforce unique ids and a delete by key removed a different row that shared the id (section 4.6); the duplicate-key hazard is unchanged and handled in the envelope path. Delta row tracking was tested and cannot be used (its row id is not in the change feed). |
+| `TIMESTAMP` columns | JSON: `io.debezium.time.ZonedTimestamp` strings; Avro (`avro`/`delta`): epoch microseconds declared as `timestamp-micros` **and** `io.debezium.time.MicroTimestamp` | JSON gives `timestamp with time zone` in Postgres and `TIMESTAMPTZ` in RisingWave; Avro gives `timestamp` (UTC wall-clock) in Postgres and `TIMESTAMPTZ` in RisingWave (2026-12-12; sections 4.3, 14.1). |
 | Trigger for the sync | Dagster asset by default; a PySpark notebook as an alternative | The notebook needs a classic cluster that can reach Kafka and does not add RisingWave columns (section 10.3). |
 | Column drops and type changes | Not propagated; documented and tested | The sink only adds columns, and Databricks needs an opt-in before it allows either (sections 10.4, 14.4). |
 
@@ -1163,7 +1163,8 @@ registry on this laptop; see the notebook-side results below), message size and 
   RisingWave (`add_missing_columns()` today, or `REFRESH SCHEMA` for a derived table) before the first message that
   carries it. A derived table would drop the column list, but its timestamp column is `VARCHAR` (the `ZonedTimestamp`
   string), so the timestamp workaround below still applies.
-- **Timestamps are the problem: no single Avro form gives `timestamptz` with microseconds in both consumers.**
+- **Timestamps were the problem: no single Avro form gave `timestamptz` with microseconds in both consumers**
+  (2026-10 finding; superseded 2026-12-12 — see below).
 
   | Avro representation of `updated_at` | Debezium JDBC sink (Postgres) | RisingWave |
   |---|---|---|
@@ -1178,6 +1179,17 @@ registry on this laptop; see the notebook-side results below), message size and 
   a different name from the Avro field). The cost is a second column per timestamp field in RisingWave, which changes
   the table's shape and `_create_table_sql` / `add_missing_columns`. Other forms, such as `local-timestamp-micros`,
   were not tried.
+
+  **Superseded 2026-12-12 (RW 3.1.2, Debezium JDBC connector 3.7.1): one form now covers both consumers** — a
+  `long` declared BOTH as `logicalType: timestamp-micros` AND as `io.debezium.time.MicroTimestamp`. RisingWave keys
+  on the logical type (`TIMESTAMPTZ`, microseconds, verified live through the demo's own envelope) and the Debezium
+  JDBC connector keys on the Connect schema name (`timestamp without time zone`, microseconds — a probe table with
+  the variants confirmed each engine ignores the other annotation; either property alone still lands as `bigint` in
+  the other engine). The wire (library 0.2.8) emits exactly that shape, so the RisingWave `VARCHAR` +
+  generated-column workaround is retired (one native `TIMESTAMPTZ` column again), and the StarRocks Routine Load
+  converts the epoch via `from_unixtime(secs) + INTERVAL (micros) MICROSECOND` (bare `from_unixtime(micros / 1e6)`
+  truncates the fraction — verified live on SR 4.1.7). The Postgres column becomes `timestamp without time zone`
+  (UTC wall-clock, the connector's MicroTimestamp mapping) instead of the JSON path's `timestamptz`.
 - **Notebook side (2026-10-05, run by hand in a scratch cell on the sync cluster, DBR 19.x, Spark 4 / Scala 2.13;
   the cells were removed afterwards).** The shared staging Apicurio is reachable from the cluster over HTTP with no
   credentials.

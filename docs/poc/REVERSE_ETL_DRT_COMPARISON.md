@@ -271,9 +271,11 @@ code, without running it; **[judgement]** my assessment, not a measurement.
    exact rather than inferred from a key comparison. [tested]
 6. **Runs inside the platform we already operate** (Kafka, Kafka Connect, Dagster), with a reset
    job, a seeding asset and a component to add syncs. [tested]
-7. **Timestamps carry an explicit zone** (`ZonedTimestamp`, a `timestamptz` column), so the Postgres
-   session timezone does not change the stored instant; drt needed `PGTZ=UTC` for that (section 3.4).
-   [tested]
+7. **Timestamps are stored at a fixed UTC instant** — the JSON syncs as `ZonedTimestamp`
+   strings (`timestamptz` columns), the Avro syncs as epoch microseconds (`timestamp` in
+   Postgres, the connector's UTC wall-clock; `TIMESTAMPTZ` in RisingWave) — so the Postgres
+   session timezone does not change the stored instant; drt needed `PGTZ=UTC` for that
+   (section 3.4). [tested]
 
 ### 4.5 Where the Kafka / Debezium pipeline is worse
 
