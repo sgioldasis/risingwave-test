@@ -2193,8 +2193,8 @@ requires-dist = [
 
 [[package]]
 name = "kaizen-dagster-reverse-etl"
-version = "0.2.4"
-source = { path = "vendor/kaizen_dagster_reverse_etl-0.2.4-py3-none-any.whl" }
+version = "0.2.6"
+source = { path = "vendor/kaizen_dagster_reverse_etl-0.2.6-py3-none-any.whl" }
 dependencies = [
     { name = "adlfs" },
     { name = "attrs" },
@@ -2214,7 +2214,7 @@ dependencies = [
     { name = "requests" },
 ]
 wheels = [
-    { filename = "kaizen_dagster_reverse_etl-0.2.4-py3-none-any.whl", hash = "sha256:437a36b20fb7c2f46cc9ad82d48648e43362f08c7c00270ef5e0ef209a306313" },
+    { filename = "kaizen_dagster_reverse_etl-0.2.6-py3-none-any.whl", hash = "sha256:ce61d6e1a603e2c14af8949183f84d866606a3730ba75f738a22e182a665e387" },
 ]
 
 [package.metadata]
@@ -3996,7 +3996,7 @@ requires-dist = [
     { name = "hmsclient", specifier = ">=0.1.1" },
     { name = "httpx", specifier = ">=0.27.0" },
     { name = "kaizen-dagster-jobotron", path = "vendor/kaizen_dagster_jobotron-0.1.1-py3-none-any.whl" },
-    { name = "kaizen-dagster-reverse-etl", path = "vendor/kaizen_dagster_reverse_etl-0.2.4-py3-none-any.whl" },
+    { name = "kaizen-dagster-reverse-etl", path = "vendor/kaizen_dagster_reverse_etl-0.2.6-py3-none-any.whl" },
     { name = "marimo", specifier = ">=0.10.0" },
     { name = "numpy", specifier = ">=1.24.0" },
     { name = "pandas", specifier = ">=1.3.0" },
