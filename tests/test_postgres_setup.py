@@ -154,12 +154,13 @@ class TestDropAbsentColumns:
 
     def test_columns_the_source_no_longer_has_are_dropped_in_name_order(self, calls):
         dropped = self.drop(calls, ["rid", "description", "zeta", "alpha"], {"description"})
-        assert dropped == ["alpha", "zeta"]
-        assert alter_statements(calls) == [f'ALTER TABLE {TABLE} DROP COLUMN "alpha"', f'ALTER TABLE {TABLE} DROP COLUMN "zeta"']
+        assert dropped == ["alpha", "rid", "zeta"]
+        assert alter_statements(calls) == [f'ALTER TABLE {TABLE} DROP COLUMN "alpha"', f'ALTER TABLE {TABLE} DROP COLUMN "rid"', f'ALTER TABLE {TABLE} DROP COLUMN "zeta"']
 
     def test_the_key_column_is_never_dropped_even_when_the_source_names_omit_it(self, calls):
-        assert self.drop(calls, ["rid", "description"], {"description"}) == []
+        # The key is 'id' now; 'rid' is an ordinary column and goes, but the key never does.
+        assert self.drop(calls, ["id", "rid", "description"], {"description"}) == ["rid"]
 
     def test_nothing_is_dropped_when_every_column_is_still_mirrored(self, calls):
-        assert self.drop(calls, ["rid", "description"], {"rid", "description"}) == []
+        assert self.drop(calls, ["id", "rid", "description"], {"id", "rid", "description"}) == []
         assert alter_statements(calls) == []

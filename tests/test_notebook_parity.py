@@ -28,6 +28,8 @@ FUNCTIONS = {
     "to_debezium_events",
     "coerce",
     "coerce_row",
+    "coerce_avro_value",
+    "coerce_avro_row",
     "connect_field",
     "row_schema",
     "build_message",
@@ -144,6 +146,23 @@ def outcome(function, *args):
         return ("value", function(*args))
     except Exception as error:  # noqa: BLE001 -- what matters is that both fail the same way
         return ("error", type(error).__name__)
+
+
+class TestAvroTimestampParity:
+    """The notebook's Avro timestamp coercion mirrors the library's coerce_avro_value
+    (the JSON-path parity test above deliberately excludes timestamps — the two wires
+    disagree there on purpose)."""
+
+    @pytest.mark.parametrize("value", [
+        "2026-12-12T07:14:59.869Z",
+        "2026-12-12T07:14:59.869+00:00",
+        "2026-12-12T07:14:59.869",
+        None,
+    ])
+    def test_timestamps_coerce_to_the_same_micros(self, notebook, value):
+        assert notebook.coerce_avro_value(value, cdf.ZONED_TIMESTAMP) == cdf.coerce_avro_value(
+            value, cdf.ZONED_TIMESTAMP
+        )
 
 
 @settings(deadline=None, max_examples=300)

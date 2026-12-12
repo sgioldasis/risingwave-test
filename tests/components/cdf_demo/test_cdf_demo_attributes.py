@@ -72,7 +72,7 @@ class TestDefaults:
     def test_a_sync_with_only_the_required_attributes_gets_the_documented_defaults(self):
         cfg = component().to_config()
         assert cfg.sync_name == REQUIRED["sync"]["sync_name"]  # explicit, not derived from the label
-        assert cfg.key_column == "rid"
+        assert cfg.key_column == "id"  # the natural key since the rid retirement (2026-12-12)
         assert cfg.source_columns == () and cfg.seed_statements == ()
         assert cfg.sink_tasks_max == 1
         assert cfg.encoding == "json"
@@ -175,6 +175,7 @@ OVERRIDES = {
     "targets__targets": ("risingwave",),
     "targets__duckdb_target_path": "/tmp/demo/target.duckdb",
     "targets__starrocks_table": "reverse_etl_delta_target",
+    "sync__read_engine": "databricks_sql",
 }
 
 

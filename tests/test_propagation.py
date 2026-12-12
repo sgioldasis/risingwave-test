@@ -12,8 +12,8 @@ from orchestration.assets.reverse_etl_demo_hooks import _propagate_column_drops
 from orchestration.assets.reverse_etl_config import starrocks_target_config
 from tests.fakes import make_config
 
-ROW_FIELDS = [("rid", "int64", False), ("keep", "string", True), ("new", "string", True)]
-TARGET_COLUMNS = ["rid", "keep", "old", "gone"]
+ROW_FIELDS = [("id", "int64", False), ("keep", "string", True), ("new", "string", True)]
+TARGET_COLUMNS = ["id", "keep", "old", "gone"]
 
 
 @pytest.fixture
@@ -62,7 +62,7 @@ def statements(calls, kind) -> list:
 
 
 def test_a_dropped_source_column_is_dropped_from_both_targets(calls, propagate):
-    result = propagate([{"name": "rid", "id": 1}, {"name": "keep", "id": 2}, {"name": "gone", "id": 3}])
+    result = propagate([{"name": "id", "id": 1}, {"name": "keep", "id": 2}, {"name": "gone", "id": 3}])
     assert result["dropped"]["risingwave"] == ["gone"]
     # Postgres drops everything the source no longer mirrors (sorted)
     assert result["dropped"]["postgres"] == ["gone", "old"]
@@ -72,8 +72,8 @@ def test_a_dropped_source_column_is_dropped_from_both_targets(calls, propagate):
 
 def test_a_renamed_source_column_is_renamed_in_postgres_and_the_sink_task_restarted(calls, propagate):
     result = propagate(
-        [{"name": "rid", "id": 1}, {"name": "keep", "id": 2}, {"name": "old", "id": 3}],
-        column_ids={"rid": 1, "keep": 2, "new": 3},
+        [{"name": "id", "id": 1}, {"name": "keep", "id": 2}, {"name": "old", "id": 3}],
+        column_ids={"id": 1, "keep": 2, "new": 3},
         row_fields=ROW_FIELDS,
     )
     assert result["renamed"] == ["old -> new"]
@@ -90,8 +90,8 @@ def test_nothing_is_touched_when_drop_propagation_is_off(calls, propagate):
 
 def test_a_rename_reaches_starrocks_and_rebuilds_the_load_pinned_at_its_progress(calls, propagate):
     result = propagate(
-        [{"name": "rid", "id": 1}, {"name": "keep", "id": 2}, {"name": "old", "id": 3}],
-        column_ids={"rid": 1, "keep": 2, "new": 3},
+        [{"name": "id", "id": 1}, {"name": "keep", "id": 2}, {"name": "old", "id": 3}],
+        column_ids={"id": 1, "keep": 2, "new": 3},
         row_fields=ROW_FIELDS,
         starrocks=True,
     )
@@ -112,20 +112,20 @@ def test_a_drop_reaches_starrocks_but_never_the_key_column(calls, propagate):
     # A recorded column with no id match is a drop everywhere; the key column is the table
     # model's anchor and is skipped.
     result = propagate(
-        [{"name": "rid", "id": 1}, {"name": "keep", "id": 2}, {"name": "gone", "id": 3}],
+        [{"name": "id", "id": 1}, {"name": "keep", "id": 2}, {"name": "gone", "id": 3}],
         row_fields=ROW_FIELDS[:2],
         starrocks=True,
     )
     sr = statements(calls, "starrocks")
     assert [s for s in sr if "DROP COLUMN `gone`" in s]
-    assert not [s for s in sr if "DROP COLUMN `rid`" in s]
+    assert not [s for s in sr if "DROP COLUMN `id`" in s]
     assert result["dropped"]["starrocks"] == ["gone"]
 
 
 def test_starrocks_is_untouched_when_it_is_not_selected(calls, propagate):
     propagate(
-        [{"name": "rid", "id": 1}, {"name": "keep", "id": 2}, {"name": "old", "id": 3}],
-        column_ids={"rid": 1, "keep": 2, "new": 3},
+        [{"name": "id", "id": 1}, {"name": "keep", "id": 2}, {"name": "old", "id": 3}],
+        column_ids={"id": 1, "keep": 2, "new": 3},
         row_fields=ROW_FIELDS,
     )
     assert statements(calls, "starrocks") == []

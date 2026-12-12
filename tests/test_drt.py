@@ -11,6 +11,7 @@ import dagster as dg
 import pytest
 import yaml
 
+from orchestration.assets import reverse_etl_connections as connections
 from orchestration.assets import reverse_etl_drt as drt
 from orchestration.assets.reverse_etl_config import ReverseEtlSyncConfig
 from tests.fakes import bind_connections, error_text, make_config
@@ -24,7 +25,7 @@ def sync_file_text(**overrides) -> str:
     doc = {
         "name": "reverse_etl_unittest_drt",
         "model": "SELECT * FROM de_dev.sr_poc_external.reverse_etl_unittest_source",
-        "destination": {"table": "reverse_etl_unittest_drt_target", "upsert_key": ["rid"]},
+        "destination": {"table": "reverse_etl_unittest_drt_target", "upsert_key": ["id"]},
     }
     doc.update(overrides)
     return yaml.safe_dump(doc)
@@ -74,8 +75,8 @@ class TestSyncFileCheck:
         "overrides, message",
         [
             ({"name": "other"}, "name is 'other'"),
-            ({"destination": {"table": "elsewhere", "upsert_key": ["rid"]}}, "destination.table is 'elsewhere'"),
-            ({"destination": {"table": "reverse_etl_unittest_drt_target", "upsert_key": ["id"]}}, r"upsert_key is \['id'\]"),
+            ({"destination": {"table": "elsewhere", "upsert_key": ["id"]}}, "destination.table is 'elsewhere'"),
+            ({"destination": {"table": "reverse_etl_unittest_drt_target", "upsert_key": ["rid"]}}, r"upsert_key is \['rid'\]"),
             ({"model": "SELECT * FROM somewhere.else"}, "model does not read de_dev.sr_poc_external.reverse_etl_unittest_source"),
         ],
     )
@@ -153,9 +154,9 @@ def run_job(cfg, job_name, monkeypatch, resources, postgres):
 class TestSetupJob:
     def test_the_target_is_created_with_the_sources_columns_and_the_key_as_primary_key(self, monkeypatch, resources):
         monkeypatch.setattr(
-            drt,
-            "get_row_fields",
-            lambda location: [
+            connections,
+            "source_row_fields",
+            lambda databricks, token, cfg: [
                 ("Company_ID", "int64", False),
                 ("name", "string", True),
                 ("founded", "date", True),
@@ -174,7 +175,7 @@ class TestSetupJob:
         assert postgres.commits == 1 and postgres.closed == 1
 
     def test_the_connection_is_closed_when_the_create_fails(self, resources, monkeypatch):
-        monkeypatch.setattr(drt, "get_row_fields", lambda location: [("Company_ID", "int64", False)])
+        monkeypatch.setattr(connections, "source_row_fields", lambda databricks, token, cfg: [("Company_ID", "int64", False)])
         postgres = PostgresStub(fail=True)
         result = run_job(COMPANY, "reverse_etl_company_drt_setup_job", monkeypatch, resources, postgres)
         assert not result.success and "boom" in error_text(result)

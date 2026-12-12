@@ -50,7 +50,7 @@ class TestHmsTable:
 
     def test_every_demo_sync_source_is_registered(self):
         assert SOURCES == [
-            f"de_dev.sr_poc_external.reverse_etl_{label}_source"
+            f"de_dev.sr_poc_vented_test2.reverse_etl_{label}_source"
             for label in ("avro", "cdf", "orders", "delta", "company")
         ]
 

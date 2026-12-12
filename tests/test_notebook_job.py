@@ -6,6 +6,7 @@ Run from the repo root:  .venv/bin/python -m pytest
 import dagster as dg
 import pytest
 
+from orchestration.assets import reverse_etl_connections as connections
 from orchestration.assets import reverse_etl_notebook_job as notebook
 from tests.fakes import FakeHttp, bind_connections, error_text, make_config
 
@@ -56,7 +57,7 @@ def no_waiting(monkeypatch):
 def sync_config(monkeypatch):
     cfg = make_config()
     monkeypatch.setattr(notebook, "_load_sync_config", lambda label: cfg)
-    monkeypatch.setattr(notebook, "get_row_fields", lambda location: [("rid", "int", False)])
+    monkeypatch.setattr(connections, "source_row_fields", lambda databricks, token, cfg: [("id", "int", False)])
     return cfg
 
 
@@ -107,7 +108,7 @@ class TestTrigger:
 
     def test_risingwave_columns_are_added_before_the_run_starts(self, trigger, sync_config, added_columns, calls):
         trigger()
-        assert added_columns == [[("rid", "int", False)]]
+        assert added_columns == [[("id", "int", False)]]
 
     def test_the_columns_step_can_be_switched_off(self, trigger, sync_config, added_columns):
         result, _ = trigger(add_risingwave_columns=False)

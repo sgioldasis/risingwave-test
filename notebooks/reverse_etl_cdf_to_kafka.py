@@ -233,6 +233,24 @@ def coerce_row(row):
     return {name: coerce(row.get(name), ctype) for name, ctype, _ in ROW_FIELDS}
 
 
+def coerce_avro_value(value, connect_type):
+    # The Avro wire's timestamp: epoch MICROSECONDS under the timestamp-micros logical
+    # type (the JSON encoding keeps the ISO string — see coerce). Exact integer
+    # arithmetic: float seconds lose microsecond precision at 2026-era magnitudes.
+    if value is None or connect_type != ZONED_TIMESTAMP:
+        return coerce(value, connect_type)
+    dt = datetime.datetime.fromisoformat(str(value))
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=datetime.UTC)
+    return (dt - datetime.datetime(1970, 1, 1, tzinfo=datetime.UTC)) // datetime.timedelta(microseconds=1)
+
+
+def coerce_avro_row(row):
+    if row is None:
+        return None
+    return {name: coerce_avro_value(row.get(name), ctype) for name, ctype, _ in ROW_FIELDS}
+
+
 def connect_field(name, connect_type, optional):
     if connect_type == ZONED_TIMESTAMP:
         return {"field": name, "type": "string", "name": ZONED_TIMESTAMP_SCHEMA_NAME, "optional": optional}
@@ -298,7 +316,9 @@ def build_message(event):
 
 # Avro (Confluent wire format). The schema matches the Dagster asset's (_avro_schemas in
 # orchestration/assets/reverse_etl_cdf_setup.py): every row column is a nullable union defaulting to
-# null; timestamps stay ZonedTimestamp strings and dates are ints with logicalType date. Spark's registry mode (to_avro with subject=) did not
+# null; timestamps are epoch microseconds declared BOTH as timestamp-micros and as io.debezium.time.MicroTimestamp
+# (the two consumers key on different annotations: RisingWave the logical type, the Debezium JDBC connector the
+# Connect name — either alone lands as a raw bigint in the other), and dates are ints with logicalType date. Spark's registry mode (to_avro with subject=) did not
 # work on DBR 19.x, so the schema is registered here and the 5-byte header (a zero byte and the schema
 # id) is added by hand. Schemas are registered as compact JSON with the namespace only on the top-level
 # record: the registry matches a schema by its exact string, and the Confluent converter looks the schema
@@ -306,12 +326,13 @@ def build_message(event):
 AVRO_TYPE = {
     "int8": "int", "int16": "int", "int32": "int", "int64": "long", "float": "float",
     "double": "double", "boolean": "boolean", "string": "string",
-    ZONED_TIMESTAMP: {"type": "string", "connect.name": ZONED_TIMESTAMP_SCHEMA_NAME},
+    ZONED_TIMESTAMP: {"type": "long", "logicalType": "timestamp-micros",
+                      "connect.name": "io.debezium.time.MicroTimestamp"},
     DATE: {"type": "int", "logicalType": "date"},
 }
 SPARK_TYPE = {
     "int8": "tinyint", "int16": "smallint", "int32": "int", "int64": "bigint", "float": "float",
-    "double": "double", "boolean": "boolean", "string": "string", ZONED_TIMESTAMP: "string", DATE: "int",
+    "double": "double", "boolean": "boolean", "string": "string", ZONED_TIMESTAMP: "bigint", DATE: "int",
 }
 
 
@@ -365,9 +386,9 @@ def avro_messages_df(events):
         source = event.get("source") or {}
         data.append((
             i,
-            {c: coerce(row_for_key.get(c), FIELD_TYPES[c]) for c in KEY_COLUMNS},
-            coerce_row(event.get("before")),
-            coerce_row(event.get("after")),
+            {c: coerce_avro_value(row_for_key.get(c), FIELD_TYPES[c]) for c in KEY_COLUMNS},
+            coerce_avro_row(event.get("before")),
+            coerce_avro_row(event.get("after")),
             event["op"],
             {"commit_version": coerce(source.get("commit_version"), "int64"),
              "commit_timestamp": source.get("commit_timestamp")},
