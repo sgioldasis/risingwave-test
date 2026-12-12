@@ -340,6 +340,10 @@ class RisingwaveTargetConfig:
     risingwave_asset: str = ""
     encoding: str = "json"
     schema_registry_url: str = "http://staging-schema-registry.kaizengaming.net/apis/ccompat/v7"
+    # The sync's read engine: the CREATE's schema read follows it (the SQL engine's
+    # sources have no blob-readable location for the SP — the schema comes from the
+    # warehouse's information_schema instead).
+    read_engine: str = "delta_rss"
 
     # --- ordering: asset-key names this target's asset runs after ---
     deps: tuple[str, ...] = ()
@@ -465,11 +469,13 @@ class DuckdbTargetConfig:
         return f"{self.label}-duckdb-target"
 
 
-def risingwave_target_config(cfg: ReverseEtlTargetsConfig, source_fqn: str = "") -> RisingwaveTargetConfig:
+def risingwave_target_config(cfg: ReverseEtlTargetsConfig, source_fqn: str = "", read_engine: str = "delta_rss") -> RisingwaveTargetConfig:
     """The demo bridge (release design): the slim RisingWave config composed from the demo's
     merged targets config. The label strips the minted prefix (every demo sync_name conforms to
     reverse_etl_<label>), the table and encoding pass through, and the deps pin today's ordering
-    (topic then sync) — the demo's target assets keep their upstream edges byte-identically."""
+    (topic then sync) — the demo's target assets keep their upstream edges byte-identically.
+    `read_engine` is an explicit composition input (the targets config cannot know it — the
+    seam keeps source knowledge out; the caller takes it from the sync's config)."""
     return RisingwaveTargetConfig(
         label=cfg.sync_name.removeprefix("reverse_etl_"),
         source_fqn=source_fqn,
@@ -481,6 +487,7 @@ def risingwave_target_config(cfg: ReverseEtlTargetsConfig, source_fqn: str = "")
         risingwave_asset=cfg.risingwave_asset,
         encoding=cfg.encoding,
         schema_registry_url=cfg.schema_registry_url,
+        read_engine=read_engine,
         deps=(cfg.topic_asset, cfg.sync_asset),
     )
 
@@ -543,6 +550,8 @@ class StarrocksTargetConfig:
     # The table needs the source's current columns and types once, like the RisingWave
     # target — the one composition input the seam allows (plan section 13.2).
     source_fqn: str = ""
+    # The CREATE's schema read follows the sync's read engine (see RisingwaveTargetConfig).
+    read_engine: str = "delta_rss"
 
     # --- overrides (empty derives from the label) ---
     group_name: str = ""
@@ -568,9 +577,10 @@ class StarrocksTargetConfig:
         return f"reverse_etl_{self.label}_rl"
 
 
-def starrocks_target_config(cfg: ReverseEtlTargetsConfig, source_fqn: str = "") -> StarrocksTargetConfig:
+def starrocks_target_config(cfg: ReverseEtlTargetsConfig, source_fqn: str = "", read_engine: str = "delta_rss") -> StarrocksTargetConfig:
     """The demo bridge's starrocks half: same label rule as the other slim configs, the table
-    and encoding pass through, deps pin today's ordering (topic then sync)."""
+    and encoding pass through, deps pin today's ordering (topic then sync). `read_engine` is
+    an explicit composition input like source_fqn (the CREATE reads the source's columns)."""
     return StarrocksTargetConfig(
         label=cfg.sync_name.removeprefix("reverse_etl_"),
         sync_name=cfg.sync_name,
@@ -582,4 +592,5 @@ def starrocks_target_config(cfg: ReverseEtlTargetsConfig, source_fqn: str = "") 
         group_name=cfg.group_name,
         deps=(cfg.topic_asset, cfg.sync_asset),
         source_fqn=source_fqn,
+        read_engine=read_engine,
     )

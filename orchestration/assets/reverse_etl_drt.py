@@ -43,7 +43,6 @@ from dagster_drt import DagsterDrtResource, DagsterDrtTranslator, drt_assets
 
 from .databricks_optimize import DATABRICKS_HOST, WAREHOUSE_ID
 from . import reverse_etl_connections as connections
-from kaizen_dagster_reverse_etl.core.delta_reader import get_row_fields
 from .reverse_etl_config import ReverseEtlSyncConfig
 
 PROJECT_SOURCE = Path(__file__).resolve().parent.parent / "drt_demo"
@@ -181,8 +180,7 @@ def _build_setup_job(cfg: ReverseEtlSyncConfig, names: DrtNames):
         databricks.require_env()
         token = databricks.token()
         columns = []
-        source_location = databricks.table_location_cached(token, cfg, cfg.source_fqn)
-        for name, connect_type, _ in get_row_fields(source_location):
+        for name, connect_type, _ in connections.source_row_fields(databricks, token, cfg):
             column_type = _POSTGRES_TYPE_BY_CONNECT_TYPE.get(connect_type, "text")
             suffix = " PRIMARY KEY" if name == cfg.key_column else ""
             columns.append(f'"{name}" {column_type}{suffix}')

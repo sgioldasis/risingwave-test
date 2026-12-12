@@ -34,9 +34,10 @@ attributes:
     state_backend: iceberg
     read_engine: databricks_sql
     kafka_topic: reverse_etl_delta_topic
-    # The point of this sync (see the header): create the source as plain Delta --
-    # Change Data Feed plus column mapping, no UniForm/Iceberg compat.
-    uniform: false
+    # UniForm is required since the vendable-schema migration (2026-12-11): every
+    # demo source must carry an Iceberg face for the StarRocks federation to read
+    # it through databricks_uc — the old "plain Delta contrast" is superseded.
+    uniform: true
     # Avro here too, so the registry flow is exercised against a plain-Delta
     # source (one <topic>-key and <topic>-value subject in the staging registry).
     encoding: avro

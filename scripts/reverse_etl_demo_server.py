@@ -30,6 +30,7 @@ import concurrent.futures
 import json
 import os
 import re
+import socket
 import subprocess
 import sys
 import threading
@@ -919,7 +920,25 @@ if __name__ == "__main__":
         f"http://localhost:{PORT}/jobotron (Dagster: {DAGSTER_URL})",
         flush=True,
     )
-    server = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
+    class DualStackHTTPServer(ThreadingHTTPServer):
+        """Listens on both IPv6 and IPv4 loopback: browsers resolve `localhost` to
+        ::1 first on modern macOS, and the old IPv4-only bind refused them — Zen
+        showed "Unable to connect" while curl reached the server by silently
+        falling back to IPv4 (2026-12-12)."""
+
+        address_family = socket.AF_INET6
+
+        def server_bind(self):
+            try:
+                self.socket.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
+            except OSError:
+                pass  # no dual-stack on this kernel: :: still serves IPv6 loopback
+            super().server_bind()
+
+    try:
+        server = DualStackHTTPServer(("::", PORT), Handler)
+    except OSError:
+        server = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
     # daemon_threads: if the accept loop (main thread) dies for any reason, the
     # process must die with it instead of lingering as a zombie socket that
     # holds the port but RSTs every connection (seen 2026-12-06 mid-demo).

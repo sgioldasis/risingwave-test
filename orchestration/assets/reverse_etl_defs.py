@@ -36,13 +36,14 @@ from .reverse_etl_starrocks_target import build_starrocks_target_asset
 from .reverse_etl_topic import build_topic_asset
 
 
-def build_target_defs(cfg: ReverseEtlTargetsConfig, source_fqn: str = "") -> Definitions:
+def build_target_defs(cfg: ReverseEtlTargetsConfig, source_fqn: str = "", read_engine: str = "delta_rss") -> Definitions:
     """The downstream side of the sync/targets seam (decoupling plan section 13): the selected
     target assets plus the sink health check with its job and schedule (D19: the check watches
     the connector and the lag, so it lives on the targets side). Takes only the targets config --
-    no field of it names the source -- plus the one composition input `source_fqn`, which the
-    RisingWave builder requires: its CREATE reads the source's columns and types once, the same
-    target-side schema care the demo hooks do inside the sync run.
+    no field of it names the source -- plus the two composition inputs the targets need:
+    `source_fqn` (the RisingWave builder's CREATE reads the source's columns and types once) and
+    `read_engine` (the schema read follows the sync's engine — `databricks_sql` sources have no
+    SP-blob-readable location, so the CREATE reads the schema from the warehouse instead).
 
     The demo bridge (release design step 4): each target builds from its slim config, composed
     here from the merged one — the label strips the minted prefix, the deps pin today's ordering
@@ -55,10 +56,10 @@ def build_target_defs(cfg: ReverseEtlTargetsConfig, source_fqn: str = "") -> Def
         health_job, health_schedule = build_sink_health_job_and_schedule(postgres_cfg, health_check)
     return Definitions(
         assets=[
-            *([build_risingwave_table_asset(risingwave_target_config(cfg, source_fqn))] if "risingwave" in cfg.targets else []),
+            *([build_risingwave_table_asset(risingwave_target_config(cfg, source_fqn, read_engine=read_engine))] if "risingwave" in cfg.targets else []),
             *([build_debezium_sink_asset(postgres_cfg)] if has_postgres_target else []),
             *([build_duckdb_target_asset(duckdb_target_config(cfg))] if "duckdb" in cfg.targets else []),
-            *([build_starrocks_target_asset(starrocks_target_config(cfg, source_fqn))] if "starrocks" in cfg.targets else []),
+            *([build_starrocks_target_asset(starrocks_target_config(cfg, source_fqn, read_engine=read_engine))] if "starrocks" in cfg.targets else []),
         ],
         asset_checks=[health_check] if has_postgres_target else [],
         jobs=[health_job] if has_postgres_target else [],
@@ -130,5 +131,5 @@ def build_demo_defs(cfg: ReverseEtlSyncConfig) -> Definitions:
         ),
         # The downstream side, on the config's targets half: the source knowledge crosses the
         # seam only as this explicit composition argument (plan section 13.2).
-        build_target_defs(cfg.targets_config(), source_fqn=cfg.source_fqn),
+        build_target_defs(cfg.targets_config(), source_fqn=cfg.source_fqn, read_engine=cfg.read_engine),
     )

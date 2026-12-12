@@ -202,16 +202,18 @@ fi
 if [ "$MODE" != "full" ]; then
     echo "ℹ️  read mode: skipping the syncs and serving-table phases (run with 'full' for those)"
 elif [ "$(get risingwave)" != "True" ]; then
-    # C0. Storage readiness gate. The reset's drop step reads the source tables'
-    # _delta_log through the SP's blob credential, and right after a cold start that
-    # read has failed once with AuthorizationFailure while the network path was still
-    # settling (2026-11-11: five reset jobs failed in 5s each, everything green on the
-    # re-run minutes later). Probe the exact failing path end-to-end -- resolve the
-    # company source's UC location (it is the existing-table sync, never dropped by
-    # the reset) and read its _delta_log with the same delta-rs options the reset
-    # uses -- and hold the rebuild until it passes (the company source survives
-    # Stop Everything, so the table is always there when this runs).
-    echo "=== C0. Storage readiness probe (SP -> blob read of a demo source) ==="
+    # C0. Control-plane readiness gate. Since the credential-free migration
+    # (2026-12-11) the syncs read the sources through the WAREHOUSE (table_changes
+    # via Statement Execution) and pre-check versions through the UC tables API --
+    # no SP blob access exists or is needed anywhere (the vendable account grants
+    # the SP no RBAC, by design). Probe the exact path the syncs use end-to-end --
+    # the UC REST lookup of the company source's delta.lastUpdateVersion (it is
+    # the existing-table sync, never dropped by the reset) -- and hold the rebuild
+    # until it passes (the company source survives Stop Everything, so the table
+    # is always there when this runs). The retry loop keeps its old job: right
+    # after a cold start the first control-plane calls can fail while the network
+    # path settles.
+    echo "=== C0. Control-plane readiness probe (SP -> UC REST version lookup) ==="
     PROBE=$(docker exec -i dagster-webserver python - <<'PY'
 import os
 import time
@@ -234,13 +236,7 @@ for _alias, _canonical in (
     if _canonical in os.environ:
         os.environ.setdefault(_alias, os.environ[_canonical])
 
-from deltalake import DeltaTable
-
-from kaizen_dagster_reverse_etl.core.connections import azure_storage_options
-from kaizen_dagster_jobotron.components.jobotron.source.authentication import (
-    open_workspace_client,
-    read_credentials,
-)
+from kaizen_dagster_reverse_etl.core.connections import DatabricksApi
 
 FQN = "de_dev.sr_poc_vented_test2.reverse_etl_company_source"
 deadline = time.time() + 180
@@ -248,9 +244,11 @@ attempt = 0
 while True:
     attempt += 1
     try:
-        client = open_workspace_client(os.environ["DBT_DATABRICKS_HOST"], read_credentials(os.environ))
-        location = client.tables.get(FQN).storage_location
-        version = DeltaTable(location, storage_options=azure_storage_options(location)).version()
+        api = DatabricksApi(os.environ["DBT_DATABRICKS_HOST"])
+        token = api.cached_token()
+        version = api.table_version_cached(token, FQN)
+        if version is None:
+            raise RuntimeError(f"UC returned no delta.lastUpdateVersion for {FQN}")
         print(f"attempt {attempt}: {FQN} at version {version} -- ready", file=os.sys.stderr)
         print(1)
         break
@@ -264,8 +262,8 @@ while True:
 PY
     )
     if [ "$PROBE" != "1" ]; then
-        echo "❌ C0. the storage path never came ready in 180s -- the reset's blob reads would fail." >&2
-        echo "   Check the VPN and the SP's Storage Blob Data access, then re-run." >&2
+        echo "❌ C0. the UC control-plane path never came ready in 180s -- the syncs' version pre-checks would fail." >&2
+        echo "   Check the VPN and the SP's Databricks access (DATABRICKS_AZURE_*), then re-run." >&2
         exit 1
     fi
     # C0b. Grants preflight. The SP's SELECT on the market schemas regresses

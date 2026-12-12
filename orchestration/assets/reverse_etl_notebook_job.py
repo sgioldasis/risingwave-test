@@ -20,7 +20,6 @@ import yaml
 from dagster import Config, MetadataValue, OpExecutionContext, in_process_executor, job, op
 
 from .databricks_optimize import DATABRICKS_HOST
-from kaizen_dagster_reverse_etl.core.delta_reader import get_row_fields
 from .reverse_etl_config import ReverseEtlSyncConfig, risingwave_target_config
 from . import reverse_etl_connections as connections
 from .reverse_etl_risingwave_setup import add_missing_columns
@@ -118,7 +117,7 @@ def trigger_notebook_sync(context: OpExecutionContext, config: TriggerNotebookSy
             risingwave,
             registry,
             risingwave_target_config(sync_config.targets_config(), source_fqn=sync_config.source_fqn),
-            get_row_fields(databricks.table_location_cached(token, sync_config, sync_config.source_fqn)),
+            connections.source_row_fields(databricks, token, sync_config),
         )
         if columns_added:
             context.log.info(f"Added column(s) to RisingWave table {sync_config.risingwave_table}: {columns_added}")

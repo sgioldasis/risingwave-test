@@ -145,6 +145,10 @@ class DatabricksApi:
 
         return LibraryDatabricksApi(_databricks_workspace_url())
 
+    @property
+    def workspace_url(self) -> str:
+        return self._api().workspace_url
+
     def require_env(self) -> None:
         self._api().require_env()
         if not _databricks_workspace_url():
@@ -227,6 +231,23 @@ class Http:
 
 def databricks() -> DatabricksApi:
     return DatabricksApi()
+
+
+def source_row_fields(databricks: DatabricksApi, token: str, cfg) -> list:
+    """The source's (name, connect type, nullable) fields, read the way the sync reads them:
+    on `databricks_sql` the warehouse's information_schema serves the schema (the SP has no
+    blob access on the vendable UC storage — a delta-rs read of the table's location 403s on
+    the unity-storage paths); on `delta_rss` delta-rs reads the table's location, the
+    original path. Every schema consumer (the RisingWave and StarRocks targets' CREATEs, the
+    notebook job, the drt setup) goes through this one place, so the engine choice lives in
+    the sync's config alone."""
+    if getattr(cfg, "read_engine", "delta_rss") == "databricks_sql":
+        from kaizen_dagster_reverse_etl.core.databricks_sql_reader import get_row_fields as _sql_row_fields
+
+        return _sql_row_fields(databricks, token, cfg.source_fqn)
+    from kaizen_dagster_reverse_etl.core.delta_reader import get_row_fields
+
+    return get_row_fields(databricks.table_location_cached(token, cfg, cfg.source_fqn))
 
 
 def kafka() -> KafkaClients:

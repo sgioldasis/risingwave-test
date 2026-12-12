@@ -15,7 +15,6 @@ import os
 
 from dagster import AssetExecutionContext, AssetKey, MetadataValue, asset
 
-from kaizen_dagster_reverse_etl.core.delta_reader import get_row_fields
 from kaizen_dagster_reverse_etl.core.wire import DATE, ZONED_TIMESTAMP, RowField, register_avro_schemas
 
 from . import reverse_etl_connections as connections
@@ -327,7 +326,7 @@ def build_risingwave_table_asset(cfg: RisingwaveTargetConfig):
         databricks, risingwave, registry = connections.databricks(), connections.risingwave(), connections.registry()
         databricks.require_env()
         token = databricks.token()
-        row_fields = get_row_fields(databricks.table_location_cached(token, cfg, cfg.source_fqn))
+        row_fields = connections.source_row_fields(databricks, token, cfg)
         if cfg.encoding == "avro":
             register_avro_schemas(registry.client(cfg.schema_registry_url), cfg, [cfg.key_column], row_fields)
 
