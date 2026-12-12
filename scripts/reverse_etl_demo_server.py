@@ -49,8 +49,22 @@ CONNECT_URL = os.environ.get("KAFKA_CONNECT_URL_HOST", "http://localhost:8083")
 PORT = int(os.environ.get("PORT", "4002"))
 PAGE = Path(__file__).resolve().parent.parent / "docs" / "poc" / "reverse_etl_data_flow.html"
 JOBOTRON_PAGE = PAGE.parent / "jobotron_data_flow.html"
+PAGE_3D = PAGE.parent / "reverse_etl_3d.html"
 SYNCS = ("avro", "cdf", "orders", "delta", "company")
 CHANGES = ("insert", "update", "delete", "add_column", "rename_column", "drop_column", "bulk_1m")
+
+# The demo session's Databricks spend, accumulated here (server-side, once per
+# finished run) so it survives page reloads -- the page's own total died with
+# every hard refresh and the number went backwards mid-demo. A reset launch
+# zeroes it: a new demo session starts a new total.
+SESSION_COST = {"warehouse": 0.0, "cluster": 0.0}
+_COSTED_RUNS: set[str] = set()
+
+# The session's operations history, newest first (capped) -- the page restores
+# it on load, so the past-operations stack and the session total always cover
+# the same runs. Cleared by a reset launch, with the cost total.
+OPS_LOG: list[dict] = []
+_RUN_LABELS: dict[str, str] = {}
 MARKETS = ("cy", "gr", "ro")
 # The publish asset is ONE partitioned fan-out instance (unverified_customers, the
 # three variant-A notebooks as one defs.yaml): a market maps to its company's exact
@@ -214,7 +228,22 @@ def launch(
         params["runConfigData"] = {"ops": {f"reverse_etl_{sync}_make_change": {"config": config}}}
     elif action not in ("reset", "setup"):
         raise ValueError(f"unknown action {action!r}")
-    return _launch_run(params, _retried)
+    if action == "reset":
+        # a new demo session: the cost total and the history start over with it
+        SESSION_COST["warehouse"] = 0.0
+        SESSION_COST["cluster"] = 0.0
+        _COSTED_RUNS.clear()
+        OPS_LOG.clear()
+    result = _launch_run(params, _retried)
+    if result.get("runId"):
+        if action == "sync":
+            label = "Sync"
+        elif action == "change":
+            label = f"Bulk insert ({rows:,} rows)" if change == "bulk_1m" and rows else f"Change ({change})"
+        else:
+            label = action.capitalize()
+        _RUN_LABELS[result["runId"]] = label
+    return result
 
 
 def _assert_topic_exists(topic: str) -> None:
@@ -403,6 +432,26 @@ def run_status(run_id: str) -> dict:
         "compute": compute,
     }
     out["change"] = change
+
+    # the session total and the history: once per finished run (the metadata is
+    # cumulative per run, so a poll-time add would double-count). The total adds
+    # the ROUNDED per-run values, so the cards' costs sum exactly to it.
+    if out["status"] in ("SUCCESS", "FAILURE", "CANCELED") and run_id not in _COSTED_RUNS:
+        _COSTED_RUNS.add(run_id)
+        SESSION_COST["warehouse"] += round(warehouse, 2)
+        SESSION_COST["cluster"] += round(cluster, 2)
+        OPS_LOG.insert(0, {
+            "id": run_id,
+            "label": _RUN_LABELS.get(run_id, "Run"),
+            "status": out["status"],
+            "seconds": out["seconds"],
+            "cost": out["cost"],
+            "change": out["change"],
+            "error": out.get("error"),
+            "url": f"{DAGSTER_URL}/runs/{run_id}",
+        })
+        del OPS_LOG[25:]
+    out["session_cost"] = dict(SESSION_COST)
 
     # A failed run must fail LOUDLY in the animation: surface the root cause (the
     # raise-from chain's innermost exception, which otherwise only shows in the
@@ -657,28 +706,28 @@ def _uc_locations() -> dict:
 
     now = time.monotonic()
     if _uc_cache["locs"] is None or now - _uc_cache["at"] > _UC_CACHE_TTL_S:
-        import setup_delta_federation as fed
+        import uc_sources as fed
 
+        client = fed._workspace_client()
         with concurrent.futures.ThreadPoolExecutor(len(fed.SOURCES)) as pool:
-            locs = dict(zip(fed.SOURCES, pool.map(fed.table_location, fed.SOURCES)))
+            locs = dict(zip(fed.SOURCES, pool.map(lambda fqn: fed.table_location(client, fqn), fed.SOURCES)))
         _uc_cache.update(at=now, locs=locs)
     return _uc_cache["locs"]
 
 
 def check_federation(sync: str) -> dict:
-    """The Delta federation (serving-layer doc §13): StarRocks reads the
-    Databricks Delta source in place through an HMS-backed external catalog —
-    no pipeline, no compute, just the HMS shim and the sync's service
-    principal. Verifies the chain live and self-heals what the setup script
-    would fix: if UC has re-pointed the source (a rebuild mints a new UUID
-    path), the HMS registration is refreshed before querying. Delta sync only —
-    the federation reads that source table."""
+    """StarRocks reads the Databricks Delta source in place through its
+    databricks_uc catalog (UniForm's Iceberg REST over UC, vending
+    credentials) — no pipeline, no compute. The counts go through
+    databricks_uc; the HMS shim and the delta_federation catalog it served
+    were retired 2026-12-12. Delta sync only — the card reads that source
+    table."""
     if sync != "delta":
-        return {"error": f"no federation for sync '{sync}' — only the delta source is registered in HMS"}
+        return {"error": f"no federation for sync '{sync}' — only the delta source is wired"}
     try:
         import pymysql
 
-        import setup_delta_federation as fed
+        import uc_sources as fed
     except ImportError as e:
         return {"error": f"imports unavailable: {e}"}
 
@@ -704,25 +753,7 @@ def check_federation(sync: str) -> dict:
     def run(locations: dict, uc_location: str) -> dict:
         # Since the sources moved to the vendable schema (2026-12-11), the read
         # path is databricks_uc + vending: UC's own metadata is always fresh, so
-        # there is no HMS registration to go stale and nothing to self-heal. The
-        # HMS shim remains registered (legacy), but the card's numbers come from
-        # the vending path alone.
-        hms_matches = True
-        for fqn, location in locations.items():
-            name = fqn.rpartition(".")[2]
-            if fed.registered_location(name) != location:
-                fed.register_in_hms(location, name)
-                if name == fed.SOURCE_TABLE:
-                    hms_matches = True
-        conn = connect()
-        try:
-            cur = conn.cursor()
-            cur.execute(f"SHOW CATALOGS LIKE '{fed.CATALOG}'")
-            catalog_exists = bool(cur.fetchone())
-            if not catalog_exists:
-                fed.create_catalog(fed.load_env())
-        finally:
-            conn.close()
+        # there is no HMS registration to go stale and nothing to self-heal.
         # The FE refreshes external-catalog metadata in the background every
         # hive_meta_cache_refresh_interval_s, so a Delta commit younger than
         # that is not yet visible. Each source's REFRESH + COUNT runs in its
@@ -759,9 +790,6 @@ def check_federation(sync: str) -> dict:
             conn.close()
         return {
             "location": uc_location,
-            "hms_matches": hms_matches,
-            "repointed": not hms_matches,
-            "catalog_exists": catalog_exists,
             "rows": rows,
             "tables": tables,
             "plan_scanned": next((n for n in ("IcebergScanNode", "DeltaLakeScanNode") if n in plan), ""),
@@ -866,6 +894,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, PAGE.read_bytes(), "text/html; charset=utf-8")
             if self.path.split("?")[0] in ("/jobotron", "/jobotron_data_flow.html"):
                 return self._send(200, JOBOTRON_PAGE.read_bytes(), "text/html; charset=utf-8")
+            if self.path.split("?")[0] in ("/3d", "/reverse_etl_3d.html"):
+                return self._send(200, PAGE_3D.read_bytes(), "text/html; charset=utf-8")
             if self.path.startswith("/img/"):
                 name = urllib.parse.unquote(self.path[len("/img/"):])
                 if not name or "/" in name or ".." in name or name.startswith("."):
@@ -875,10 +905,21 @@ class Handler(BaseHTTPRequestHandler):
                 if not ctype or not f.is_file():
                     raise ValueError("not found")
                 return self._send(200, f.read_bytes(), ctype)
+            if self.path.startswith("/js/"):
+                name = urllib.parse.unquote(self.path[len("/js/"):])
+                if not name or "/" in name or ".." in name or name.startswith("."):
+                    raise ValueError("bad path")
+                f = PAGE.parent / "js" / name
+                ctype = {"js": "text/javascript", "mjs": "text/javascript"}.get(f.suffix.lstrip("."))
+                if not ctype or not f.is_file():
+                    raise ValueError("not found")
+                return self._send(200, f.read_bytes(), ctype)
             if self.path == "/api/ping":
                 return self._json(200, {"ok": True, "dagster": dagster_health()})
             if m := re.fullmatch(r"/api/run/([^/]+)", self.path):
                 return self._json(200, run_status(m.group(1)))
+            if self.path == "/api/operations":
+                return self._json(200, {"operations": OPS_LOG, "session_cost": dict(SESSION_COST)})
             if m := re.fullmatch(r"/api/check/jobotron/(topics|postgres)", self.path.split("?")[0]):
                 market = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query).get("market", [""])[0]
                 check = check_jobotron_topics if m.group(1) == "topics" else check_jobotron_postgres
