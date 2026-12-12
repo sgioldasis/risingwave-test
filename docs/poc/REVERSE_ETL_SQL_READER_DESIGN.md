@@ -144,10 +144,10 @@ demo flows are unaffected; new rows simply carried `rid = NULL` — until the ri
 (2026-12-12) dropped the column from the demo's tables entirely). All five syncs ran green on
 the moved sources (first-run snapshots baselined at version 1, new `source_fqn` in the state
 rows — the guard behaved exactly as designed), and SR reads all five through `databricks_uc`
-with vending. The federation's read path moved with them: `setup_delta_federation.py`'s
-verify and the demo server's federation check now query `databricks_uc.sr_poc_vented_test2`
-(UC metadata is always fresh — no HMS re-registration to self-heal); the HMS shim stays
-registered as legacy. The FE/CN entrypoints gained a `STARROCKS_ADLS_AUTH_MODE=none` mode
+with vending. The HMS-shim federation was retired entirely (2026-12-12): the
+`delta_federation` catalog, `setup_delta_federation.py` and its runner are gone — the demo
+server's federation check reads `databricks_uc.sr_poc_vented_test2` alone (UC metadata is
+always fresh — nothing to self-heal). The FE/CN entrypoints gained a `STARROCKS_ADLS_AUTH_MODE=none` mode
 (empty core-site.xml), and `.env`'s `ADLS_CLIENT_ID/SECRET/TENANT` are commented out with the
 mode set to none — **StarRocks restarted with zero storage credentials and reads every
 migrated table through vending (verified live)**. The old `sr_poc_external` tables remain in

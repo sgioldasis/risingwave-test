@@ -10,7 +10,8 @@ Two benchmarks, both sides consuming identically (streamed, row-by-row) so
 the comparison is transfer + conversion, not client-side materialization:
 
 1. Full pull of the 420k-row federated Delta source
-   (delta_federation.delta_fed.reverse_etl_delta_source) — the zero-copy story.
+   (databricks_uc.sr_poc_vented_test2.reverse_etl_delta_source, read
+   through UniForm's Iceberg REST) — the zero-copy story.
 2. Single-key point lookups against an internal Primary Key table
    (flight_bench.bench_txn, created and seeded idempotently) — the dashboard
    workload StarRocks actually serves.
@@ -27,7 +28,7 @@ import pymysql
 import pymysql.cursors
 import adbc_driver_flightsql.dbapi as flight_sql
 
-FEDERATED_TABLE = "delta_federation.delta_fed.reverse_etl_delta_source"
+FEDERATED_TABLE = "databricks_uc.sr_poc_vented_test2.reverse_etl_delta_source"
 BENCH_DB = "flight_bench"
 BENCH_TABLE = "flight_bench.bench_txn"
 BENCH_ROWS = 10_000
@@ -93,6 +94,11 @@ def scan_flight():
 def bench_scan():
     results = {"mysql": [], "flight": []}
     rows = None
+    # SR caches Iceberg metadata — refresh so the scans read the current UC
+    # storage path (a rebuild mints a new one)
+    with pymysql.connect(**MYSQL_KW) as conn:
+        with conn.cursor() as cur:
+            cur.execute(f"REFRESH EXTERNAL TABLE {FEDERATED_TABLE}")
     for _ in range(SCAN_REPETITIONS):
         t0 = time.perf_counter()
         rows = scan_mysql()

@@ -9,7 +9,7 @@
 # compose's depends_on pulls MinIO + Lakekeeper in automatically. The rest of
 # the stack (Trino, Superset, Grafana, Prometheus) stays down. It then runs
 # bin/2_recover_demo_state.sh full, which restores whatever a fresh start
-# wiped (CN registration, delta_federation catalog, the five syncs, the
+# wiped (CN registration, the five syncs, the
 # StarRocks serving table) so the demo works right away, even straight after
 # a Stop Everything — no surprises. Needs the VPN
 # on, and a devbox shell for the Postgres check. .env is sourced for the

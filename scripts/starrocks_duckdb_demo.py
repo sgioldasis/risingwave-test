@@ -26,7 +26,7 @@ try:
 except ImportError as e:
     sys.exit(f"missing dependency: {e.name} — pip install adbc-driver-flightsql duckdb")
 
-FEDERATED_TABLE = "delta_federation.delta_fed.reverse_etl_delta_source"
+FEDERATED_TABLE = "databricks_uc.sr_poc_vented_test2.reverse_etl_delta_source"
 
 
 def flight_uri() -> str:
@@ -62,9 +62,9 @@ def report_json() -> dict:
         "SELECT description, COUNT(*) AS n FROM delta_source GROUP BY 1 ORDER BY n DESC LIMIT 5"
     )
     q2 = ddb.sql(
-        """SELECT count(*) AS rows, count(DISTINCT rid) AS distinct_ids,
-                  min(rid) AS min_rid, max(rid) AS max_rid
-           FROM delta_source WHERE rid <= 100000"""
+        """SELECT count(*) AS rows, count(DISTINCT id) AS distinct_ids,
+                  min(id) AS min_id, max(id) AS max_id
+           FROM delta_source WHERE id <= 100000"""
     )
     return {
         "endpoint": uri,
@@ -82,8 +82,9 @@ def main() -> None:
     auth = base64.b64encode(b"root:").decode()
     print(
         """
-Two engines, one Arrow wire. StarRocks federates the Databricks Delta source
-in place (reads ADLS directly -- zero DBU, no warehouse spun up) and streams
+Two engines, one Arrow wire. StarRocks reads the Databricks Delta source
+in place through its databricks_uc catalog (UniForm's Iceberg REST over UC --
+reads ADLS directly, zero DBU, no warehouse spun up) and streams
 the result as COLUMNAR Arrow record batches over Flight SQL. DuckDB then
 registers those buffers ZERO-COPY -- it scans the Arrow memory in place, no
 conversion, no import -- and runs local SQL over it.
@@ -129,14 +130,14 @@ analytic cut over a row-id filter. Each prints its input SQL first.
     ).show()
 
     print("2) An analytic cut — summary stats over a filter:")
-    print("   input: SELECT count(*) AS rows, count(DISTINCT rid) AS distinct_ids,")
-    print("                 min(rid) AS min_rid, max(rid) AS max_rid")
-    print("          FROM delta_source WHERE rid <= 100000")
+    print("   input: SELECT count(*) AS rows, count(DISTINCT id) AS distinct_ids,")
+    print("                 min(id) AS min_id, max(id) AS max_id")
+    print("          FROM delta_source WHERE id <= 100000")
     ddb.sql(
         """SELECT count(*) AS rows,
-                  count(DISTINCT rid) AS distinct_ids,
-                  min(rid) AS min_rid, max(rid) AS max_rid
-           FROM delta_source WHERE rid <= 100000"""
+                  count(DISTINCT id) AS distinct_ids,
+                  min(id) AS min_id, max(id) AS max_id
+           FROM delta_source WHERE id <= 100000"""
     ).show()
 
     print("\nOne engine computed it (StarRocks, federation, zero DBU), the other")

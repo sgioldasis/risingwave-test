@@ -754,7 +754,17 @@ what it reports is current. Eligibility shape confirmed on 4.1.7: a plain
 SPJG rollup over one internal table rewrites; volatile predicates and
 cross-catalog unions do not (see the skill notes).
 
-## 13. Delta catalog federation — read the Databricks source in place (2026-11-09)
+## 13. Delta catalog federation — read the Databricks source in place (2026-11-09; RETIRED 2026-12-12)
+
+> **Retired 2026-12-12.** Every demo source is a UniForm table now, and
+> StarRocks reads them through the `databricks_uc` catalog (UC's Iceberg REST,
+> vending credentials — §14): UC's own metadata is always fresh, so the HMS
+> shim, its registrations and the `delta_federation` catalog they served are
+> gone, along with `setup_delta_federation.py`, its bin runner and the tests.
+> The section below is kept as the record of how the in-place read worked and
+> what it taught (the SR quirks, the freshness contract); the demo page's
+> "StarRocks reads Delta in place" button now walks only the
+> `databricks_uc` + vending path — no self-healing, nothing to heal.
 
 A second, compute-free read path alongside §12's Kafka pipeline: StarRocks
 queries the Databricks Delta source **directly on ADLS** through an external
@@ -883,7 +893,7 @@ detail queries (`EXPLAIN` → `DeltaLakeScanNode`, latest five rows read
 straight from Databricks storage) follow. Measured: **~1.0s warm**, ~2.8s on
 the first click (cold UC cache).
 
-### Files
+### Files (as they were; deleted with the retirement)
 
 - `hms/Dockerfile`, `hms/core-site.xml`, `hms/shim/shim/AbfsPassthroughFs.java`
   + `hms/abfs-shim.jar` (source of record + committed artifact — rebuild

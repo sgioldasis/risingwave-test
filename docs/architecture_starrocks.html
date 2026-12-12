@@ -168,7 +168,6 @@ const NODES = [
 
   // COL 7 – StarRocks external catalogs
   { id:'cat-uc',     col:7, type:'data', c:C.uc,  logo:L.uc, lbl:'databricks_uc',   sub:'Iceberg REST · UC de_dev', b:'UC', tip:'Databricks UC via Iceberg REST (OAuth client-credentials + credential vending). Serves Iceberg-format tables only.' },
-  { id:'cat-delta',  col:7, type:'data', c:C.uc,  logo:L.uc, lbl:'delta_federation', sub:'Deltalake · HMS',          b:'UC', tip:'Reads the UC Delta reverse-ETL target tables in place (HMS federation over UC-minted storage paths). Re-created after every stack reset.' },
   { id:'cat-lake',   col:7, type:'data', c:C.ice, logo:L.ice, lbl:'lakekeeper_local', sub:'Iceberg REST · Lakekeeper', b:'ICE' },
   { id:'cat-pg',     col:7, type:'data', c:C.pg,  logo:L.pg, lbl:'postgres_demo',   sub:'JDBC federation',           b:'PG' },
   { id:'cat-rw',     col:7, type:'data', c:C.rw,  logo:L.rw, lbl:'risingwave',      sub:'JDBC federation',           b:'RW' },
@@ -214,7 +213,7 @@ const EDGES = [
   // SR MVs → Superset (query rewrite)
   ['sr-mv','superset',C.sr,'query rewrite'], ['sr-wallet-mv','superset',C.sr],
   // Catalogs → external platforms
-  ['cat-uc','uc-ice',C.uc], ['cat-delta','uc-delta',C.uc], ['cat-lake','minio-lake',C.ice],
+  ['cat-uc','uc-ice',C.uc], ['cat-uc','uc-delta',C.uc], ['cat-lake','minio-lake',C.ice],
   ['cat-pg','pg-host',C.pg], ['cat-rw','mv-summary',C.rw,'JDBC'],
   // Serving
   ['t-funnel','dashboard-api',C.kafka,'PUSH (SSE)'],
@@ -224,7 +223,7 @@ const EDGES = [
   ['sr-serving','sync-dagster',C.dag,'watermark batch'],
   ['sync-dagster','kafka-connect',C.dag,'JSON → Redpanda'],
   ['kafka-connect','uc-delta',C.uc,'ADLS Gen2'],
-  ['uc-delta','cat-delta',C.uc,'read back'],
+  ['uc-delta','cat-uc',C.uc,'read back'],
 ];
 
 // Reverse-ETL lane nodes (declared here, appended to NODES before layout)
@@ -307,7 +306,7 @@ function groupBox(ids, fill, stroke, label, labelAnchor) {
 
 S += groupBox(['producer-funnel','producer-wallet'],'#fdba7440','#f59e0b80','Producer Application','center');
 S += groupBox(['src-page','src-cart','src-purchase','mv-summary','sink-kafka','sink-pg','sink-ice'],'#93c5fd40','#3b82f680','RisingWave','center');
-S += groupBox(['sr-direct','sr-wallet','sr-serving','sr-mv','sr-wallet-mv','cat-uc','cat-delta','cat-lake','cat-pg','cat-rw'],'#14b8a640','#14b8a680','StarRocks','center');
+S += groupBox(['sr-direct','sr-wallet','sr-serving','sr-mv','sr-wallet-mv','cat-uc','cat-lake','cat-pg','cat-rw'],'#14b8a640','#14b8a680','StarRocks','center');
 S += groupBox(['superset','dashboard-api','react-ui','ml-serving','cloudbeaver'],'#fdba7440','#f59e0b80','Serving','center');
 S += groupBox(['sql-defs','dbt-project','dagster-project'],'#06b6d440','#06b6d480','Deployment','center');
 S += groupBox(['sync-dagster','kafka-connect','uc-delta'],'#4f46e540','#4f46e580','Reverse ETL (Dagster-driven)','center');

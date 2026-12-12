@@ -382,20 +382,17 @@ targets. The registry stays at its current version, because the notebook builds 
 
 ### Read the same table from outside Databricks (optional)
 
-The source tables of `avro`, `cdf` and `orders` are created as UniForm tables: Delta with Iceberg
-metadata generated next to it. The `delta` sync's source is deliberately plain Delta — Change Data Feed plus
-column mapping, no UniForm — as the counterexample: the sync reads it exactly the same way, but it does not
-appear in `databricks_uc` below. It is not unreadable from StarRocks, though: since 2026-11-09 the **Delta
-catalog federation** reads it in place — plain Delta, no UniForm needed, no pipeline, no compute:
+Every demo source table is created as a UniForm table (since 2026-12-11): Delta with Iceberg
+metadata generated next to it, so the sync reads it exactly the same way while StarRocks sees it
+through Unity Catalog's Iceberg REST — no copy and no pipeline. StarRocks already has that catalog
+(`databricks_uc`), so in a SQL client on StarRocks:
 
 ```sql
-SELECT * FROM delta_federation.delta_fed.reverse_etl_delta_source;
+SELECT * FROM databricks_uc.sr_poc_vented_test2.reverse_etl_delta_source;
 ```
 
-(The catalog is set up by `./bin/3_setup_delta_federation.sh` — an HMS shim, the sync's service principal and
-StarRocks's Delta connector; it registers **every demo sync's source**, not just this one. After any
-reset/rebuild, re-run it or just click the demo page's "StarRocks reads
-Delta in place" button, which re-points the registrations. See [STARROCKS_SERVING_LAYER.md](STARROCKS_SERVING_LAYER.md) §13.) The watermark (state) tables are plain Delta too — the `delta` state backend
+(Before 2026-12-11 the `delta` source was deliberately plain Delta, read through an HMS-shim
+federation catalog — `delta_federation`, retired 2026-12-12. See [STARROCKS_SERVING_LAYER.md](STARROCKS_SERVING_LAYER.md).) The watermark (state) tables are plain Delta too — the `delta` state backend
 (2026-11-05): the notebook writes them with Spark, the asset with delta-rs, which rejects the default-on table
 features (see [`docs/poc/REVERSE_ETL_DBU_COST_NOTES.md`](REVERSE_ETL_DBU_COST_NOTES.md) §5). The UniForm tables can be read by another engine
 through Unity Catalog's Iceberg REST API, with no copy

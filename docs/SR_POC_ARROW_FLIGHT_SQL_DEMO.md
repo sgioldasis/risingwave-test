@@ -72,12 +72,13 @@ each time, so an image rebuild doesn't break the script).
 Both sides consume identically (streamed row-by-row / batch-by-batch), so the
 comparison measures transfer + conversion, not client-side materialization.
 
-Results (2026-11-10, FE 4.1.7, single CN, data on ADLS via the delta_federation
-catalog / internal PK table on MinIO shared-data; second run, warm metadata —
-first run was 0.10s vs 1.05s, same ratio):
+Results (2026-11-10, FE 4.1.7, single CN, data on ADLS via the then-used HMS
+federation catalog — retired 2026-12-12, the benchmark now reads
+databricks_uc / internal PK table on MinIO shared-data; second run, warm
+metadata — first run was 0.10s vs 1.05s, same ratio):
 
 ```
-1) Full pull of delta_federation.delta_fed.reverse_etl_delta_source (420,005 rows, streamed), 3 runs:
+1) Full pull of the federated Delta source (420,005 rows, streamed), 3 runs:
     mysql: best   1.02s  median   1.03s  (411,043 rows/s at best)
    flight: best   0.05s  median   0.06s  (7,855,578 rows/s at best)
 
@@ -99,8 +100,9 @@ first run was 0.10s vs 1.05s, same ratio):
   are far below any human-perceivable threshold; this is a "don't migrate for
   this" note, not a blocker.
 - Everything reads through **all catalogs** — the benchmark's scan is the
-  *federated Delta* catalog (delta_federation), proving Flight serves
-  externally-sourced results, not just internal tables.
+  *federated Delta source* (databricks_uc, UniForm's Iceberg REST over UC —
+  the HMS federation it used before 2026-12-12 is retired), proving Flight
+  serves externally-sourced results, not just internal tables.
 
 ## Reproducing from a cold stack
 
@@ -108,8 +110,7 @@ first run was 0.10s vs 1.05s, same ratio):
    manual steps.
 2. If the FE container was recreated since the last `starrocks-init`, the
    external catalogs need re-registering (FE metadata is container-local):
-   `docker compose up starrocks-init`, then
-   `./bin/3_setup_delta_federation.sh` for the Delta catalog, and the CN may
+   `docker compose up starrocks-init`, and the CN may
    need `docker compose restart starrocks-cn` (see the FE-metadata note in
    the runbook — same recovery as any FE recreate).
 3. Run the benchmark:
@@ -139,7 +140,7 @@ with flight_sql.connect(
     db_kwargs={"adbc.flight.sql.authorization_header": f"Basic {auth}"},
 ) as con:
     with con.cursor() as cur:
-        cur.execute("SELECT * FROM delta_federation.delta_fed.reverse_etl_delta_source")
+        cur.execute("SELECT * FROM databricks_uc.sr_poc_vented_test2.reverse_etl_delta_source")
         arrow = cur.fetch_arrow_table()
 
 ddb = duckdb.connect()

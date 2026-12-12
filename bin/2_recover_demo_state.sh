@@ -8,8 +8,6 @@
 #
 # What gets wiped, and the phase that restores it:
 #   A. StarRocks CN registration    -- FE metadata is container-local (no volume)
-#   B. delta_federation catalog     -- base catalogs come from starrocks-init, this one
-#                                      only from 3_setup_delta_federation.sh
 #   C. the five demo syncs          -- RisingWave/Postgres/state volumes wiped by
 #                                      6_down.sh (the staging Kafka topics survive: external)
 #   D. reverse_etl db + PK table + Routine Load -- FE metadata again. A recreated load
@@ -23,10 +21,11 @@
 # this itself) and the VPN on for the sync rebuild. Safe to run standalone.
 #
 # Usage: 2_recover_demo_state.sh [read|full]   (default full)
-#   read  -- phases A+B only: CN registration + delta_federation catalog. The
-#           minimum for querying the Databricks tables from StarRocks and over
-#           Arrow Flight (seconds; no VPN needed). Flight itself needs nothing:
-#           its port and JVM flag are set by the entrypoints on every start.
+#   read  -- phase A only: CN registration. The minimum for querying the
+#           Databricks tables from StarRocks (databricks_uc serves them via
+#           UC's Iceberg REST) and over Arrow Flight (seconds; no VPN needed).
+#           Flight itself needs nothing: its port and JVM flag are set by the
+#           entrypoints on every start.
 #   full  -- also the five syncs (C) and the serving table + Routine Load (D),
 #           i.e. the whole demo UI including the sync animation.
 
@@ -130,10 +129,6 @@ try:
 except Exception:
     out["cn_alive"] = 0
 try:
-    out["delta_federation"] = any(row.get("Catalog") == "delta_federation" for row in sr("SHOW CATALOGS"))
-except Exception:
-    out["delta_federation"] = False
-try:
     conn = psycopg2.connect(host="frontend-node-0", port=4566, user="root", dbname="dev", connect_timeout=5)
     with conn.cursor() as cur:
         # Existence, not rows: an existing-but-empty target (e.g. right after a
@@ -183,19 +178,6 @@ if [ "$(get cn_alive)" = "0" ]; then
     done
 else
     echo "✅ A. CN already registered ($(get cn_alive) alive)"
-fi
-
-# --- B. delta_federation catalog ----------------------------------------------------
-# In full mode this DEFERS to after the sync rebuild (C): registering first is
-# wasted work when a rebuild follows, and registers the OLD table locations.
-# Read mode registers here (nothing moves afterwards).
-if [ "$MODE" = "full" ]; then
-    echo "ℹ️  B. federation registration deferred until after the sync rebuild"
-elif [ "$(get delta_federation)" = "True" ]; then
-    echo "✅ B. delta_federation catalog already present"
-else
-    echo "=== B. Registering the delta_federation catalog ==="
-    ./bin/3_setup_delta_federation.sh
 fi
 
 # --- C. the five demo syncs (full mode only) ----------------------------------------
@@ -327,11 +309,6 @@ PY
     fi
     echo "=== C. Rebuilding the demo syncs (reset + setup, in parallel) ==="
     ./bin/3_rebuild_reverse_etl.sh avro cdf orders delta company
-    # B2. The rebuild dropped + recreated every demo-owned source, and UC minted
-    # new storage paths — re-register unconditionally or the catalog serves the
-    # dropped tables' files as GHOST DATA (550k rows that no longer exist in UC).
-    echo "=== B2. Re-registering the federation against the new table locations ==="
-    ./bin/3_setup_delta_federation.sh
     # C2. The setup job's seed step runs AFTER its sync step, so a fresh rebuild
     # leaves the topics empty — and the Debezium sink only creates the Postgres
     # table on its first record. Push the seed rows through now, or every
@@ -405,14 +382,6 @@ if still_failed:
 PY
 else
     echo "✅ C. Demo syncs already in place (RisingWave target table present)"
-    # Nothing was rebuilt, so the deferred registration lands here — but only if
-    # the catalog is actually missing (a mid-session re-run skips it entirely).
-    if [ "$(get delta_federation)" != "True" ]; then
-        echo "=== B. Registering the delta_federation catalog ==="
-        ./bin/3_setup_delta_federation.sh
-    else
-        echo "✅ B. delta_federation catalog already present (nothing moved)"
-    fi
 fi
 
 # --- D. StarRocks serving table + Routine Load (full mode only) ---------------------
