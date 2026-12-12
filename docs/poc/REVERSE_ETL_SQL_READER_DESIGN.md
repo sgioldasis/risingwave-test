@@ -84,7 +84,7 @@ watermark guard needs (sync identity, not column ids) is unaffected.
 
 ## 4. Cost
 
-Per sync: 1 cached REST pre-check + 1–2 warehouse statements ≈ **2–5s of 2X-Small PRO time**.
+Per sync: 1 cached REST pre-check + a handful of warehouse statements — the version probe, a schema read and one `table_changes` per ≤10-version chunk — ≈ **2–8s of 2X-Small PRO time** (change-proportional; the demo's 1–3-commit windows are 2–3 statements).
 At the demo's cadence that is cents per day. Versus delta-rs: zero DBUs — the deliberate trade
 for credential-freedom, and the reversible direction is `read_engine: delta_rss` per sync.
 
