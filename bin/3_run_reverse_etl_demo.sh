@@ -19,6 +19,18 @@
 
 PORT=${PORT:-4002}
 
+# --jobotron: run the recovery's Jobotron warm-up (phase E) — by default it is
+# SKIPPED for a faster start, and the Jobotron panel comes up red until a cycle
+# runs from the UI itself. The runner's "Start Jobotron too" checkbox passes
+# this flag.
+JOBOTRON_WARMUP=0
+for _arg in "$@"; do
+    case "$_arg" in
+        --jobotron) JOBOTRON_WARMUP=1 ;;
+    esac
+done
+export JOBOTRON_WARMUP
+
 echo "=== Starting the demo's containers + the StarRocks serving stack ==="
 # redpanda-init must be here: it creates the demo topics (wallet_transactions,
 # purchases, ...). Without it, a fresh Redpanda volume leaves the topics

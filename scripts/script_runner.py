@@ -38,7 +38,8 @@ BIN_DIR = PROJECT_ROOT / "bin"
 SCRIPTS = [
     ("1_up.sh", "🚀 Start Services", "Start Docker Compose services and install dependencies", None,
      [{"label": "Offline (skip Dagster build, reuse cached image)", "flag": "--offline"}]),
-    ("3_run_reverse_etl_demo.sh", "🔁 Reverse-ETL Demo", "Serve the reverse-ETL animation with buttons that launch each step (port 4002). Starts the StarRocks serving stack too"),
+    ("3_run_reverse_etl_demo.sh", "🔁 Reverse-ETL Demo", "Serve the reverse-ETL animation with buttons that launch each step (port 4002). Starts the StarRocks serving stack too", None,
+     [{"label": "Start Jobotron too (runs the cy warm-up cycle so the panel comes up green)", "flag": "--jobotron"}]),
     ("3_run_starrocks_superset_demo.sh", "📊 StarRocks Demo", "Start every container the Superset dashboards (port 3002) need (incl. hms), run starrocks_demo_setup_job (Dagster), ensure the delta_federation catalog is re-pointed at UC (skips fast if already live; warn-only if Databricks auth is down), then start both producers (funnel + wallet, 1 TPS). Cold stack: ~2-3 min (measured 149s); re-click while producers run: seconds (setup skipped)"),
     ("3_toggle_risingwave.sh", "⏯️ Pause/Resume RisingWave", "Non-destructive toggle of the 5 RisingWave containers (docker compose stop/start): click once to pause for the RW-free demo moment, click again to resume — sources replay from their offsets and catch up. State preserved in MinIO; producers keep buffering into Redpanda; never down/-v"),
     ("5_starrocks_flight_benchmark.sh", "🚀 StarRocks Flight Benchmark", "Benchmark Arrow Flight SQL vs MySQL protocol on StarRocks (runs in dagster-webserver, ~40s)"),

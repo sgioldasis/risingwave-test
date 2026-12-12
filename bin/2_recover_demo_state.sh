@@ -533,12 +533,15 @@ else
     echo "✅ D2. Serving table already holds data ($ROWS rows) — no replay needed"
 fi
 
-# --- E. Jobotron warm-up (full mode only) --------------------------------------------
+# --- E. Jobotron warm-up (full mode only, opt-in) ------------------------------------
 # The teardown's PostgreSQL drop (6_down.sh wipes every public table) also takes
 # the jobotron mirror tables, and the Redpanda volume takes the topics — so the
 # Jobotron panel comes up red until a cycle runs. Warm up ONE market (cy, the
 # smallest ~50-row one) so the post-recovery state is demonstrably green in ~1
 # minute; the demo UI's own buttons cover gr/ro on demand (ro alone is ~1.5k rows).
+# By default the phase is SKIPPED (fast startup); JOBOTRON_WARMUP=1 runs it —
+# the runner's "Start Jobotron too" checkbox passes --jobotron through.
+if [ "${JOBOTRON_WARMUP:-0}" = "1" ]; then
 echo "=== E. Jobotron warm-up (cy: setup -> publish -> consume) ==="
 python3 - <<'PY'
 import json, sys, time, urllib.request
@@ -594,6 +597,9 @@ else
     echo "❌ E. the jobotron warm-up failed — the reverse-ETL side is green, but run the" >&2
     echo "   Jobotron panel's cycle (or this script again) before the demo." >&2
     exit 1
+fi
+else
+    echo "ℹ️  E. Jobotron warm-up skipped by default (set JOBOTRON_WARMUP=1 or tick 'Start Jobotron too') — the panel's cycle runs from the UI on demand"
 fi
 
 echo ""
