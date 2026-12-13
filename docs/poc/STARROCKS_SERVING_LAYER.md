@@ -716,13 +716,17 @@ Three more SR 4.1.7 quirks the asset encodes:
   ("Only supports modification of PAUSED jobs"). The asset pauses first,
   alters, then resumes — replaying a few tail events is safe (at-least-once
   + PK dedup).
-- A fresh CREATE starts at the topic END, and the partition list only appears
-  in the job's state after an async broker round-trip — seconds when the
-  topic has data, **never** when it is empty (the job waits in
-  NEED_SCHEDULE; its creation offsets on an empty topic are the beginning).
-  `kafka_default_offsets = OFFSET_BEGINNING` is rejected in FROM KAFKA
-  (invalid custom property) *and* in PROPERTIES (invalid property), so the
-  asset polls briefly for partitions and alters as soon as they appear.
+- A fresh CREATE starts at the topic END. That was harmless when the serving
+  step ran before any sync had produced (the "empty topic on the reset→setup
+  shape" assumption), but since the rebuild fold (2026-12-13) the rebuild's
+  **sync delivers the seed events before this step runs** — a fresh load at the
+  topic END silently skipped them and the serving table stayed empty forever.
+  Fix: when no old job exists, the asset reads the topic's partition list live
+  from Kafka and pins `kafka_offsets = "0,0,…,0"` explicitly in the CREATE
+  ("from the beginning of partitions 0…14"). `kafka_default_offsets =
+  OFFSET_BEGINNING` itself is rejected in FROM KAFKA (invalid custom property)
+  *and* in PROPERTIES (invalid property), so explicit per-partition offsets are
+  the only working form.
 - **The FE routine-load scheduler can wedge globally**: every task fails with
   `task has been abandoned when scheduling task`, jobs show RUNNING with
   `committedTaskNum: 0` forever, and pause/resume does not clear it (even a

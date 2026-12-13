@@ -86,10 +86,12 @@ column drop in Databricks, steps 2 to 5 and 8 run the sync — one Dagster run, 
 separately, on the named `reverse_etl_<sync>_sync_job` (in-process: no per-step subprocess re-imports, roughly
 4× faster than the old default; it runs the topic asset first, so a topic deleted on the staging cluster
 self-heals on the next sync — missing source/state tables still need a reset-and-set-up) — and steps 6 and 7
-only check Kafka Connect, RisingWave and Postgres. The Reset and set up button at the top chains **three** runs: the reset job, the setup job (create
-tables and topic → a baseline sync → RisingWave → sink → seed rows — the setup's own sync intentionally runs
-*before* the seeds are inserted, baselining the watermark on the fresh table), and a **first data sync** whose
-job is to land those seeded rows in RisingWave and Postgres. After it, you are at a fully synced steady state.
+only check Kafka Connect, RisingWave and Postgres. The Reset and set up button at the top launches **one** run,
+the `reverse_etl_<sync>_rebuild_job` (in-process): teardown → Databricks tables (the watermark **baselined at
+the fresh table's current version before the seed commits** — the state row the sync needs to read exactly the
+seed, since its first-run contract otherwise baselines at the table's *current* version and would skip the
+seeds silently) → topic → seed rows → the sync that delivers them → the targets. After it, you are at a fully
+synced steady state — no separate first-sync launch anymore.
 The Postgres check needs a devbox
 shell (`POSTGRES_PASSWORD`). Opened as a plain file, the page is the animation only.
 
@@ -136,7 +138,8 @@ the Kaizen STG box (consumer group lag).
 | `reverse_etl_avro_seed` | asset | Writes the three demo rows (insert, update, delete) to Databricks, as the last setup step. |
 | `sink_healthy` | asset check, on `reverse_etl_avro_jdbc_sink` | Reads the connector and task states from Connect and the sink's lag from Kafka (section 7). |
 | `reverse_etl_avro_setup_job` | job | Runs the assets above in order. Section 2. |
-| `reverse_etl_avro_reset_job` | job | Removes the connector, both target tables, the topic, the two registry subjects and the Databricks tables. Section 1 and 8. |
+| `reverse_etl_avro_rebuild_job` | job | **Reset and set up in one run** (the UI button): the `reset_all` teardown, tables and topic, the seed, the sync that delivers it, the targets. |
+| `reverse_etl_avro_reset_all` | asset | The teardown alone: connector, both target tables, topic and consumer group, the two registry subjects, the Databricks tables. Chained ahead of the setup selection in the rebuild job; materialize it alone for teardown without setup. Sections 1 and 8. |
 | `reverse_etl_avro_sink_health_job` | job | Runs only the `sink_healthy` check. |
 | `reverse_etl_avro_sink_health_schedule` | schedule | Runs the health job every 5 minutes. |
 | `reverse_etl_notebook_sync_job` | job (shared by all syncs) | Adds any missing RisingWave columns, then triggers the Databricks job for the label in its run config. Section 6. |
@@ -177,7 +180,8 @@ the Kaizen STG box (consumer group lag).
 |---|---|
 | Sync a change from Databricks | `reverse_etl_avro_to_kafka` (or the notebook through `reverse_etl_notebook_sync_job`; use one trigger per change, they share a watermark) |
 | Build everything from scratch | `reverse_etl_avro_setup_job` |
-| Throw everything away | `reverse_etl_avro_reset_job`, then the setup job to start again |
+| Throw everything away | `reverse_etl_avro_rebuild_job` — one run: teardown, rebuild, seeds delivered |
+| Tear down without rebuilding | the `reverse_etl_avro_reset_all` asset |
 | Check the sink is alive | `reverse_etl_avro_sink_health_job` (or wait for the schedule) |
 
 ## Before you start
@@ -197,10 +201,11 @@ the Kaizen STG box (consumer group lag).
 
 ## 1. Start clean (skip the first time)
 
-Run **`reverse_etl_avro_reset_job`**. It clears this sync's watermark rows in its UC Delta state table first
-(best-effort: skipped with a log line if the table does not exist yet, e.g. before the first setup), then drops
-the connector, both target tables, the topic, the Databricks source and watermark tables, and the two registry
-subjects. It only touches objects named `reverse_etl_*` in the scratch schema `sr_poc_external`.
+Run the **`reverse_etl_avro_rebuild_job`** — one Dagster run that tears down (connector, both target tables,
+topic and consumer group, the two registry subjects, the Databricks source and watermark tables) and rebuilds
+with the seed delivered. The teardown clears this sync's watermark rows first (best-effort: skipped with a log
+line if the state table does not exist yet) and only touches objects named `reverse_etl_*` in the scratch
+schema. For teardown WITHOUT rebuilding, materialize the `reverse_etl_avro_reset_all` asset.
 
 Reset and setup are opposites. Reset only removes things, and refuses to run if a name it would drop does not match
 the allowed prefix and schema. Setup only builds: its table creation is skipped when a table already exists, so it
@@ -374,9 +379,9 @@ a scalar subquery, so repeated loads append after the last bulk row and the op w
 per-commit ceiling is the point: with `REVERSE_ETL_CDF_CHUNK_VERSIONS=1` the sync reads one commit per chunk, and
 ~100k rows is the proven driver ceiling — a 1M-row *single commit* OOMs the run worker. The total is only bounded
 by the input cap (10,000,000). This is the load behind the stress numbers: a sync afterwards processes 1,000,000
-events in ~2 minutes (10 read chunks of 100k rows, single Kafka flush, both targets converging). After a fresh
-reset-and-set-up the first sync also carries the seed's 5 events (three inserts, an update, a delete — the setup
-baselines before seeding on purpose), so a 110,000-row bulk lands as 110,005.
+events in ~2 minutes (10 read chunks of 100k rows, single Kafka flush, both targets converging). The seed rows
+are delivered by the rebuild job's own sync (it baselines pre-seed), so a bulk insert after a reset-and-set-up
+lands as exactly the rows you asked for.
 
 Two requirements are already wired: the commits need `REVERSE_ETL_CDF_CHUNK_VERSIONS=1` (set in `.env` — the
 default 10 would collect up to 1M rows in one read chunk and the sync would be OOM-killed; the op logs a warning
@@ -496,8 +501,9 @@ Do not try to cause a real failure on the demo machine; pausing shows the same t
 
 ## 8. Clean up
 
-Run **`reverse_etl_avro_reset_job`** again. It also removes the two registry subjects, so nothing is left in the
-shared staging registry.
+Materialize the **`reverse_etl_avro_reset_all`** asset. It also removes the two registry subjects, so nothing is
+left in the shared staging registry. (The `reverse_etl_avro_rebuild_job` does the same teardown and then
+rebuilds, if you want the demo back immediately.)
 
 ## Talking points
 

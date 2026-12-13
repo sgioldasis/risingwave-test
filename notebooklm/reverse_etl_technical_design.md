@@ -733,22 +733,45 @@ of the proven size. The reset flow clears the table when the demo is done.
   page reloads cannot reset them; the cards' rounded costs sum exactly to the total. The
   server also tracks every launched-but-unfinished run (`_ACTIVE_RUNS`) and reports it as
   `active` in `/api/operations`, so a hard refresh mid-run re-attaches the page to the
-  in-flight run instead of orphaning it — a mid-flight **Reset-and-set-up re-chains too**
-  (the adopted reset still runs its setup, so the chain finishes even if the page that
-  launched it is gone) — and a run whose launching page died still has its terminal
-  status reconciled (and its cost recorded) on the next page load.
-- **Every demo job runs `in_process`** (2026-12-13): setup, change, reset — and the sync
-  itself, which moved off the default multiprocess executor onto a named
-  `reverse_etl_<sync>_sync_job` (launched by the UI's Sync button and the recovery's
-  first syncs). The multiprocess default spawns a fresh subprocess **per step** that
-  re-imports dagster + the library (~15-27s on this VM) before doing ~1s of work;
-  in-process cut a no-op delta sync from ~89s to ~26s launch→terminal. The sync job
-  runs the **topic asset first** (the component's own `_require_topic` contract): a
-  topic deleted on the staging cluster self-heals on the next sync. Missing UC
-  source/state tables still need a reset-and-set-up — exercised for real the same day,
-  when staging deleted `reverse_etl_delta_topic` and both delta UC tables while the
-  other four syncs' artifacts survived; the demo's Setup job recreated all three in
-  ~105s.
+  in-flight run instead of orphaning it — and a run whose launching page died still has
+  its terminal status reconciled (and its cost recorded) on the next page load.
+- **Every demo job runs `in_process`** (2026-12-13): the setup, change, sync
+  (`reverse_etl_<sync>_sync_job`), and rebuild (`reverse_etl_<sync>_rebuild_job`) jobs.
+  The multiprocess default spawns a fresh subprocess **per step** that re-imports dagster
+  + the library (~15-27s on this VM) before doing ~1s of work; in-process cut a no-op
+  delta sync from ~89s to ~26s launch→terminal. The sync job runs the **topic asset
+  first** (the component's own `_require_topic` contract): a topic deleted on the
+  staging cluster self-heals on the next sync. Missing UC source/state tables need the
+  rebuild — exercised for real the same day, when staging deleted
+  `reverse_etl_delta_topic` and both delta UC tables while the other four syncs'
+  artifacts survived.
+- **The rebuild job folds everything into one launch** (2026-12-13): teardown
+  (`reset_all` asset) → tables (with the **pre-seed watermark baseline**) → topic →
+  seed → the sync that delivers the seeds → targets. The old three-run Reset-and-set-up
+  chain (reset job, setup job, first data sync) became one run — one run-worker import
+  instead of three, and no separate first-sync round (the recovery's C2 phase is gone;
+  a cold start went 223s → 137s of recovery). The op-based `reverse_etl_<sync>_reset_job`
+  was removed with it: teardown without rebuilding is the `reset_all` asset.
+- **The pre-seed watermark baseline is what makes one sync enough.** The sync's
+  first-run contract baselines at the table's CURRENT version when the state is empty —
+  with the seed already committed, that silently skips the seeds (tried as a pure
+  reorder and reverted the same day). `table_setup` instead writes the state row
+  explicitly: the fresh table's current version + `last_schema_json` (the wire's
+  name + columnMapping-id format, or the drop/rename guard misreads the next run).
+  The graph enforces the order: the seed's dep is table_setup, and the sync's deps
+  gained the seed — selecting the sync alone (the UI's Sync button) runs unblocked.
+- **The StarRocks serving load pins offsets 0 on a fresh create** (2026-12-13): a
+  fresh Routine Load without explicit offsets starts at the topic END — harmless while
+  the serving step ran before anything produced, but the folded rebuild delivers the
+  seeds BEFORE its `starrocks_target` step, so the fresh load skipped them and the
+  serving table stayed empty. With no old job to learn partitions from, the asset
+  reads the partition list live from Kafka and pins `kafka_offsets = "0,0,…,0"`.
+- **The UI rail locks while anything runs** (2026-12-13): the inspect checks (readers,
+  Postgres, Flight, DuckDB) joined the run/rebuild lock — and the lock's unlock had
+  been silently throwing on the 3D page (an undeclared `helper` in a strict module),
+  leaving the rail disabled forever after the first run; declared and wired to the
+  helper pill. The DuckDB-over-Flight demo's SQL also still grouped by `description`
+  (the delta source's column) while it reads the avro source — fixed to `value`.
 - **The notebook path exists as a comparison only** — running syncs via the Dagster
   asset is the default (the notebook job starts a costly Databricks cluster; the
   notebook is how a Databricks-side engineer would run the identical flow).

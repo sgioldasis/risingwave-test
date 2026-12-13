@@ -57,7 +57,7 @@ The other docs cover behaviour and evidence; this one covers structure:
 | `orchestration/assets/reverse_etl_debezium_sink.py` | The Kafka Connect Debezium JDBC sink (Postgres) |
 | `orchestration/assets/reverse_etl_duckdb_target.py` | The DuckDB file mirror: a stateless consumer that drains the topic and upserts the latest event per key |
 | `orchestration/assets/reverse_etl_health.py` | `sink_healthy` asset check + its 5-minute schedule |
-| `orchestration/assets/reverse_etl_reset.py` | The reset job (drops everything, with a name allowlist) |
+| `orchestration/assets/reverse_etl_reset.py` | The teardown (`reverse_etl_<sync>_reset_all`): drops everything, with a name allowlist — one asset the rebuild job chains ahead of the setup selection |
 | `orchestration/assets/reverse_etl_notebook_job.py` | Option B: triggers the Databricks notebook job |
 | `orchestration/assets/databricks_optimize.py` | Shared Databricks plumbing: tokens, `_submit`/`_poll`, retry |
 | `orchestration/assets/databricks_cost_meter.py` | Per-run metering of Databricks compute |
@@ -153,8 +153,8 @@ Three deliberate details:
   creates the table with the key column leading the DDL (`BIGINT NOT NULL`, no
   identity), deduped against `source_columns`; a duplicate-keyed row is still a
   real, reachable state, and `_to_debezium_events` handles it (see §4).
-- **`reset_name_prefixes` + `reset_schema`** are the reset job's safety allowlist
-  (§8): the reset drops tables, a connector and a topic, and refuses to touch
+- **`reset_name_prefixes` + `reset_schema`** are the teardown's safety allowlist
+  (§8): the reset asset drops tables, a connector and a topic, and refuses to touch
   anything outside the prefix/schema.
 - The config imports nothing from the asset modules — every asset module imports
   the config — so there is no cycle at this level.
@@ -175,7 +175,7 @@ You never build the dataclass by hand. Two Dagster components
   target names and the selection), with the Dagster naming and the reset at the top level. It
   builds the sync (through the demo hooks) plus the table setup, topic, the selected targets (the
   RisingWave table, the JDBC sink with its health check, and/or a DuckDB file mirror), seed,
-  make-change, and the setup/reset/health jobs. The company sync's file is the shortest complete
+  make-change, and the setup/rebuild/sync/health jobs. The company sync's file is the shortest complete
   example:
 
 ```yaml
@@ -733,12 +733,12 @@ gotcha in §11).
   for the notebook job importing the component. Keep heavy or circular imports
   inside functions.
 - **Executor choice**: every demo job runs `in_process` (fast, shared session
-  state) — setup, change, reset, and since 2026-12-13 the sync itself
-  (`reverse_etl_<sync>_sync_job`, launched by the UI's Sync button and the
-  recovery's first syncs). The default multiprocess executor spawns a fresh
-  subprocess **per step** that re-imports dagster + the library (~15-27s on
-  this VM) before doing ~1s of work; in-process cut a no-op sync from ~89s to
-  ~26s. Which is also why the meter resets per asset entry, not per process.
+  state) — the setup, change, sync (`reverse_etl_<sync>_sync_job`), and rebuild
+  (`reverse_etl_<sync>_rebuild_job`) jobs. The default multiprocess executor
+  spawns a fresh subprocess **per step** that re-imports dagster + the library
+  (~15-27s on this VM) before doing ~1s of work; in-process cut a no-op sync
+  from ~89s to ~26s. Which is also why the meter resets per asset entry, not
+  per process.
 - **Laptop runs**: the `dagster` CLI loads `<CWD>/.env` and overrides real env —
   run from a neutral CWD with `PYTHONPATH=<repo>` (see [`REVERSE_ETL_LIVE_DEMO.md`](REVERSE_ETL_LIVE_DEMO.md)).
 - **The notebook** cannot import this repo; its widget defaults must be kept equal
