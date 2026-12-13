@@ -237,17 +237,28 @@ def source_row_fields(databricks: DatabricksApi, token: str, cfg) -> list:
     """The source's (name, connect type, nullable) fields, read the way the sync reads them:
     on `databricks_sql` the warehouse's information_schema serves the schema (the SP has no
     blob access on the vendable UC storage — a delta-rs read of the table's location 403s on
-    the unity-storage paths); on `delta_rss` delta-rs reads the table's location, the
-    original path. Every schema consumer (the RisingWave and StarRocks targets' CREATEs, the
-    notebook job, the drt setup) goes through this one place, so the engine choice lives in
-    the sync's config alone."""
+    the unity-storage paths); on `delta_rss` delta-rs reads under a vended credential — the
+    same per-call vend the sync's data read uses, because the bare location 403s on the
+    vended account (the SP holds no storage RBAC there by design; in a sync run the sync has
+    already set the credential, but a standalone asset run — the recovery's SR target, the
+    notebook job, the drt setup — must vend its own). Every schema consumer goes through this
+    one place, so the engine choice lives in the sync's config alone."""
     if getattr(cfg, "read_engine", "delta_rss") == "databricks_sql":
         from kaizen_dagster_reverse_etl.core.databricks_sql_reader import get_row_fields as _sql_row_fields
 
         return _sql_row_fields(databricks, token, cfg.source_fqn)
-    from kaizen_dagster_reverse_etl.core.delta_reader import get_row_fields
+    from kaizen_dagster_reverse_etl.core import delta_reader
+    from kaizen_dagster_reverse_etl.core.connections import DatabricksApi as LibraryDatabricks
 
-    return get_row_fields(databricks.table_location_cached(token, cfg, cfg.source_fqn))
+    library = LibraryDatabricks(databricks.workspace_url)   # the vend lives on the library's client
+    credential = library.vended_read_credential(token, cfg.source_fqn)
+    delta_reader.set_vended_credential(
+        {"account_name": credential["account_name"], "sas_token": credential["sas_token"]}
+    )
+    try:
+        return delta_reader.get_row_fields(credential["location"])
+    finally:
+        delta_reader.set_vended_credential(None)   # the SAS must not leak into later reads
 
 
 def kafka() -> KafkaClients:

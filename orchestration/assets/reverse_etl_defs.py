@@ -120,11 +120,25 @@ def build_demo_defs(cfg: ReverseEtlSyncConfig) -> Definitions:
         ),
         executor_def=in_process_executor,
     )
+    # The UI's Sync button and the recovery's first syncs launch this job by name,
+    # in_process like the setup/change jobs: the multiprocess default (what a bare
+    # asset selection on __ASSET_JOB gets) spawns a fresh subprocess per step that
+    # re-imports dagster + the library (~15-27s on this VM) before doing ~1s of
+    # work — the topic step alone clocked 27.5s of which the list was ~1s. Topic
+    # first, per the component's contract (_require_topic): a deleted topic
+    # self-heals on the next sync instead of failing fast.
+    sync_job = define_asset_job(
+        name=f"{cfg.sync_name}_sync_job",
+        selection=AssetSelection.assets(AssetKey(cfg.topic_asset), AssetKey(cfg.sync_asset)),
+        description=f"Ensure {cfg.sync_name}'s Kafka topic exists, then run the sync.",
+        executor_def=in_process_executor,
+    )
     return Definitions.merge(
         Definitions(
             assets=assets,
             jobs=[
                 setup_job,
+                sync_job,
                 build_reset_job(cfg),
                 *([build_change_job(cfg, change_asset)] if change_asset is not None else []),
             ],

@@ -34,6 +34,8 @@ cd "$(dirname "$0")/.."
 
 MODE="${1:-full}"
 START=$SECONDS  # bash builtin — a total-time line at each exit path
+# phase milestones stamped with the script's own elapsed seconds
+log() { echo "[$((SECONDS))s] $*"; }
 
 MYSQL="docker exec starrocks mysql -h starrocks -P 9030 -u root"
 LOAD="reverse_etl_delta_rl"
@@ -104,7 +106,7 @@ print(f"{mode}: load recreated ({'offsets 0' if mode == 'replay' else 'no offset
 PY
 }
 
-echo "=== Probing demo state ==="
+log "=== Probing demo state ==="
 PROBES=$(docker exec -i dagster-webserver python - <<'PY'
 import json
 
@@ -158,7 +160,7 @@ get() { echo "$PROBES" | python3 -c "import json,sys;print(json.load(sys.stdin).
 
 # --- A. CN registration -----------------------------------------------------------
 if [ "$(get cn_alive)" = "0" ]; then
-    echo "=== A. Registering the CN with the fresh FE ==="
+    log "=== A. Registering the CN with the fresh FE ==="
     $MYSQL --execute 'ALTER SYSTEM ADD COMPUTE NODE "starrocks-cn:9050"'
     for i in $(seq 1 30); do
         [ "$($MYSQL --execute "SHOW COMPUTE NODES\G" 2>/dev/null | grep -c "Alive: true")" -gt 0 ] && break
@@ -195,7 +197,7 @@ elif [ "$(get risingwave)" != "True" ]; then
     # is always there when this runs). The retry loop keeps its old job: right
     # after a cold start the first control-plane calls can fail while the network
     # path settles.
-    echo "=== C0. Control-plane readiness probe (SP -> UC REST version lookup) ==="
+    log "=== C0. Control-plane readiness probe (SP -> UC REST version lookup) ==="
     PROBE=$(docker exec -i dagster-webserver python - <<'PY'
 import os
 import time
@@ -239,8 +241,8 @@ while True:
             print(f"attempt {attempt}: still failing: {error}", file=os.sys.stderr)
             print(0)
             break
-        print(f"attempt {attempt}: not ready yet ({type(error).__name__}) -- retrying in 10s", file=os.sys.stderr)
-        time.sleep(10)
+        print(f"attempt {attempt}: not ready yet ({type(error).__name__}) -- retrying in 3s", file=os.sys.stderr)
+        time.sleep(3)
 PY
     )
     if [ "$PROBE" != "1" ]; then
@@ -248,11 +250,15 @@ PY
         echo "   Check the VPN and the SP's Databricks access (DATABRICKS_AZURE_*), then re-run." >&2
         exit 1
     fi
-    # C0b. Grants preflight. The SP's SELECT on the market schemas regresses
-    # repeatedly (Entra provisioning wipes SP-level grants); a publish would
-    # fail mid-demo with [INSUFFICIENT_PERMISSIONS]. Probe each schema the
-    # jobotron queries through the component's own auth path, BEFORE the rebuild.
-    echo "=== C0b. Grants preflight (SP -> SELECT probe on every market schema) ==="
+    # C0b. Grants preflight (Jobotron only). The SP's SELECT on the market
+    # schemas regresses repeatedly (Entra provisioning wipes SP-level grants);
+    # a publish would fail mid-demo with [INSUFFICIENT_PERMISSIONS]. Probe each
+    # schema the jobotron queries through the component's own auth path, BEFORE
+    # the rebuild — but only when the Jobotron warm-up will actually run: the
+    # reverse-ETL syncs never touch these schemas, and on a cold start the
+    # probes cost a serverless warehouse resume for a phase that is skipped.
+    if [ "${JOBOTRON_WARMUP:-0}" = "1" ]; then
+    log "=== C0b. Grants preflight (SP -> SELECT probe on every market schema) ==="
     GRANTS=$(docker exec -i dagster-webserver python - <<'PY'
 import os
 import sys
@@ -307,13 +313,49 @@ PY
         echo "   (de.metadatadb too if the verification-table probe failed.) Then re-run." >&2
         exit 1
     fi
-    echo "=== C. Rebuilding the demo syncs (reset + setup, in parallel) ==="
+    else
+        echo "ℹ️  C0b. grants preflight skipped (Jobotron warm-up off — phase E owns it when enabled)"
+    fi
+    # C-conn. The Kafka Connect REST API must be serving before the reset jobs'
+    # delete_connector steps hit it: a recreated kafka-connect (a compose config
+    # change, or its redpanda dependency settling late) can still be booting its
+    # worker while the recovery is already past the container readiness waits —
+    # all five resets failed at 0s on connection refused (2026-12-13).
+    log "=== C-conn. Kafka Connect API readiness probe ==="
+    CONN_OK=$(docker exec -i dagster-webserver python - <<'PY'
+import time
+
+import requests
+
+deadline = time.time() + 120
+while True:
+    try:
+        r = requests.get("http://kafka-connect:8083/connectors", timeout=5)
+        print(1 if r.status_code < 500 else 0)
+        break
+    except Exception:
+        if time.time() > deadline:
+            print(0)
+            break
+        time.sleep(3)
+PY
+)
+    if [ "$CONN_OK" != "1" ]; then
+        echo "❌ C-conn. the Kafka Connect API never came ready in 120s -- the reset jobs' connector steps would fail on connection refused." >&2
+        exit 1
+    fi
+    log "=== C. Rebuilding the demo syncs (reset + setup, in parallel) ==="
     ./bin/3_rebuild_reverse_etl.sh avro cdf orders delta company
     # C2. The setup job's seed step runs AFTER its sync step, so a fresh rebuild
     # leaves the topics empty — and the Debezium sink only creates the Postgres
     # table on its first record. Push the seed rows through now, or every
     # target check fails with UndefinedTable until the user's first sync click.
-    echo "=== C2. First sync per demo sync (seeds flow through the whole pipeline) ==="
+    # This second round is REQUIRED, not an accident of ordering: the vended
+    # sync's first run baselines at the table's CURRENT version when history
+    # has aged out (UC managed tables age versions out fast — verified
+    # 2026-12-13: a seed-before-sync reorder left the seeds undelivered), so
+    # the seeds must land after the baseline sync and be carried by this one.
+    log "=== C2. First sync per demo sync (seeds flow through the whole pipeline) ==="
     python3 - <<'PY'
 import json
 import threading
@@ -330,6 +372,8 @@ def gql(query, variables=None):
 def gql_retry(query, variables=None, attempts=24):
     # Dagster can blip mid-recovery (its code-server socket is the known weak
     # point); a connection refusal is worth retrying, not aborting the phase.
+    # RuntimeError, not SystemExit: inside a worker thread SystemExit exits the
+    # thread SILENTLY, the result is never recorded, and the summary KeyErrors.
     last = None
     for _ in range(attempts):
         try:
@@ -337,24 +381,32 @@ def gql_retry(query, variables=None, attempts=24):
         except (urllib.error.URLError, OSError) as e:
             last = e
             time.sleep(5)
-    raise SystemExit(f"Dagster unreachable after retries: {last}")
+    raise RuntimeError(f"Dagster unreachable after retries: {last}")
 
 repo = gql_retry("{repositoriesOrError{... on RepositoryConnection{nodes{name location{name}}}}}")["repositoriesOrError"]["nodes"][0]
 
 def run(sync, results):
     try:
+        # the named in-process sync job: topic-first (self-heals a deleted topic) and
+        # no per-step subprocess re-imports — five parallel syncs used to pay
+        # 3 imports each on the multiprocess executor
         selector = {"repositoryLocationName": repo["location"]["name"], "repositoryName": repo["name"],
-                    "jobName": "__ASSET_JOB", "assetSelection": [{"path": [f"reverse_etl_{sync}_to_kafka"]}]}
+                    "jobName": f"reverse_etl_{sync}_sync_job"}
         launched = gql_retry("mutation($s:JobOrPipelineSelector!){launchRun(executionParams:{selector:$s})"
                              "{__typename ... on LaunchRunSuccess{run{runId}} ... on PythonError{message}}}", {"s": selector})["launchRun"]
         if launched["__typename"] != "LaunchRunSuccess":
             results[sync] = ("LAUNCH_FAIL", launched.get("message", ""))
             return
         run_id = launched["run"]["runId"]
+        # say so per sync as it launches and lands: five ~60-90s runs in
+        # parallel otherwise leave the log silent for minutes, which reads
+        # exactly like a hang
+        print(f"  {sync}: launched ({run_id[:8]})", flush=True)
         while True:
             info = gql_retry("query($i:ID!){runOrError(runId:$i){... on Run{status}}}", {"i": run_id})["runOrError"]
             if info["status"] in ("SUCCESS", "FAILURE", "CANCELED"):
                 results[sync] = (info["status"], run_id)
+                print(f"  {sync}: {info['status']}", flush=True)
                 return
             time.sleep(3)
     except Exception as e:  # a crashed thread must not KeyError the summary
@@ -393,7 +445,7 @@ if [ "$MODE" != "full" ]; then
     exit 0
 fi
 if [ "$(get serving_db)" != "True" ] || [ -z "$(get routine_load_state)" ] || [ "$(get routine_load_state)" = "None" ]; then
-    echo "=== D. Recreating the StarRocks serving table + Routine Load (Dagster asset) ==="
+    log "=== D. Recreating the StarRocks serving table + Routine Load (Dagster asset) ==="
     RUN_ID=$(python3 - <<'PY'
 import json, urllib.request
 
@@ -458,7 +510,7 @@ print(int(all(v == 0 for v in json.loads(latest).values())) if latest else 1)
         echo "✅ D2. Topic is empty (fresh rebuild: sources recreated + seeded) — the load will" \
              "consume from offsets 0 as the demo produces. Nothing to replay."
     else
-        echo "=== D2. Table empty, topic has history — replaying the Routine Load from offsets 0 ==="
+        log "=== D2. Table empty, topic has history — replaying the Routine Load from offsets 0 ==="
         recreate_load replay
     echo "  Waiting for the replay to catch up (up to 8 minutes)..."
     CONVERGED=0
@@ -511,7 +563,7 @@ fi
 # By default the phase is SKIPPED (fast startup); JOBOTRON_WARMUP=1 runs it —
 # the runner's "Start Jobotron too" checkbox passes --jobotron through.
 if [ "${JOBOTRON_WARMUP:-0}" = "1" ]; then
-echo "=== E. Jobotron warm-up (cy: setup -> publish -> consume) ==="
+log "=== E. Jobotron warm-up (cy: setup -> publish -> consume) ==="
 python3 - <<'PY'
 import json, sys, time, urllib.request
 

@@ -855,7 +855,7 @@ services:
   #
   # The other bind-mounts enable the bundled-but-unlisted StarRocks driver
   # (catalog-aware: shows all external catalogs — databricks_uc, lakekeeper_local,
-  # delta_federation, postgres_demo, risingwave — in the tree, unlike the MySQL
+  # postgres_demo, risingwave — in the tree, unlike the MySQL
   # driver). Three container files are overridden from the repo (contents
   # produced 2026-12-05 against image build 202611300933; a new image's jar
   # filenames will differ and need re-patching — see the README note in
@@ -1026,10 +1026,6 @@ services:
     depends_on:
       frontend-node-0:
         condition: service_healthy
-      redpanda:
-        condition: service_started
-      lakekeeper:
-        condition: service_started
     networks:
       - iceberg_net
     extra_hosts:
@@ -1046,7 +1042,7 @@ services:
           memory: 3G
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:3000/server_info"]
-      interval: 10s
+      interval: 3s
       timeout: 10s
       retries: 12
       start_period: 90s
@@ -1173,8 +1169,6 @@ services:
       # node data dir /data/trino (trino-owned, so /data/trino/spill is writable).
       - "trino-data:/data/trino"
     depends_on:
-      lakekeeper-bootstrap:
-        condition: service_completed_successfully
       minio-0:
         condition: service_healthy
     networks:
@@ -1290,13 +1284,11 @@ services:
       - "8030:8030"   # HTTP API / StarRocks UI
       - "8010:8010"   # Arrow Flight SQL (columnar gRPC) — pyarrow/DuckDB/ADBC clients
     depends_on:
-      lakekeeper-bootstrap:
-        condition: service_completed_successfully
       minio-0:
         condition: service_healthy
     healthcheck:
       test: 'mysql -u root -h starrocks -P 9030 -e "show frontends\G" | grep "Alive: true"'
-      interval: 10s
+      interval: 5s
       timeout: 5s
       retries: 15
       start_period: 60s
@@ -1337,7 +1329,7 @@ services:
         restart: true
     healthcheck:
       test: 'mysql -u root -h starrocks -P 9030 -e "SHOW COMPUTE NODES\G" | grep "Alive: true"'
-      interval: 10s
+      interval: 5s
       timeout: 5s
       retries: 15
       start_period: 60s
@@ -1391,7 +1383,9 @@ services:
       #     -c 'rm -rf /opt/hive/metastore_db && cd /opt/hive && \
       #         bin/schematool -dbType derby -initSchema >/dev/null 2>&1 && \
       #         cp -a metastore_db/. /seed/ && chown -R 1000:1000 /seed'
-      # then re-run bin/3_setup_delta_federation.sh.
+      # The delta_federation registrations this seed once served were retired
+      # (2026-12-12) — nothing re-registers today; only Trino's delta catalog
+      # reads hms, and it registers its tables itself if ever revived.
       - hms_derby:/opt/hive/metastore_db
 
   # StarRocks shared-data test cluster — standalone proof-of-concept for
@@ -1548,6 +1542,10 @@ services:
         condition: service_healthy
       starrocks-cn:
         condition: service_healthy
+      # Lakekeeper must be LIVE here: the init's CREATE EXTERNAL CATALOG
+      # lakekeeper_local loads the rest catalog at create time (2026-12-13:
+      # without this edge the init failed "Failed to load rest catalog" and
+      # the whole start exited 1).
       lakekeeper-bootstrap:
         condition: service_completed_successfully
       minio-0:

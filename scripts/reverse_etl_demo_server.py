@@ -213,7 +213,11 @@ def launch(
     job_name = f"reverse_etl_{sync}_{'make_change' if action == 'change' else action}_job"
     params = {"selector": {**selector, "jobName": job_name}}
     if action == "sync":
-        params["selector"] = {**selector, "jobName": "__ASSET_JOB", "assetSelection": [{"path": [f"reverse_etl_{sync}_to_kafka"]}]}
+        # the named in-process sync job (reverse_etl_defs.py): topic-first — staging
+        # deleted reverse_etl_delta_topic under us (2026-12-13) and a sync-only
+        # selection failed fast with no way to self-heal — and no per-step subprocess
+        # re-imports, which cost more than the sync itself on this VM
+        params["selector"] = {**selector, "jobName": f"reverse_etl_{sync}_sync_job"}
     elif action == "change":
         if sync == "company":
             # company's source is an existing table (source_columns unset): the component
@@ -249,7 +253,9 @@ def launch(
         else:
             label = action.capitalize()
         _RUN_LABELS[result["runId"]] = label
-        _ACTIVE_RUNS[result["runId"]] = {"label": label, "url": result.get("url") or f"{DAGSTER_URL}/runs/{result['runId']}"}
+        # `sync` rides along: a page adopting a mid-chain Reset run must know
+        # which sync's setup to launch when the reset lands
+        _ACTIVE_RUNS[result["runId"]] = {"label": label, "url": result.get("url") or f"{DAGSTER_URL}/runs/{result['runId']}", "sync": sync}
     return result
 
 
@@ -792,7 +798,12 @@ def check_federation(sync: str) -> dict:
         try:
             cur = conn.cursor()
             table = f"databricks_uc.sr_poc_vented_test2.{detail_table}"
-            cur.execute(f"EXPLAIN SELECT description, COUNT(*) FROM {table} GROUP BY description")
+            # GROUP BY id, not a data column: the avro source's schema resets to
+            # the original (id, value, updated_at) on every fresh rebuild — a
+            # hardcoded 'description' 1064'd the card after a recovery erased
+            # the historical schema evolution (2026-12-13). id is the natural
+            # key and survives every evolution.
+            cur.execute(f"EXPLAIN SELECT id, COUNT(*) FROM {table} GROUP BY id")
             plan = "\n".join(r[0] for r in cur.fetchall())
             cur.execute(f"SELECT * FROM {table} ORDER BY id DESC LIMIT 5")  # id: the natural key (rid retired 2026-12-12)
             latest = [[str(v) for v in row] for row in cur.fetchall()]
