@@ -23,6 +23,7 @@ on if this fails, the UI stays manually usable either way.
 
 import hashlib
 import json
+import re
 import sys
 import time
 import urllib.request
@@ -78,21 +79,29 @@ def api_password(password):
     return hashlib.md5(password.encode()).hexdigest().upper()
 
 
+def _read_env():
+    """The repo's .env as a dict (KEY=value and KEY: "value" both appear)."""
+    env = {}
+    try:
+        for line in open(".env"):
+            line = line.strip()
+            if not line or line.startswith("#"):
+                continue
+            match = re.match(r"^([A-Za-z0-9_]+)[:=]\s*\"?(.*?)\"?$", line)
+            if match:
+                env[match.group(1)] = match.group(2)
+    except OSError:
+        pass
+    return env
+
+
 def local_postgres_connection():
     """The devbox Postgres on the host (machine-specific, like pgweb was).
 
     Read from the repo's .env (POSTGRES_USER/PASSWORD/DB); returns None when
     they are absent so the script just skips this connection.
     """
-    env = {}
-    try:
-        for line in open(".env"):
-            line = line.strip()
-            if line and not line.startswith("#") and "=" in line:
-                key, value = line.split("=", 1)
-                env[key.strip()] = value.strip().strip('"').strip("'")
-    except OSError:
-        return None
+    env = _read_env()
     if "POSTGRES_PASSWORD" not in env:
         return None
     return {"name": "Local Postgres (host)", "driverId": "postgresql:postgres-jdbc",
@@ -100,6 +109,38 @@ def local_postgres_connection():
             "databaseName": env.get("POSTGRES_DB", "postgres"),
             "credentials": {"userName": env.get("POSTGRES_USER", "postgres"),
                             "password": env["POSTGRES_PASSWORD"]}}
+
+
+def databricks_connection():
+    """The demo's Databricks workspace through the bundled-but-unlisted OSS JDBC
+    driver (enabled by the jar bind-mounts in docker-compose.yml). Auth is the
+    AAD service principal's OAuth client credentials as DRIVER PROPERTIES — the
+    driver's URL parser drops them (verified live 2026-12-13: only the first
+    URL param after the path survives the parse), while properties reach the
+    driver: AuthMech=11 + Auth_Flow=1 + the SP credentials + AzureTenantId
+    selects the azure-client-secret branch. httpPath is the SQL warehouse from
+    DATABRICKS_WAREHOUSE_ID; ConnCatalog opens the tree on the demo's catalog.
+    Returns None when the .env lacks any of the pieces."""
+    env = _read_env()
+    needed = ("DBT_DATABRICKS_HOST", "DATABRICKS_HOST", "DATABRICKS_WAREHOUSE_ID",
+              "DATABRICKS_AZURE_CLIENT_ID", "DATABRICKS_AZURE_CLIENT_SECRET",
+              "DATABRICKS_AZURE_TENANT_ID")
+    if not any(env.get(k) for k in ("DBT_DATABRICKS_HOST", "DATABRICKS_HOST")):
+        return None
+    if not all(env.get(k) for k in needed[2:]):
+        return None
+    host = (env.get("DATABRICKS_HOST") or env.get("DBT_DATABRICKS_HOST")).replace("https://", "")
+    return {"name": "Databricks (warehouse)", "driverId": "databricks:databricks-oss",
+            "host": host, "port": "443",
+            "properties": {
+                "httpPath": f"/sql/1.0/warehouses/{env['DATABRICKS_WAREHOUSE_ID']}",
+                "AuthMech": "11",
+                "Auth_Flow": "1",
+                "OAuth2ClientId": env["DATABRICKS_AZURE_CLIENT_ID"],
+                "OAuth2Secret": env["DATABRICKS_AZURE_CLIENT_SECRET"],
+                "AzureTenantId": env["DATABRICKS_AZURE_TENANT_ID"],
+                "ConnCatalog": env.get("DATABRICKS_CATALOG", "de_dev"),
+            }}
 
 
 def main():
@@ -127,7 +168,7 @@ def main():
         {"creds": {"user": ADMIN_USER, "password": api_password(ADMIN_PASSWORD)}})
 
     conns = {c["name"]: c["id"] for c in gql("query { userConnections { id name } }")["userConnections"]}
-    wanted = CONNECTIONS + [c for c in [local_postgres_connection()] if c]
+    wanted = CONNECTIONS + [c for c in [local_postgres_connection(), databricks_connection()] if c]
     for conn in wanted:
         if conn["name"] not in conns:
             gql("mutation($c: ConnectionConfig!) { createConnection(config: $c) { id name } }", {"c": conn})

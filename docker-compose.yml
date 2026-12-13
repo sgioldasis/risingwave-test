@@ -862,10 +862,15 @@ services:
   # cloudbeaver/server-plugins/):
   #   - io.cloudbeaver.resources.drivers.base jar: its plugin.xml lists the
   #     drivers exposed to the web (extension point "io.cloudbeaver.driver");
-  #     patched to add <driver id="starrocks:starrocks"/>.
+  #     patched to add <driver id="starrocks:starrocks"/> and
+  #     <driver id="databricks:databricks-oss"/>.
   #   - org.jkiss.dbeaver.ext.starrocks jar: its plugin.xml points the driver
   #     library at maven: (unresolvable at boot) — patched to the local path
   #     drivers/starrocks/starrocks, which resolves under /opt/cloudbeaver.
+  #   - org.jkiss.dbeaver.ext.databricks jar: same maven: problem — patched to
+  #     the local path drivers/databricks/databricks (the bundled plugin was
+  #     unlisted but fully functional, like StarRocks; the OSS JDBC 3.4.4 jar
+  #     from maven sits in drivers/databricks/databricks).
   #   - the StarRocks JDBC driver jar itself.
   cloudbeaver:
     image: "dbeaver/cloudbeaver:latest"
@@ -876,7 +881,9 @@ services:
       - "./cloudbeaver/initial-data.conf:/opt/cloudbeaver/conf/initial-data.conf:ro"
       - "./cloudbeaver/server-plugins/io.cloudbeaver.resources.drivers.base_1.0.159.202611300933.jar:/opt/cloudbeaver/server/plugins/io.cloudbeaver.resources.drivers.base_1.0.159.202611300933.jar:ro"
       - "./cloudbeaver/server-plugins/org.jkiss.dbeaver.ext.starrocks_1.0.13.202611300933.jar:/opt/cloudbeaver/server/plugins/org.jkiss.dbeaver.ext.starrocks_1.0.13.202611300933.jar:ro"
+      - "./cloudbeaver/server-plugins/org.jkiss.dbeaver.ext.databricks_1.0.114.202611300933.jar:/opt/cloudbeaver/server/plugins/org.jkiss.dbeaver.ext.databricks_1.0.114.202611300933.jar:ro"
       - "./cloudbeaver/drivers/starrocks:/opt/cloudbeaver/drivers/starrocks:ro"
+      - "./cloudbeaver/drivers/databricks:/opt/cloudbeaver/drivers/databricks:ro"
       - "cloudbeaver-data:/opt/cloudbeaver/workspace"
     deploy:
       resources:
