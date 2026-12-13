@@ -73,13 +73,40 @@
 
   #ops { position: fixed; top: 52px; right: 0; bottom: 34px; width: 344px; z-index: 3;
     overflow-y: auto; padding: 12px 16px 18px; scrollbar-width: thin;
-    background: linear-gradient(270deg, #000000a8, #00000030 75%, transparent);
+    /* lighter than it was: the cards are frosted glass now, so scene color
+       must reach them — the scrim only backs the section labels */
+    background: linear-gradient(270deg, #00000066, #00000022 75%, transparent);
     pointer-events: auto; }
-  #ops .slabel { margin: 12px 0 8px; }
-  /* one card skin shared by the live run and every past operation */
-  .lr-card { background: var(--card); border: 1px solid var(--card-border); border-radius: 12px;
+  /* the panel's section headers stand out from the rail's quiet labels */
+  #ops .slabel { margin: 12px 0 8px; font-size: 12px; font-weight: 700; color: var(--text); }
+  /* one card skin shared by the live run and every past operation —
+     macOS-notification glass: the gray lives in the material itself (top-lit,
+     like the banners), the 3D scene blurs through, hairline border, soft shadow */
+  .lr-card { position: relative;   /* the pulsing overlay's containing box */
+    background: linear-gradient(180deg, rgba(64, 64, 68, 0.72), rgba(48, 48, 52, 0.64));
+    -webkit-backdrop-filter: blur(24px) saturate(1.6);
+    backdrop-filter: blur(24px) saturate(1.6);
+    border: 1px solid rgba(255, 255, 255, 0.12); border-radius: 16px;
+    box-shadow: 0 8px 26px rgba(0, 0, 0, 0.4);
     padding: 10px 13px; }
   #live-run { margin-bottom: 4px; }
+  /* the live card breathes while its run is in flight; the class drops the
+     moment the status turns terminal (render toggles it off) */
+  #live-run.pulsing { animation: cardpulse 2.2s ease-in-out infinite; }
+  @keyframes cardpulse {
+    0%, 100% { border-color: rgba(255, 255, 255, 0.12); box-shadow: 0 8px 26px rgba(0, 0, 0, 0.4); }
+    50% { border-color: rgba(239, 159, 39, 0.55); box-shadow: 0 8px 26px rgba(0, 0, 0, 0.4), 0 0 18px 0 rgba(239, 159, 39, 0.18); }
+  }
+  /* the material breathes via an overlay's OPACITY, not by animating the
+     gradient itself — Chrome steps between non-interpolated gradients
+     (sampled: only two states, no in-betweens); opacity is always gradual */
+  #live-run.pulsing::before {
+    content: ""; position: absolute; inset: 0; border-radius: inherit; pointer-events: none;
+    background: linear-gradient(180deg, rgba(239, 159, 39, 0.12), rgba(239, 159, 39, 0.06));
+    opacity: 0;
+    animation: cardpulse-fill 2.2s ease-in-out infinite;
+  }
+  @keyframes cardpulse-fill { 0%, 100% { opacity: 0; } 50% { opacity: 1; } }
   .op-card { margin-bottom: 8px; }
   .lr-card .lr-head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
   .lr-card .lr-head b { font-size: 13px; }
@@ -92,12 +119,11 @@
   .lr-card .lr-sub { display: block; color: var(--muted); font-size: 11.5px; margin-top: 4px; }
   .lr-card .lr-sub.strong { color: var(--text); font-weight: 600; }
   .lr-card .lr-sub.failline { color: var(--fail); }
-  .lr-card .lr-sub.costline { display: inline-block; margin-top: 6px; padding: 2px 9px; border-radius: 999px;
-    font-size: 10.5px; font-weight: 600; color: #d64545; background: rgba(214, 69, 69, 0.12); }
-  .lr-card .lr-sub.costline.zero { color: var(--ok); background: rgba(93, 202, 165, 0.13); }
-  #ops .costline { display: inline-block; margin-top: 2px; padding: 2px 9px; border-radius: 999px;
-    font-size: 11px; font-weight: 600; color: #d64545; background: rgba(214, 69, 69, 0.12); }
-  #ops .costline.zero { color: var(--ok); background: rgba(93, 202, 165, 0.13); }
+  /* the cost lines carry no box — the color is the highlight */
+  .lr-card .lr-sub.costline { margin-top: 6px; font-size: 10.5px; font-weight: 600; color: #d64545; }
+  .lr-card .lr-sub.costline.zero { color: var(--ok); }
+  #ops .costline { margin-top: 2px; font-size: 11px; font-weight: 600; color: #d64545; }
+  #ops .costline.zero { color: var(--ok); }
   .lr-card .lr-sub.mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 10.5px;
     overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .lr-card.expandable { cursor: pointer; }
@@ -139,6 +165,8 @@
 
   @media (prefers-reduced-motion: reduce) {
     .badge .arc, button.running::before { animation-duration: 3s; }
+    #live-run.pulsing, #live-run.pulsing::before { animation: none; }
+    #live-run.pulsing::before { opacity: 0; }
   }
 </style>
 </head>
@@ -200,12 +228,12 @@
 </aside>
 
 <aside id="ops" aria-label="Operations">
-  <div class="slabel">Live run</div>
+  <div class="slabel">Running</div>
   <div id="live-run" class="lr-card" style="display:none"></div>
   <p class="op-empty" id="live-idle">nothing running</p>
   <div class="slabel">Session cost</div>
   <p class="hint" id="session" style="margin-top:0">no Databricks compute yet</p>
-  <div class="slabel">Past operations</div>
+  <div class="slabel">History</div>
   <div id="op-list"><p class="op-empty">nothing yet — run a sync or make a change</p></div>
 </aside>
 <div id="info"><div id="info-head"><h2></h2><button class="close" title="Close">✕</button></div><div id="info-body"><p></p></div></div>
@@ -331,7 +359,6 @@ controls.minDistance = 5;
 controls.maxDistance = 40;
 controls.maxPolarAngle = Math.PI * 0.52;
 const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
-controls.autoRotateSpeed = 0.5;
 const orbitToggle = $("orbit-toggle");
 function setOrbit(on) {
   controls.autoRotate = on;
@@ -375,7 +402,9 @@ function badgeObject(nodeId, node) {
   el.className = "badge";
   el.style.opacity = "0";
   const obj = new CSS2DObject(el);
-  obj.position.set(0, node.shape === "core" ? 3.45 : 2.6, 0);
+  // stacked above the title: badge first, then the label block — the gap is
+  // sized so pill and title stay clear at the default zoom
+  obj.position.set(0, node.shape === "core" ? 3.75 : 2.9, 0);
   return { el, obj };
 }
 
@@ -742,7 +771,9 @@ function clearPhase() { setPhase([], []); }
 // the stages lifecycle: spinner while in flight, ✓ / ✗ fading after
 let badgeTimer = null;
 function stagesRun(names, state) {
-  for (const [id, n] of Object.entries(nodes)) n.badgeEl.style.opacity = "0";
+  // additive: it only touches the badges it names — a delivery narration must
+  // not wipe the sync node's still-true "working" pill. Transitions that need
+  // a clean slate call stagesClear() first (the terminal done/fail paths).
   for (const name of names) {
     const n = nodes[name]; if (!n) continue;
     const el = n.badgeEl;
@@ -858,6 +889,7 @@ const live = {
   render(status = this.lastStatus, seconds = this.lastSeconds, cls = this.cls(status)) {
     const card = $("live-run");
     card.style.display = "block";
+    card.classList.toggle("pulsing", cls === "run");
     const hasMono = (this.subs || []).some((s) => s.mono);
     card.classList.toggle("expandable", hasMono);
     card.classList.toggle("expanded", this.expanded && hasMono);
@@ -865,7 +897,10 @@ const live = {
       `<div class="lr-head"><b>${this.label}</b><span><span class="lr-status ${cls}">${status}</span>` +
       (hasMono ? `<span class="lr-chev">${this.expanded ? "▾" : "▸"}</span>` : "") + `</span></div>` +
       costLineOf(this.subs) +
-      `<div class="lr-meta">${this.noteText ? this.noteText + " · " : ""}${seconds}s <a href="${this.url}" target="_blank">Open in Dagster</a></div>` +
+      // the seconds + link are their own anchored row — the live note (chunk
+      // heartbeats, phases) gets the row below, so they never slide around
+      `<div class="lr-meta">${seconds}s <a href="${this.url}" target="_blank">Open in Dagster</a></div>` +
+      (this.noteText ? `<span class="lr-sub">${this.noteText}</span>` : "") +
       withoutCost(this.subs).map((s) => `<span class="lr-sub ${s.cls || ""}${s.mono ? " mono" : ""}">${s.text}</span>`).join("");
   },
   finish(status, seconds, subs) {
@@ -889,7 +924,8 @@ const live = {
       `<div class="lr-head"><b>${mark}${this.label}</b><span><span class="lr-status ${this.cls(status)}">${status}</span>` +
       (hasMono ? `<span class="lr-chev">▸</span>` : "") + `</span></div>` +
       costLineOf(this.subs) +
-      `<div class="lr-meta">${this.noteText ? this.noteText + " · " : ""}${seconds}s <a href="${this.url}" target="_blank">Open in Dagster</a></div>` +
+      `<div class="lr-meta">${seconds}s <a href="${this.url}" target="_blank">Open in Dagster</a></div>` +
+      (this.noteText ? `<span class="lr-sub">${this.noteText}</span>` : "") +
       withoutCost(this.subs).map((s) => `<span class="lr-sub ${s.cls || ""}${s.mono ? " mono" : ""}">${s.text}</span>`).join("");
     const list = $("op-list");
     const empty = list.querySelector(".op-empty");
@@ -995,6 +1031,13 @@ function renderSession(sc) {
       if (empty) empty.remove();
       list.appendChild(row);
     }
+    // a run that was in flight when the page was (hard-)refreshed: re-attach
+    // the live card to it so it can't be orphaned — the server reports it as
+    // `active` and its terminal status lands in the history either way
+    if (d.active && /^(Sync|Bulk insert|Change )/.test(d.active.label)) {
+      const plan = d.active.label.startsWith("Sync") ? SYNC_PLAN : CHANGE_PLAN;
+      run(d.active.label, null, plan, null, d.active);
+    }
   } catch { /* the history is best-effort */ }
 })();
 
@@ -1003,7 +1046,7 @@ function lock(on) { busy = on; document.querySelectorAll("#rail button, #rail se
 let phaseTimer = null;
 let downTimers = [];   // the in-run delivery sequence (kafka → connect → targets)
 function edgesForPlan() {}
-function run(label, body, plan, btn) {
+function run(label, body, plan, btn, adopt = null) {
   if (busy) return;
   lock(true);
   autoInfo = true;
@@ -1019,8 +1062,10 @@ function run(label, body, plan, btn) {
   let idx = -1;
   let realPhase = false;   // the run's own log lines have taken over the scene
   let downstreamStarted = false;   // the delivery sequence is scheduled/playing
-  // each step card narrates at most once per run — the preview cycle keeps
-  // cycling the scene, but re-showing a card would read as the step repeating
+  // poll-driven narration shows each step card once per run (chunk heartbeats
+  // would re-show it every poll); the preview CYCLE re-shows its card on every
+  // pass instead — a card frozen on an old step while the scene cycles reads
+  // as "events go to Kafka" over a scene that isn't doing that
   const narrated = new Set();
   const narrate = (num) => {
     if (!num || narrated.has(num)) return;
@@ -1032,27 +1077,36 @@ function run(label, body, plan, btn) {
   // the finished card would remember just the final chunk
   const chunkRows = new Map();
   const evidence = new Set();
+  let prevPhaseNodes = [];
   const advance = () => {
     idx = idx < 0 ? 0 : idx + 1 >= phases.length ? (plan.loopFrom ?? 0) : idx + 1;
     const ph = phases[idx];
+    for (const id of prevPhaseNodes) if (nodes[id]) nodes[id].badgeEl.style.opacity = "0";
+    prevPhaseNodes = ph.nodes;
     setPhase(ph.nodes, ph.edges);
     stagesRun(ph.nodes, "running");
-    narrate(ph.card);
+    showStep(ph.card);   // the cycle's card always matches the lit phase
     live.note("phase " + (idx + 1) + "/" + phases.length);
   };
   if (phases) { advance(); if (phases.length > 1) phaseTimer = setInterval(advance, 4000); }
   live.begin(label, "");
   let started;
   (async () => {
-    try { started = await post(body); }
-    catch (e) {
-      live.finish("FAILED", 0, [{ text: "failed to start: " + e.message, cls: "failline" }]);
-      clearInterval(phaseTimer); clearPhase(); stagesRun(plan?.failNodes || [], "fail"); stagesFade();
-      if (btn) btn.classList.remove("running"); lock(false); return;
+    if (adopt) {
+      // re-attach to a run launched before a page reload: the poll loop below
+      // is everything — no new launch, the server's runId + Dagster link only
+      started = { runId: adopt.runId, url: adopt.url || "" };
+    } else {
+      try { started = await post(body); }
+      catch (e) {
+        live.finish("FAILED", 0, [{ text: "failed to start: " + e.message, cls: "failline" }]);
+        clearInterval(phaseTimer); clearPhase(); stagesClear(); stagesRun(plan?.failNodes || [], "fail"); stagesFade();
+        if (btn) btn.classList.remove("running"); lock(false); return;
+      }
     }
     if (!started || started.error || !started.runId) {
       live.finish("FAILED", 0, [{ text: "failed to start: " + (started?.error || "no run id"), cls: "failline" }]);
-      clearInterval(phaseTimer); clearPhase(); stagesRun(plan?.failNodes || [], "fail"); stagesFade();
+      clearInterval(phaseTimer); clearPhase(); stagesClear(); stagesRun(plan?.failNodes || [], "fail"); stagesFade();
       if (btn) btn.classList.remove("running"); lock(false); return;
     }
     live.url = started.url;
@@ -1124,9 +1178,8 @@ function run(label, body, plan, btn) {
                 setPhase(["connect", "pg", "rw", "sr"], ["e6"]);
                 stagesRun(["connect", "pg", "rw", "sr"], "running");
                 narrate("4");
-                stagesRun(plan.doneNodes || ["sync", "connect", "pg", "rw", "sr"], "done");
-                badgeTimer = setTimeout(stagesFade, 4500);
-                phaseTimer = setTimeout(landScene, 4600);
+                // the readers stay "working" until the run actually finishes —
+                // no done pills, no landing: the terminal branch owns both
               }, 5200));
             }
             if (chunk) live.note(`chunk ${chunk[1]}/${chunk[2]} · ${chunk[3]} events so far`);
@@ -1146,6 +1199,10 @@ function run(label, body, plan, btn) {
       else live.update(st.status, st.seconds, runSubs && runSubs.length ? runSubs : undefined);
       if (done) {
         clearInterval(phaseTimer);
+        // the card just moved to history — nothing scheduled may narrate after
+        // it: pending delivery timers would re-light nodes post-completion
+        for (const t of downTimers) clearTimeout(t);
+        downTimers = [];
         const ok = st.status === "SUCCESS";
         if (btn) btn.classList.remove("running");
         lock(false);
@@ -1160,29 +1217,27 @@ function run(label, body, plan, btn) {
               phaseTimer = setTimeout(walkStep, 1500);
             } else {
               landScene();
+              stagesClear();
               stagesRun(plan.doneNodes || plan.doneWalk[plan.doneWalk.length - 1].nodes, "done");
-              badgeTimer = setTimeout(stagesFade, 4500);
+              badgeTimer = setTimeout(stagesFade, 1300);
             }
           };
           walkStep();
-        } else if (phases && ok && downstreamStarted) {
-          // the delivery steps were already scheduled during production —
-          // the last one lands the done badges itself
         } else if (phases) {
-          for (const t of downTimers) clearTimeout(t);
           if (!ok && plan.failStep !== undefined) {
             const fp = plan.phases[0];
             setPhase(plan.failNodes || [], plan.failEdges || []);
           }
+          stagesClear();
           stagesRun(ok ? (plan.doneNodes || plan.phases[0].nodes) : (plan.failNodes || plan.phases[0].nodes), ok ? "done" : "fail");
-          badgeTimer = setTimeout(stagesFade, 4500);
-          phaseTimer = setTimeout(landScene, 4600);
+          // a brief acknowledgment — the card is already in history
+          badgeTimer = setTimeout(stagesFade, 1300);
+          phaseTimer = setTimeout(landScene, 1500);
         }
         // the landing backstop: whichever branch ran (or whose scheduled landing
         // a later clear killed), the narration card closes and the scene lands —
-        // the vended sync can finish before its own 5.2s delivery timer fires,
-        // and nothing else owned the landing then
-        phaseTimer = setTimeout(landScene, downstreamStarted ? 10400 : 4800);
+        // it must outlive the doneWalk's 1.5s-per-step tail
+        phaseTimer = setTimeout(landScene, 6000);
         return;
       }
       await new Promise((r) => setTimeout(r, 2000));

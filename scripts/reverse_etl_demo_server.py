@@ -65,6 +65,11 @@ _COSTED_RUNS: set[str] = set()
 # the same runs. Cleared by a reset launch, with the cost total.
 OPS_LOG: list[dict] = []
 _RUN_LABELS: dict[str, str] = {}
+# Runs launched but not yet seen terminal — the page re-attaches to them on
+# load (a hard refresh mid-run must not orphan the live card), and their
+# terminal status is reconciled through /api/operations so the cost still
+# lands in the session total even if the page that launched them went away.
+_ACTIVE_RUNS: dict[str, dict] = {}
 MARKETS = ("cy", "gr", "ro")
 # The publish asset is ONE partitioned fan-out instance (unverified_customers, the
 # three variant-A notebooks as one defs.yaml): a market maps to its company's exact
@@ -234,6 +239,7 @@ def launch(
         SESSION_COST["cluster"] = 0.0
         _COSTED_RUNS.clear()
         OPS_LOG.clear()
+        _ACTIVE_RUNS.clear()
     result = _launch_run(params, _retried)
     if result.get("runId"):
         if action == "sync":
@@ -243,6 +249,7 @@ def launch(
         else:
             label = action.capitalize()
         _RUN_LABELS[result["runId"]] = label
+        _ACTIVE_RUNS[result["runId"]] = {"label": label, "url": result.get("url") or f"{DAGSTER_URL}/runs/{result['runId']}"}
     return result
 
 
@@ -438,6 +445,7 @@ def run_status(run_id: str) -> dict:
     # the ROUNDED per-run values, so the cards' costs sum exactly to it.
     if out["status"] in ("SUCCESS", "FAILURE", "CANCELED") and run_id not in _COSTED_RUNS:
         _COSTED_RUNS.add(run_id)
+        _ACTIVE_RUNS.pop(run_id, None)
         SESSION_COST["warehouse"] += round(warehouse, 2)
         SESSION_COST["cluster"] += round(cluster, 2)
         OPS_LOG.insert(0, {
@@ -939,7 +947,20 @@ class Handler(BaseHTTPRequestHandler):
             if m := re.fullmatch(r"/api/run/([^/]+)", self.path):
                 return self._json(200, run_status(m.group(1)))
             if self.path == "/api/operations":
-                return self._json(200, {"operations": OPS_LOG, "session_cost": dict(SESSION_COST)})
+                # reconcile the in-flight registry: terminal runs leave it here
+                # (run_status records them into the history/cost), still-running
+                # ones come back as `active` so a reloaded page can re-attach
+                active = None
+                for run_id in list(_ACTIVE_RUNS):
+                    try:
+                        st = run_status(run_id)
+                    except Exception:
+                        continue   # a Dagster hiccup must not break the history
+                    if st["status"] in ("SUCCESS", "FAILURE", "CANCELED"):
+                        _ACTIVE_RUNS.pop(run_id, None)
+                    else:
+                        active = {"runId": run_id, **_ACTIVE_RUNS[run_id]}
+                return self._json(200, {"operations": OPS_LOG, "session_cost": dict(SESSION_COST), "active": active})
             if m := re.fullmatch(r"/api/check/jobotron/(topics|postgres)", self.path.split("?")[0]):
                 market = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query).get("market", [""])[0]
                 check = check_jobotron_topics if m.group(1) == "topics" else check_jobotron_postgres
