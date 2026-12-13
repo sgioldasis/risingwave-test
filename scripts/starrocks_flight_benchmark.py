@@ -10,7 +10,7 @@ Two benchmarks, both sides consuming identically (streamed, row-by-row) so
 the comparison is transfer + conversion, not client-side materialization:
 
 1. Full pull of the 420k-row federated Delta source
-   (databricks_uc.sr_poc_vented_test2.reverse_etl_delta_source, read
+   (databricks_uc.sr_poc_vented_test2.reverse_etl_avro_source, read
    through UniForm's Iceberg REST) — the zero-copy story.
 2. Single-key point lookups against an internal Primary Key table
    (flight_bench.bench_txn, created and seeded idempotently) — the dashboard
@@ -28,7 +28,12 @@ import pymysql
 import pymysql.cursors
 import adbc_driver_flightsql.dbapi as flight_sql
 
-FEDERATED_TABLE = "databricks_uc.sr_poc_vented_test2.reverse_etl_delta_source"
+# The avro source: a UniForm sibling in the same schema. The delta source left
+# the databricks_uc catalog on 2026-12-13 (it became the plain-Delta
+# vended-credential trial — the sync reads it with delta-rs over a per-run
+# vended SAS), so the in-place benchmark reads the sibling that is still in
+# the catalog. Bulk-load the avro source for volume if the pull is too easy.
+FEDERATED_TABLE = "databricks_uc.sr_poc_vented_test2.reverse_etl_avro_source"
 BENCH_DB = "flight_bench"
 BENCH_TABLE = "flight_bench.bench_txn"
 BENCH_ROWS = 10_000

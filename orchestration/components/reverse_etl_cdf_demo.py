@@ -47,6 +47,12 @@ class SyncAttributes(dg.Model):
     # same CDF rows via table_changes() on the warehouse — no storage access at all;
     # the option-b engine, see the library's core/databricks_sql_reader.py).
     read_engine: str | None = None
+    # How the delta-rs engine authenticates against the source's storage:
+    # "service_principal" (default, the env SP's client credentials) or "vended"
+    # (UC vends a short-lived, table-scoped read credential per run — no storage
+    # identity presented anywhere, zero DBUs; the source must not be a
+    # catalogManaged table). The SQL engine ignores this: it never touches storage.
+    storage_credential: str | None = None
     # False creates the source table as plain Delta (Change Data Feed only, no
     # UniForm/Iceberg) — see the delta sync's defs.yaml.
     uniform: bool | None = None
@@ -165,7 +171,7 @@ class ReverseEtlCdfDemo(dg.Component, dg.Model, dg.Resolvable):
         overrides.update(
             {
                 field: getattr(self.sync, field)
-                for field in ("uniform", "propagate_drops", "encoding", "schema_registry_url", "state_backend", "state_path", "state_schema", "state_catalog", "read_engine")
+                for field in ("uniform", "propagate_drops", "encoding", "schema_registry_url", "state_backend", "state_path", "state_schema", "state_catalog", "read_engine", "storage_credential")
                 if getattr(self.sync, field) is not None
             }
         )

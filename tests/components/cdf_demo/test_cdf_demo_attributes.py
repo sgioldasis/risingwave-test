@@ -176,6 +176,7 @@ OVERRIDES = {
     "targets__duckdb_target_path": "/tmp/demo/target.duckdb",
     "targets__starrocks_table": "reverse_etl_delta_target",
     "sync__read_engine": "databricks_sql",
+    "sync__storage_credential": "vended",
 }
 
 

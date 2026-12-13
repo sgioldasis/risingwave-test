@@ -1,11 +1,17 @@
-# The plain-Delta trial: the same pipeline and data as the avro sync, but the source
-# table is created WITHOUT UniForm (no Iceberg compat) — Change Data Feed plus
-# column mapping only (column mapping is not a UniForm feature; it is what lets
-# Delta take DROP COLUMN, so the drop-propagation demo works here too). It shows
-# the sync is UniForm-agnostic end to end. The trade-off is visible in StarRocks:
-# `reverse_etl_delta_source` does NOT appear in the databricks_uc catalog there,
-# because that reads tables through UniForm's Iceberg metadata. See
-# docs/poc/REVERSE_ETL_CODE_WALKTHROUGH.md and docs/poc/REVERSE_ETL_DBU_COST_NOTES.md.
+# The zero-DBU, no-storage-identity trial: the same pipeline and data as the avro
+# sync, but the source table is created WITHOUT UniForm (no Iceberg compat) — Change
+# Data Feed plus column mapping only (column mapping is not a UniForm feature; it is
+# what lets Delta take DROP COLUMN, so the drop-propagation demo works here too) — and
+# the sync reads it with delta-rs under a PER-RUN VENDED credential (UC's temporary
+# table credentials: a user-delegation SAS scoped to the table's own path; no storage
+# identity is presented anywhere, and the run costs zero DBUs). Vending requires the
+# source to be plain Delta: a catalogManaged table's reads must honor the catalog's
+# max version, which the deltalake binding does not expose (delta-io/delta-rs#4549).
+# The trade-off is visible in StarRocks: `reverse_etl_delta_source` does NOT appear in
+# the databricks_uc catalog there, because that reads tables through UniForm's Iceberg
+# metadata — the in-place SR reads live on the other four sources. See
+# docs/poc/REVERSE_ETL_CODE_WALKTHROUGH.md, docs/poc/REVERSE_ETL_DBU_COST_NOTES.md and
+# notebooklm/reverse_etl_technical_design.md.
 type: orchestration.components.reverse_etl_cdf_demo.ReverseEtlCdfDemo
 
 attributes:
@@ -32,12 +38,23 @@ attributes:
     # sync_name, and a shared watermark would advance against this demo's runs.
     state_schema: sr_poc_vented_test2
     state_backend: iceberg
-    read_engine: databricks_sql
+    # Zero-DBU with no storage identity: delta-rs reads the source's changes over
+    # storage with a per-run vended credential (UC's temporary table credentials —
+    # a user-delegation SAS scoped to the table's own path; the sync presents no
+    # storage identity anywhere). Requires the source to be PLAIN Delta: a
+    # catalogManaged table's reads must honor the catalog's max version, which the
+    # deltalake binding does not expose (upstream delta-io/delta-rs#4549) — hence
+    # uniform: false below. The trade: reverse_etl_delta_source does NOT appear in
+    # StarRocks' databricks_uc catalog (that reads UniForm's Iceberg metadata), so
+    # the in-place SR reads live on the other four sources.
+    read_engine: delta_rss
+    storage_credential: vended
     kafka_topic: reverse_etl_delta_topic
-    # UniForm is required since the vendable-schema migration (2026-12-11): every
-    # demo source must carry an Iceberg face for the StarRocks federation to read
-    # it through databricks_uc — the old "plain Delta contrast" is superseded.
-    uniform: true
+    # Plain Delta (CDF + column mapping, no UniForm/Iceberg face): the vended
+    # delta-rs engine's requirement. Column mapping is NOT a UniForm feature —
+    # it is what lets Delta take DROP COLUMN and renames, so the propagation
+    # demo works here too.
+    uniform: false
     # Avro here too, so the registry flow is exercised against a plain-Delta
     # source (one <topic>-key and <topic>-value subject in the staging registry).
     encoding: avro

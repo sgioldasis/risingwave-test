@@ -5,7 +5,12 @@ reusable sync component (decoupling plan step 4): a team pointing the sync at an
 existing table brings their own table and their own state, and gets neither asset.
 """
 
+import time
+
 from dagster import AssetExecutionContext, AssetKey, MetadataValue, asset
+from deltalake import DeltaTable
+from kaizen_dagster_reverse_etl.core import delta_reader
+from kaizen_dagster_reverse_etl.core.connections import DatabricksApi as LibraryDatabricks
 from kaizen_dagster_reverse_etl.core.state import delta_state_ddl, iceberg_state_ddl
 
 from . import reverse_etl_connections as connections
@@ -56,10 +61,11 @@ def build_table_setup_asset(cfg: ReverseEtlSyncConfig):
             )
             ready = f"{cfg.source_fqn} ready (CDF + UniForm Iceberg enabled)"
         else:
-            # The non-UniForm path, kept for deployments that opt out (no demo
-            # sync uses it since 2026-12-11: StarRocks's databricks_uc catalog
-            # needs UniForm's Iceberg metadata, so every demo source enables
-            # it). Column mapping is on anyway — it is NOT a UniForm feature,
+            # The non-UniForm path: plain Delta for delta-rs readers (since
+            # 2026-12-13 the delta sync uses it for the zero-DBU vended-credential
+            # trial; the trade is that StarRocks's databricks_uc catalog — which
+            # reads UniForm's Iceberg metadata — does not see the table). Column
+            # mapping is on anyway — it is NOT a UniForm feature,
             # and without it Delta refuses DROP COLUMN (and renames) outright,
             # which the drop-propagation demo needs. Note: such a table will
             # NOT appear in StarRocks' databricks_uc catalog. Deletion vectors
@@ -86,6 +92,53 @@ def build_table_setup_asset(cfg: ReverseEtlSyncConfig):
         )
         """,
             )
+            if not cfg.uniform:
+                # UC auto-upgrades managed tables on its own (vended-capable)
+                # storage to catalogManaged the moment they are created — and a
+                # catalogManaged table is unreadable by delta-rs: its reads must
+                # honor the catalog's max catalog version, which the deltalake
+                # binding does not expose (delta-io/delta-rs#4549). Dropping the
+                # feature right after the CREATE reverts the auto-upgrade;
+                # verified live (2026-12-13): the drop sticks — UC does not
+                # re-upgrade on later DML — and vended reads work from then on.
+                # Best-effort: a table without the feature fails the ALTER
+                # harmlessly (the external-table escape needs a CREATE EXTERNAL
+                # TABLE grant the SP does not have; this needs no infra).
+                dropped = False
+                try:
+                    databricks.run_sql(token, f"ALTER TABLE {cfg.source_fqn} DROP FEATURE catalogManaged")
+                    dropped = True
+                    context.log.info(f"Dropped catalogManaged from {cfg.source_fqn} (UC's auto-upgrade at CREATE would block delta-rs)")
+                except Exception as exc:
+                    context.log.info(f"{cfg.source_fqn} carries no catalogManaged feature; nothing to drop ({type(exc).__name__})")
+                if dropped:
+                    # The removal commits through UC and reaches the Delta log
+                    # through UC's asynchronous publication — measured live
+                    # (2026-12-13): ~2s. Until it lands, the log head still
+                    # carries catalogManaged and the deltalake binding refuses
+                    # to load it (delta-io/delta-rs#4549), so a sync started in
+                    # that window fails at its first read. Poll until delta-rs
+                    # loads the head — with the sync's OWN read path, a vended
+                    # credential plus the delta-rs open: pyarrow's
+                    # AzureFileSystem cannot parse the vended container's
+                    # `container@account` path form, so the SP-options probe
+                    # fails a healthy table forever (that false timeout cost a
+                    # setup run before this was found).
+                    library_databricks = LibraryDatabricks(databricks.workspace_url)
+                    deadline = time.monotonic() + 120
+                    while True:
+                        try:
+                            probe_credential = library_databricks.vended_read_credential(token, cfg.source_fqn)
+                            delta_reader.set_vended_credential(
+                                {"account_name": probe_credential["account_name"], "sas_token": probe_credential["sas_token"]}
+                            )
+                            DeltaTable(probe_credential["location"], storage_options=delta_reader._options(probe_credential["location"])).version()
+                            context.log.info(f"{cfg.source_fqn}: catalogManaged removal published to the Delta log (delta-rs loads the head)")
+                            break
+                        except Exception as exc:
+                            if time.monotonic() > deadline:
+                                raise RuntimeError(f"{cfg.source_fqn}: the catalogManaged removal was not published to the Delta log within 120s ({type(exc).__name__})") from None
+                            time.sleep(5)
             context.log.info(ready)
         else:
             # No source_columns: an existing table. Never create it from the key alone;
@@ -115,10 +168,23 @@ def build_table_setup_asset(cfg: ReverseEtlSyncConfig):
             # warehouse statements (the UC REST catalog returns 403 for external table
             # creation), then unlocked for external writers by dropping catalogManaged.
             # The sync itself reads/writes it through pyiceberg with vended credentials —
-            # no direct storage identity anywhere. IF NOT EXISTS + the idempotent DROP
-            # FEATURE keep re-runs green.
-            for statement in iceberg_state_ddl(cfg.state_fqn).split(";\n"):
-                databricks.run_sql(token, statement)
+            # no direct storage identity anywhere. The library's DDL is one-time-setup
+            # (a bare CREATE TABLE); the demo patches it for re-runs: IF NOT EXISTS on
+            # the create, and the unlock ALTER tolerated when the feature is already
+            # absent (DROP FEATURE has no IF EXISTS) — together those keep re-runs green.
+            state_ddl = iceberg_state_ddl(cfg.state_fqn).replace(
+                f"CREATE TABLE {cfg.state_fqn} (",
+                f"CREATE TABLE IF NOT EXISTS {cfg.state_fqn} (",
+                1,
+            )
+            for statement in state_ddl.split(";\n"):
+                try:
+                    databricks.run_sql(token, statement)
+                except Exception as exc:
+                    if "DROP FEATURE" in statement:
+                        context.log.info(f"{cfg.state_fqn}: catalogManaged already absent; unlock ALTER skipped ({type(exc).__name__})")
+                    else:
+                        raise
             state_desc = f"{cfg.state_fqn} (Iceberg, read and written by pyiceberg over vended credentials)"
         else:
             PostgresSyncState(postgres, cfg.state_table).create()

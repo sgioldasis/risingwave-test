@@ -26,7 +26,9 @@ try:
 except ImportError as e:
     sys.exit(f"missing dependency: {e.name} — pip install adbc-driver-flightsql duckdb")
 
-FEDERATED_TABLE = "databricks_uc.sr_poc_vented_test2.reverse_etl_delta_source"
+# The avro source: a UniForm sibling still in the databricks_uc catalog. The
+# delta source left it on 2026-12-13 (the plain-Delta vended-credential trial).
+FEDERATED_TABLE = "databricks_uc.sr_poc_vented_test2.reverse_etl_avro_source"
 
 
 def flight_uri() -> str:
@@ -82,7 +84,7 @@ def main() -> None:
     auth = base64.b64encode(b"root:").decode()
     print(
         """
-Two engines, one Arrow wire. StarRocks reads the Databricks Delta source
+Two engines, one Arrow wire. StarRocks reads the Databricks source
 in place through its databricks_uc catalog (UniForm's Iceberg REST over UC --
 reads ADLS directly, zero DBU, no warehouse spun up) and streams
 the result as COLUMNAR Arrow record batches over Flight SQL. DuckDB then
