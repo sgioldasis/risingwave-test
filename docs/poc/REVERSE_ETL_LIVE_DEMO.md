@@ -65,13 +65,15 @@ backends, Kafka production, targets — see [`REVERSE_ETL_CODE_WALKTHROUGH.md`](
 The same walkthrough exists as a 3D scene, [`reverse_etl_3d.html`](reverse_etl_3d.html) (served at `/3d`):
 the pipeline as physical nodes, data particles flowing the real paths while a run narrates, and the same
 ops panel (Running / Session cost / History). A hard refresh mid-run is safe there: the demo server tracks
-every launched run, and the page re-attaches to the in-flight one on load (its card, cost and history all
-live server-side, so they survive any reload; a reset clears them with the cost total).
+every launched run, and the page re-attaches to the in-flight one on load — including a mid-flight Reset-and-set-up,
+which it re-chains so the reset's setup still finishes (card, cost and history all live server-side, so they
+survive any reload; a reset clears them with the cost total).
 
 To run the steps from the page, start `./bin/3_run_reverse_etl_demo.sh` and open `http://localhost:4002/?sync=avro`.
-The script starts the demo's containers **and** the StarRocks serving stack (FE + CN, catalog init, and the
-`hms` container for the Delta federation), waiting for both Dagster and StarRocks to be fully ready before
-serving — so every button works from the first click.
+The script starts exactly the containers the demo touches — the Dagster stack, the local Redpanda (only the
+Kafka-connect worker's internal topics; the connector's consumer reads the staging cluster), and the StarRocks
+serving stack (FE + CN, one-shot catalog init, CloudBeaver) — and waits for Dagster and StarRocks **in parallel**
+before serving, so every button works from the first click.
 If buttons fail with "Dagster's code server is unreachable" (typical after the Mac slept with the stack up —
 the code server kills itself when heartbeats stop), run `docker compose restart dagster-webserver dagster-daemon`
 and click again.
@@ -80,9 +82,11 @@ edits in `scripts/reverse_etl_demo_server.py`, kill the process and start nothin
 instance silently splits the port into an IPv6 and an IPv4 server, each with its own in-memory history.
 (`cdf`, `orders` and `delta` work too — the page's top-bar table selector switches sync live and updates the
 URL, so `?sync=` is only needed for the first load). Step 1 makes an insert, update, delete, column add or
-column drop in Databricks, steps 2 to 5 and 8 run the sync
-(one Dagster run, so they cannot be launched separately), and steps 6 and 7 only check Kafka Connect, RisingWave and
-Postgres. The Reset and set up button at the top chains **three** runs: the reset job, the setup job (create
+column drop in Databricks, steps 2 to 5 and 8 run the sync — one Dagster run, so they cannot be launched
+separately, on the named `reverse_etl_<sync>_sync_job` (in-process: no per-step subprocess re-imports, roughly
+4× faster than the old default; it runs the topic asset first, so a topic deleted on the staging cluster
+self-heals on the next sync — missing source/state tables still need a reset-and-set-up) — and steps 6 and 7
+only check Kafka Connect, RisingWave and Postgres. The Reset and set up button at the top chains **three** runs: the reset job, the setup job (create
 tables and topic → a baseline sync → RisingWave → sink → seed rows — the setup's own sync intentionally runs
 *before* the seeds are inserted, baselining the watermark on the fresh table), and a **first data sync** whose
 job is to land those seeded rows in RisingWave and Postgres. After it, you are at a fully synced steady state.
@@ -369,7 +373,9 @@ a scalar subquery, so repeated loads append after the last bulk row and the op w
 per-commit ceiling is the point: with `REVERSE_ETL_CDF_CHUNK_VERSIONS=1` the sync reads one commit per chunk, and
 ~100k rows is the proven driver ceiling — a 1M-row *single commit* OOMs the run worker. The total is only bounded
 by the input cap (10,000,000). This is the load behind the stress numbers: a sync afterwards processes 1,000,000
-events in ~2 minutes (10 read chunks of 100k rows, single Kafka flush, both targets converging).
+events in ~2 minutes (10 read chunks of 100k rows, single Kafka flush, both targets converging). After a fresh
+reset-and-set-up the first sync also carries the seed's 5 events (three inserts, an update, a delete — the setup
+baselines before seeding on purpose), so a 110,000-row bulk lands as 110,005.
 
 Two requirements are already wired: the commits need `REVERSE_ETL_CDF_CHUNK_VERSIONS=1` (set in `.env` — the
 default 10 would collect up to 1M rows in one read chunk and the sync would be OOM-killed; the op logs a warning

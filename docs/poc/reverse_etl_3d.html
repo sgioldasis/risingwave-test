@@ -56,13 +56,23 @@
   #rail { position: fixed; top: 52px; left: 0; bottom: 0; width: 292px; z-index: 3; overflow-y: auto;
     background: linear-gradient(90deg, #000000a8, #00000020 80%, transparent);
     padding: 10px 16px 24px; scrollbar-width: thin; }
+  /* a little air between the stacked controls */
+  #rail button, #rail select { margin-bottom: 5px; }
   .sgroup { margin: 14px 0; }
   .slabel { font-size: 10.5px; letter-spacing: .14em; color: var(--muted); text-transform: uppercase; margin-bottom: 6px; }
-  select, button, input { width: 100%; background: var(--card); color: var(--text); border: 1px solid var(--card-border);
-    border-radius: 8px; padding: 8px 10px; font: inherit; }
+  /* the rail controls wear the ops cards' notification glass, so the page has
+     one material; amber = attention (hover glow, focus ring, running pulse) */
+  select, button, input { width: 100%; color: var(--text);
+    background: linear-gradient(180deg, rgba(72, 72, 76, 0.75), rgba(54, 54, 58, 0.7));
+    -webkit-backdrop-filter: blur(18px) saturate(1.4);
+    backdrop-filter: blur(18px) saturate(1.4);
+    border: 1px solid rgba(255, 255, 255, 0.16); border-radius: 10px;
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.07);
+    padding: 8px 10px; font: inherit; }
   select:focus, button:focus, input:focus { outline: 1px solid var(--active); }
-  button { cursor: pointer; transition: border-color .2s, background .2s; }
-  button:hover:not(:disabled) { border-color: var(--active); }
+  button { cursor: pointer; transition: border-color .2s, box-shadow .2s, filter .2s; }
+  button:hover:not(:disabled) { border-color: rgba(239, 159, 39, 0.7); filter: brightness(1.12);
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.07), 0 0 16px 0 rgba(239, 159, 39, 0.28); }
   button:disabled { opacity: .45; cursor: default; }
   button.danger { border-color: #7a3b1f; color: #f5c4b3; }
   button.running::before { content: ""; display: inline-block; width: 10px; height: 10px;
@@ -204,26 +214,22 @@
   <div class="sgroup">
     <div class="slabel">Pipeline</div>
     <button id="act-sync">Run sync (steps 2.1 – 2.5)</button>
-    <p class="hint" id="sync-hint">The sync asks UC for the source's latest version (delta-rs reads the Delta log head — an idle run costs nothing), reads the new commits with delta-rs over storage under a PER-RUN VENDED credential (UC's temporary table credentials: a user-delegation SAS scoped to the table's own path — no storage identity presented, zero DBU), produces the events, then moves the watermark with a pyiceberg append into its UC Iceberg state table. The other four syncs read the same CDF through the SQL warehouse's table_changes instead (they are UniForm tables, so delta-rs cannot read them — and their warehouse cost is the price of StarRocks reading them in place).</p>
+    <p class="hint" id="sync-hint">Zero-DBU vended reads of the new commits, fanned out to all three targets.</p>
   </div>
   <div class="sgroup">
     <div class="slabel">Inspect</div>
+    <button id="act-postgres">Show Postgres rows</button>
     <button id="act-schema">Schemas in Apicurio</button>
     <button id="act-readers">Check readers</button>
-    <button id="act-postgres">Show Postgres rows</button>
     <button id="act-starrocks">StarRocks &amp; MV rewrite</button>
-    <button id="act-federation">StarRocks reads Delta in place</button>
+    <button id="act-federation">StarRocks reads Databricks</button>
     <button id="act-flight">Flight vs MySQL benchmark</button>
     <button id="act-duckdb">DuckDB over Flight</button>
   </div>
   <div class="sgroup">
     <div class="slabel">Demo</div>
     <button id="do-rebuild" class="danger">Reset and set up</button>
-    <p class="hint" id="reset-hint">Drops the source table and this sync's UC Iceberg state table, clears its watermark rows, drops the topic, the connector and the targets (RisingWave, Postgres, StarRocks), then recreates them and runs the first sync. Other syncs' watermarks are untouched — every watermark is keyed by sync name.</p>
-  </div>
-  <div class="sgroup">
-    <div class="slabel">Session cost</div>
-    <p class="hint" id="cost-total" style="display: none"></p>
+    <p class="hint" id="reset-hint">Drops and recreates everything for this sync — other syncs' watermarks are untouched.</p>
   </div>
 </aside>
 
@@ -828,7 +834,7 @@ renderer.domElement.addEventListener("click", () => {
 });
 function showInfo(step) {
   $("info").style.display = "block";
-  $("info").querySelector("h2").innerHTML = `<span class="num">${step.num}</span>${step.t}`;
+  $("info").querySelector("h2").innerHTML = (step.num ? `<span class="num">${step.num}</span>` : "") + step.t;
   $("info").querySelector("p").innerHTML = step.d;
 }
 const stepByNum = (num) => STEPS.find((s) => s.num === num);
@@ -927,7 +933,7 @@ const live = {
       `<div class="lr-meta">${seconds}s <a href="${this.url}" target="_blank">Open in Dagster</a></div>` +
       (this.noteText ? `<span class="lr-sub">${this.noteText}</span>` : "") +
       withoutCost(this.subs).map((s) => `<span class="lr-sub ${s.cls || ""}${s.mono ? " mono" : ""}">${s.text}</span>`).join("");
-    const list = $("op-list");
+const list = $("op-list");
     const empty = list.querySelector(".op-empty");
     if (empty) empty.remove();
     list.prepend(row);
@@ -1009,6 +1015,23 @@ function renderSession(sc) {
   try {
     const d = await get("/api/operations");
     renderSession(d.session_cost);
+    // a run in flight at page load re-attaches FIRST — before the history
+    // rendering, which must not be able to swallow the adoption
+    try {
+      if (d.active) {
+        const label = d.active.label || "";
+        if (/^(Sync|Bulk insert|Change )/.test(label)) {
+          const plan = label.startsWith("Sync") ? SYNC_PLAN : CHANGE_PLAN;
+          run(label, null, plan, null, d.active);
+        } else if (/^(Reset|Setup)$/i.test(label)) {
+          // a Reset-and-set-up chain mid-flight: adopt the running action and
+          // finish the chain — a reset still owes its setup
+          const action = label.toLowerCase();
+          const actions = action === "reset" ? ["reset", "setup"] : ["setup"];
+          runRebuildChain(actions, { runId: d.active.runId, url: d.active.url });
+        }
+      }
+    } catch (e) { console.error("run adoption failed:", e); }
     const list = $("op-list");
     for (const op of (d.operations || []).slice(0, 20)) {
       const subs = [];
@@ -1030,13 +1053,6 @@ function renderSession(sc) {
       const empty = list.querySelector(".op-empty");
       if (empty) empty.remove();
       list.appendChild(row);
-    }
-    // a run that was in flight when the page was (hard-)refreshed: re-attach
-    // the live card to it so it can't be orphaned — the server reports it as
-    // `active` and its terminal status lands in the history either way
-    if (d.active && /^(Sync|Bulk insert|Change )/.test(d.active.label)) {
-      const plan = d.active.label.startsWith("Sync") ? SYNC_PLAN : CHANGE_PLAN;
-      run(d.active.label, null, plan, null, d.active);
     }
   } catch { /* the history is best-effort */ }
 })();
@@ -1280,14 +1296,24 @@ $("act-change").onclick = () => {
 $("act-sync").onclick = () => run(
   "Sync", { sync: SYNC, action: "sync" }, SYNC_PLAN, $("act-sync")
 );
-$("do-rebuild").onclick = async () => {
+async function runRebuildChain(actions, adopt = null) {
+  // The Reset and set up chain — and the mid-run-refresh adoption path: when
+  // `adopt` carries a runId, the first action's run is already in flight (the
+  // page that launched it was refreshed), so poll it instead of launching,
+  // then continue with the remaining actions.
   if (busy) return;
   lock(true);
   try {
-    for (const action of ["reset", "setup"]) {
+    for (let i = 0; i < actions.length; i++) {
+      const action = actions[i];
       live.begin(`Reset and set up · ${action}`, "");
-      const started = await post({ sync: SYNC, action });
-      if (started.error || !started.runId) { live.finish("FAILED", 0, [{ text: started.error || "no run id", cls: "failline" }]); lock(false); return; }
+      let started;
+      if (i === 0 && adopt) {
+        started = { runId: adopt.runId, url: adopt.url || "" };
+      } else {
+        started = await post({ sync: SYNC, action });
+        if (started.error || !started.runId) { live.finish("FAILED", 0, [{ text: started.error || "no run id", cls: "failline" }]); lock(false); return; }
+      }
       live.url = started.url;
       let st;
       do {
@@ -1306,7 +1332,8 @@ $("do-rebuild").onclick = async () => {
     live.finish("FAILED", 0, [{ text: e.message, cls: "failline" }]);
   }
   lock(false);
-};
+}
+$("do-rebuild").onclick = () => runRebuildChain(["reset", "setup"]);
 // The inspect cards speak the 2D page's conventions: a colored headline, sub
 // lines (mono for SQL/paths, strong for the load-bearing claims, tables for
 // rows) and honest failure copy — no JSON dumps.
@@ -1402,7 +1429,7 @@ function formatStarrocks(d) {
 function formatFederation(d) {
   if (d.error) return card("Federation check failed: " + d.error, [], false);
   const subs = [
-    { text: "This is the other read path — the one with no pipeline. The StarRocks & MV rewrite button demonstrates the serving path (sync → Kafka → Routine Load → PK table); this one shows the analyst path: a query engine pointed at the Databricks tables' storage, reading them in place through databricks_uc (UniForm's Iceberg REST over UC, vending credentials). Zero DBU, no warehouse, no lag." },
+    { text: "This is the other read path — the one with no pipeline. The StarRocks & MV rewrite button demonstrates the serving path (sync → Kafka → Routine Load → PK table); this one shows the analyst path: a query engine pointed at the Databricks tables' storage, reading them in place through databricks_uc (UniForm's Iceberg REST over UC, vending credentials). Zero DBU, no warehouse, no lag. The boundary: only the UniForm sources are readable in place — the delta sync's own source is plain Delta and is not in this catalog at all (the sync reads it with delta-rs over a vended credential instead)." },
     { text: "Detail source (" + (d.detail_source || "reverse_etl_avro_source") + ") location (from Unity Catalog):", strong: true },
     { text: d.location, mono: true },
     { text: "Query:", strong: true },
@@ -1424,7 +1451,7 @@ function formatFederation(d) {
     subs.push({ text: "Latest rows, read in place:", strong: true });
     subs.push({ table: { columns: cols, rows: d.latest } });
   }
-  return card("The sources — StarRocks reads them in place:", subs, true);
+  return card("The Databricks tables — StarRocks reads them in place:", subs, true);
 }
 
 function formatFlight(d) {
@@ -1468,13 +1495,13 @@ function formatDuckdb(d) {
   return card("DuckDB over Arrow Flight SQL — StarRocks " + d.version + ":", subs, true);
 }
 
-$("act-schema").onclick = () => inspect($("act-schema"), "/api/schema/" + SYNC, "2.3", formatSchema);
-$("act-readers").onclick = () => inspect($("act-readers"), "/api/check/" + SYNC + "/readers", "3", formatReaders);
-$("act-postgres").onclick = () => inspect($("act-postgres"), "/api/check/" + SYNC + "/postgres", "4", formatPostgres);
-$("act-starrocks").onclick = () => inspect($("act-starrocks"), "/api/check/" + SYNC + "/starrocks", "3", formatStarrocks);
-$("act-federation").onclick = () => inspect($("act-federation"), "/api/check/" + SYNC + "/federation", "0", formatFederation);
-$("act-flight").onclick = () => inspect($("act-flight"), "/api/check/" + SYNC + "/flight", "0", formatFlight);
-$("act-duckdb").onclick = () => inspect($("act-duckdb"), "/api/check/" + SYNC + "/duckdb", "0", formatDuckdb);
+$("act-schema").onclick = () => inspect($("act-schema"), "/api/schema/" + SYNC, null, formatSchema);
+$("act-readers").onclick = () => inspect($("act-readers"), "/api/check/" + SYNC + "/readers", null, formatReaders);
+$("act-postgres").onclick = () => inspect($("act-postgres"), "/api/check/" + SYNC + "/postgres", null, formatPostgres);
+$("act-starrocks").onclick = () => inspect($("act-starrocks"), "/api/check/" + SYNC + "/starrocks", null, formatStarrocks);
+$("act-federation").onclick = () => inspect($("act-federation"), "/api/check/" + SYNC + "/federation", null, formatFederation);
+$("act-flight").onclick = () => inspect($("act-flight"), "/api/check/" + SYNC + "/flight", null, formatFlight);
+$("act-duckdb").onclick = () => inspect($("act-duckdb"), "/api/check/" + SYNC + "/duckdb", null, formatDuckdb);
 
 
 // the sync selector: the demo server's sync list (same entries the 2D page offers)

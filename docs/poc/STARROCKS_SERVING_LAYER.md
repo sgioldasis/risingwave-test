@@ -763,7 +763,7 @@ cross-catalog unions do not (see the skill notes).
 > gone, along with `setup_delta_federation.py`, its bin runner and the tests.
 > The section below is kept as the record of how the in-place read worked and
 > what it taught (the SR quirks, the freshness contract); the demo page's
-> "StarRocks reads Delta in place" button now walks only the
+> "StarRocks reads Databricks" button now walks only the
 > `databricks_uc` + vending path — no self-healing, nothing to heal.
 
 A second, compute-free read path alongside §12's Kafka pipeline: StarRocks
@@ -879,7 +879,7 @@ then exact; the federation table is near-current within the refresh interval.
 
 ### In the demo UI (2026-11-09, later)
 
-The demo page's **"StarRocks reads Delta in place"** button
+The demo page's **"StarRocks reads Databricks"** button
 (`/api/check/<sync>/federation` in `scripts/reverse_etl_demo_server.py`,
 delta sync only) walks this chain live and self-heals every registration: it
 reads each source's current path from UC (cached for 30s — the five `databricks

@@ -187,15 +187,15 @@
     <div class="sgroup">
       <div class="slabel">Pipeline</div>
       <button id="act-sync">Run sync (steps 2.1 – 2.5)</button>
-      <p class="hint" id="sync-hint">The delta sync asks UC for the source's latest version (delta-rs reads the Delta log head — an idle run costs nothing), reads the new commits with delta-rs over storage under a PER-RUN VENDED credential (UC's temporary table credentials: a user-delegation SAS scoped to the table's own path — no storage identity presented, zero DBU), produces the events, then moves the watermark with a pyiceberg append into its UC Iceberg state table. The other four syncs read the same CDF through the SQL warehouse's table_changes instead (they are UniForm tables, so delta-rs cannot read them — and their warehouse cost is the price of StarRocks reading them in place).</p>
+      <p class="hint" id="sync-hint">Zero-DBU vended reads of the new commits, fanned out to all three targets.</p>
     </div>
     <div class="sgroup">
       <div class="slabel">Inspect</div>
+      <button id="act-postgres">Show Postgres rows</button>
       <button id="act-schema">Schemas in Apicurio</button>
       <button id="act-readers">Check readers</button>
-      <button id="act-postgres">Show Postgres rows</button>
       <button id="act-starrocks">StarRocks &amp; MV rewrite</button>
-      <button id="act-federation">StarRocks reads Delta in place</button>
+      <button id="act-federation">StarRocks reads Databricks</button>
       <button id="act-flight">Flight vs MySQL benchmark</button>
       <button id="act-duckdb">DuckDB over Flight</button>
       <p class="hint" id="fed-hint">The analyst path: no pipeline at all — StarRocks reaches the Databricks source through the <code>databricks_uc</code> catalog (UniForm's Iceberg REST over UC) and reads the table's Parquet files straight from ADLS. Zero compute, near-zero lag.</p>
@@ -203,7 +203,7 @@
     <div class="sgroup">
       <div class="slabel">Demo</div>
       <button id="do-rebuild" class="danger">Reset and set up</button>
-      <p class="hint" id="reset-hint">Drops the source table and this sync's UC Iceberg state table, clears its watermark rows, drops the topic, the connector and the targets (RisingWave, Postgres, StarRocks), then recreates them and runs the first sync. Other syncs' watermarks are untouched — every watermark is keyed by sync name.</p>
+      <p class="hint" id="reset-hint">Drops and recreates everything for this sync — other syncs' watermarks are untouched.</p>
     </div>
     <div class="sgroup">
       <div class="slabel">Session cost</div>
@@ -1013,12 +1013,12 @@ function setStateBackend(name) {
   if (legend) legend.textContent = isIceberg ? 'Targets' : 'Targets + state';
   const syncHint = $('sync-hint');
   if (syncHint) syncHint.textContent = isIceberg
-    ? 'The delta sync asks UC for the source's latest version (delta-rs reads the Delta log head — an idle run costs nothing), reads the new commits with delta-rs over storage under a PER-RUN VENDED credential (UC's temporary table credentials: a user-delegation SAS scoped to the table's own path — no storage identity presented, zero DBU), produces the events, then moves the watermark with a pyiceberg append into its UC Iceberg state table. The other four syncs read the same CDF through the SQL warehouse's table_changes instead (they are UniForm tables, so delta-rs cannot read them — and their warehouse cost is the price of StarRocks reading them in place).'
+    ? 'Zero-DBU vended reads of the new commits, fanned out to all three targets.'
     : 'delta-rs reads the versions after the watermark — produces the events, then moves the watermark with a plain Postgres write.';
   const resetHint = $('reset-hint');
   if (resetHint) resetHint.textContent = isIceberg
-    ? "Drops the source table, deletes this sync's watermark rows in its UC Iceberg state table, drops the topic, the connector and both targets, then recreates them and runs the first sync. Other syncs' watermarks are untouched — every watermark is keyed by sync name."
-    : "Drops the source table (and any legacy state table), clears this sync's watermark rows, drops the topic, the connector and both targets, then recreates them and runs the first sync. Other syncs' watermarks are untouched — the Postgres state table is shared and keyed by sync name.";
+    ? "Drops and recreates everything for this sync — other syncs' watermarks are untouched."
+    : "Drops and recreates everything for this sync — other syncs' watermarks are untouched.";
 }
 const syncSelect = $('sync-select');
 for (const [name, label] of Object.entries(SYNC_LABELS)) {

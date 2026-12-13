@@ -730,9 +730,13 @@ isolation for free, and the in-process setup job resets at every asset entry.
   body*. Same for pyspark/delta (not installed everywhere definitions load) and
   for the notebook job importing the component. Keep heavy or circular imports
   inside functions.
-- **Executor choice**: the setup job and the change job run `in_process` (fast,
-  shared session state); asset materializations (sync) run the default
-  multiprocess executor — which is also why the meter resets per step.
+- **Executor choice**: every demo job runs `in_process` (fast, shared session
+  state) — setup, change, reset, and since 2026-12-13 the sync itself
+  (`reverse_etl_<sync>_sync_job`, launched by the UI's Sync button and the
+  recovery's first syncs). The default multiprocess executor spawns a fresh
+  subprocess **per step** that re-imports dagster + the library (~15-27s on
+  this VM) before doing ~1s of work; in-process cut a no-op sync from ~89s to
+  ~26s. Which is also why the meter resets per asset entry, not per process.
 - **Laptop runs**: the `dagster` CLI loads `<CWD>/.env` and overrides real env —
   run from a neutral CWD with `PYTHONPATH=<repo>` (see [`REVERSE_ETL_LIVE_DEMO.md`](REVERSE_ETL_LIVE_DEMO.md)).
 - **The notebook** cannot import this repo; its widget defaults must be kept equal
