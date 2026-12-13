@@ -520,17 +520,18 @@ function stdMat(color, emissiveBase, rough) {
   });
 }
 
-function glassGem() {   // floating glass octahedron with cut-gem edges (sync + kafka connect)
-  const geo = new THREE.OctahedronGeometry(1.25, 0);
-  const mesh = new THREE.Mesh(geo, new THREE.MeshPhysicalMaterial({
-    color: 0xf4f6ff, metalness: 0, roughness: 0.05,
-    transmission: 1, thickness: 0.6, ior: 1.45,
-    emissive: 0x7a5af8, emissiveIntensity: 0.08,
-    clearcoat: 1, clearcoatRoughness: 0.06, flatShading: true,
+function glassSphere() {   // floating glass sphere (sync + kafka connect)
+  // alpha blending, not transmission: the transmission pass samples only opaque
+  // geometry, and on this near-black scene that is just black — the ball read as
+  // solid. Blended over the scene, the sphere shows the grid through it and the
+  // two directional lights give it the hot specular rim glass lives on.
+  return new THREE.Mesh(new THREE.SphereGeometry(1.05, 48, 32), new THREE.MeshPhysicalMaterial({
+    color: 0xf4f6ff, metalness: 0.1, roughness: 0.06,
+    transparent: true, opacity: 0.28,
+    emissive: 0x7a5af8, emissiveIntensity: 0.14,
+    clearcoat: 1, clearcoatRoughness: 0.06,
+    depthWrite: false,
   }));
-  mesh.add(new THREE.LineSegments(new THREE.EdgesGeometry(geo),
-    new THREE.LineBasicMaterial({ color: 0xd8cfff, transparent: true, opacity: 0.85 })));
-  return mesh;
 }
 
 function makeNode(id, node) {
@@ -545,8 +546,8 @@ function makeNode(id, node) {
     const body = id === "state" ? 0xc8a576 : 0x948e88;
     shape = new THREE.Mesh(new THREE.CylinderGeometry(0.8, 0.8, 1.5, 36), stdMat(body, 0.08, 0.55));
     y = 0.9; baseEmissive = 0.08;
-  } else if (node.shape === "core") {   // the sync: a floating glass gem
-    shape = glassGem();
+  } else if (node.shape === "core") {   // the sync: a floating glass sphere
+    shape = glassSphere();
     y = 1.7; baseEmissive = 0.08;
   } else if (node.shape === "ring") {   // kafka: a log — horizontal drum
     shape = new THREE.Mesh(new THREE.CylinderGeometry(0.62, 0.62, 1.9, 36), stdMat(color, 0.25, 0.4));
@@ -556,8 +557,8 @@ function makeNode(id, node) {
     // like its heaviest client (kafka connect)
     shape = new THREE.Mesh(new THREE.BoxGeometry(1.5, 1.5, 1.5), stdMat(0xde8a3a, 0.08, 0.45));
     y = 1.15; baseEmissive = 0.08;
-  } else if (node.shape === "box") {    // kafka connect: a glass gem, twin of the sync
-    shape = glassGem();
+  } else if (node.shape === "box") {    // kafka connect: a glass sphere, twin of the sync
+    shape = glassSphere();
     y = 1.7; baseEmissive = 0.08;
   } else {                              // column: target table drum
     shape = new THREE.Mesh(new THREE.CylinderGeometry(0.64, 0.7, 1.55, 36), stdMat(color, 0.08, 0.5));
@@ -595,8 +596,9 @@ for (const [id, node] of Object.entries(NODES)) makeNode(id, node);
 const curves = {};   // edge id -> CatmullRomCurve3
 
 // where an edge touches a node: the log takes events into its left cap and
-// out of the right one, tables take them on the crown, everything else mid-body
-function anchor(id, port, role) {
+// out of the right one, tables take them on the crown, everything else at the
+// sphere's surface facing the other end
+function anchor(id, port, role, other) {
   const n = NODES[id];
   const p = new THREE.Vector3(...n.pos);
   if (id === "kafka") {
@@ -606,15 +608,17 @@ function anchor(id, port, role) {
     p.y += 1.6;                                  // the crown of the drum
   } else if (n.shape === "cube") {
     p.y += 1.75;
-  } else {                                       // glass gems (sync + kafka connect):
-    p.y += 1.7;                                  // edges dive into the gem, meeting at its heart
-  }
+  } else {                                       // glass spheres (sync + kafka connect):
+    p.y += 1.7;                                  // the sphere's center, then out to its
+    const dir = new THREE.Vector3(...other.pos).sub(p).normalize();  // surface along the
+    p.add(dir.multiplyScalar(1.12));             // line to the other end — the glass
+  }                                              // hides anything left inside it
   return p;
 }
 
 for (const [eid, e] of Object.entries(EDGES)) {
-  const a = anchor(e.from, e.fromPort, "start");
-  const b = anchor(e.to, e.toPort, "end");
+  const a = anchor(e.from, e.fromPort, "start", NODES[e.to]);
+  const b = anchor(e.to, e.toPort, "end", NODES[e.from]);
   const mid = a.clone().add(b).multiplyScalar(0.5);
   mid.y += Math.min(e.arc, 0.8 + a.distanceTo(b) * 0.12);
   const c = new THREE.CatmullRomCurve3([a, mid, b]);
