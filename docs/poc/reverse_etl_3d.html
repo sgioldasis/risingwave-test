@@ -92,6 +92,12 @@
   .lr-card .lr-sub { display: block; color: var(--muted); font-size: 11.5px; margin-top: 4px; }
   .lr-card .lr-sub.strong { color: var(--text); font-weight: 600; }
   .lr-card .lr-sub.failline { color: var(--fail); }
+  .lr-card .lr-sub.costline { display: inline-block; margin-top: 6px; padding: 2px 9px; border-radius: 999px;
+    font-size: 10.5px; font-weight: 600; color: #d64545; background: rgba(214, 69, 69, 0.12); }
+  .lr-card .lr-sub.costline.zero { color: var(--ok); background: rgba(93, 202, 165, 0.13); }
+  #ops .costline { display: inline-block; margin-top: 2px; padding: 2px 9px; border-radius: 999px;
+    font-size: 11px; font-weight: 600; color: #d64545; background: rgba(214, 69, 69, 0.12); }
+  #ops .costline.zero { color: var(--ok); background: rgba(93, 202, 165, 0.13); }
   .lr-card .lr-sub.mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 10.5px;
     overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .lr-card.expandable { cursor: pointer; }
@@ -170,7 +176,7 @@
   <div class="sgroup">
     <div class="slabel">Pipeline</div>
     <button id="act-sync">Run sync (steps 2.1 – 2.5)</button>
-    <p class="hint" id="sync-hint">The sync probes the table version with DESCRIBE HISTORY on the SQL warehouse, reads the new commits with table_changes (ordered by commit version), produces the events, then moves the watermark with a pyiceberg append into its UC Iceberg state table — vended credentials, no storage identity. Cost: a handful of warehouse statements (the probe, a schema read, one `table_changes` per ≤10-version chunk), change-proportional.</p>
+    <p class="hint" id="sync-hint">The sync asks UC for the source's latest version (delta-rs reads the Delta log head — an idle run costs nothing), reads the new commits with delta-rs over storage under a PER-RUN VENDED credential (UC's temporary table credentials: a user-delegation SAS scoped to the table's own path — no storage identity presented, zero DBU), produces the events, then moves the watermark with a pyiceberg append into its UC Iceberg state table. The other four syncs read the same CDF through the SQL warehouse's table_changes instead (they are UniForm tables, so delta-rs cannot read them — and their warehouse cost is the price of StarRocks reading them in place).</p>
   </div>
   <div class="sgroup">
     <div class="slabel">Inspect</div>
@@ -227,7 +233,7 @@ const PALETTE = { coral: "#e07a3f", purple: "#9279f0", teal: "#1eb472", blue: "#
 
 // ── the pipeline graph: the same nodes and edges the 2D page narrates ─────────
 const NODES = {
-  src:     { label: "Source table",   sub: "Delta + Iceberg (UniForm)",  group: "coral",  pos: [-7.0, 0, 0],    shape: "slab",  step: 0 },
+  src:     { label: "Source table",   sub: "Plain Delta · CDF",  group: "coral",  pos: [-7.0, 0, 0],    shape: "slab",  step: 0 },
   state:   { label: "State table",    sub: "Watermark · Iceberg (UC)",   group: "coral",  pos: [-2.8, 0, 3.8],  shape: "slab",  step: 1 },
   sync:    { label: "Sync",           sub: "Dagster asset",              group: "purple", pos: [-2.8, 0, 0],    shape: "core",  step: 1 },
   reg:     { label: "Registry",       sub: "Apicurio schemas",           group: "teal",   pos: [0.4, 0, -4.4],  shape: "cube",  step: 3 },
@@ -254,9 +260,9 @@ const EDGES = {
 
 // The step narration — verbatim from the 2D page (the descriptions are the demo's copy).
 const STEPS = [
-  { num: "1", t: "A row changes in Databricks", node: "src", d: "Each commit creates one new version of the Databricks table, however many rows it changes. Adding, renaming or dropping a column is a commit too. The source keeps Change Data Feed on: the sync reads the feed&#39;s changes through the SQL warehouse&#39;s table_changes(), and the notebook comparison path reads the same function — nothing has to be precomputed." },
+  { num: "1", t: "A row changes in Databricks", node: "src", d: "Each commit creates one new version of the Databricks table, however many rows it changes. Adding, renaming or dropping a column is a commit too. The source keeps Change Data Feed on: the delta sync reads the feed&#39;s changes with delta-rs over storage under a per-run vended credential (zero DBU, no storage identity), and the notebook comparison path reads the same function — nothing has to be precomputed." },
   { num: "2.1", t: "The sync reads the watermark", node: "state", d: "The sync is always triggered from Dagster, but the processing can run in Dagster (as an asset) or in Databricks (as a notebook, started by a Dagster job). The steps are the same. It asks the state table which table version was already synced — every demo sync keeps its watermark in a UC Iceberg table (one per sync, sr_poc_vented_test2.reverse_etl_&lt;label&gt;_state) read and written with pyiceberg through UC&#39;s Iceberg REST catalog with vended credentials; the library also ships a Postgres backend for deployments that prefer it. On the first run that is empty." },
-  { num: "2.2", t: "The sync reads the changes", node: "src", d: "The sync reads the Change Data Feed through the SQL warehouse: table_changes(source, watermark + 1), one statement per ≤10-version chunk (a 1–3-commit window is one statement), ordered by commit version — no storage identity, no delta-rs, and the cost is sized by the change, not the table. First it probes the table&#39;s latest version with DESCRIBE HISTORY and idles when nothing moved. An update arrives as pre- and post-images and the sync joins them into one event with before, after and op; deletes arrive as tombstones. If the window spans a schema change, the sync re-snapshots the whole table instead of reading — Delta&#39;s CDF refuses incompatible schema spans on column-mapped tables, and the re-snapshot heals the targets in one run." },
+  { num: "2.2", t: "The sync reads the changes", node: "src", d: "The sync reads the Change Data Feed since the watermark. The delta sync reads it with delta-rs over storage under a per-run vended credential (UC&#39;s temporary table credentials — a user-delegation SAS scoped to the table&#39;s own path): the change feed is reconstructed by diffing per-version snapshots, the same thing Spark&#39;s readChangeFeed does internally — zero DBU, no storage identity, and a schema change inside the window is handled per version, so renames stay renames. The UniForm syncs read the same rows through the SQL warehouse&#39;s table_changes() instead — they must (delta-rs cannot read a catalogManaged table), and their warehouse cost is the price of StarRocks reading them in place. An update arrives as pre- and post-images and the sync joins them into one event with before, after and op; deletes arrive as tombstones. A read that fails fails the whole run — the watermark does not move, and the next run replays." },
   { num: "2.3", t: "Schemas go to the registry", node: "reg", d: "Both Avro schemas (key and value) are checked against the registry on every run, and only registered when they are new or changed — unchanged schemas cost one lookup each. A new column makes a new version before any message uses it." },
   { num: "2.4", t: "Events go to Kafka", node: "kafka", d: "The sync produces one Avro message per change, in the Debezium format: before, after, op and source. Each carries only a schema id, not the schema." },
   { num: "2.5", t: "The watermark moves", node: "state", d: "Only after the messages are produced does the sync append the new version to its UC Iceberg state table (the library&#39;s postgres backend writes a plain INSERT instead) — no Databricks compute either way. The next run starts after it." },
@@ -858,8 +864,9 @@ const live = {
     card.innerHTML =
       `<div class="lr-head"><b>${this.label}</b><span><span class="lr-status ${cls}">${status}</span>` +
       (hasMono ? `<span class="lr-chev">${this.expanded ? "▾" : "▸"}</span>` : "") + `</span></div>` +
+      costLineOf(this.subs) +
       `<div class="lr-meta">${this.noteText ? this.noteText + " · " : ""}${seconds}s <a href="${this.url}" target="_blank">Open in Dagster</a></div>` +
-      this.subs.map((s) => `<span class="lr-sub ${s.cls || ""}${s.mono ? " mono" : ""}">${s.text}</span>`).join("");
+      withoutCost(this.subs).map((s) => `<span class="lr-sub ${s.cls || ""}${s.mono ? " mono" : ""}">${s.text}</span>`).join("");
   },
   finish(status, seconds, subs) {
     // the card moves as-is: the evidence rows and note the live card carried
@@ -881,8 +888,9 @@ const live = {
     row.innerHTML =
       `<div class="lr-head"><b>${mark}${this.label}</b><span><span class="lr-status ${this.cls(status)}">${status}</span>` +
       (hasMono ? `<span class="lr-chev">▸</span>` : "") + `</span></div>` +
+      costLineOf(this.subs) +
       `<div class="lr-meta">${this.noteText ? this.noteText + " · " : ""}${seconds}s <a href="${this.url}" target="_blank">Open in Dagster</a></div>` +
-      this.subs.map((s) => `<span class="lr-sub ${s.cls || ""}${s.mono ? " mono" : ""}">${s.text}</span>`).join("");
+      withoutCost(this.subs).map((s) => `<span class="lr-sub ${s.cls || ""}${s.mono ? " mono" : ""}">${s.text}</span>`).join("");
     const list = $("op-list");
     const empty = list.querySelector(".op-empty");
     if (empty) empty.remove();
@@ -927,14 +935,37 @@ function costText(cost) {
   const bits = [];
   if (cost.warehouse_seconds) bits.push(fmtSeconds(cost.warehouse_seconds) + " (Serverless SQL Warehouse)");
   if (cost.cluster_seconds) bits.push(fmtSeconds(cost.cluster_seconds) + " (All-purpose cluster)");
-  return bits.length ? "Databricks cost: " + bits.join(" + ") : "Databricks cost: none (no Databricks compute)";
+  return bits.length ? "Databricks cost: " + bits.join(" + ") : "Databricks cost: 0s (no Databricks compute)";
+}
+function costSub(cost) {
+  // the cost line is highlighted in every card: amber when compute was
+  // metered, green when it is the vended sync's 0s proof
+  const zero = !cost || (!cost.warehouse_seconds && !cost.cluster_seconds);
+  return { text: costText(cost), cls: zero ? "costline zero" : "costline" };
+}
+function costLineOf(subs) {
+  // the chip rendered directly under the card's title
+  const c = (subs || []).find((s) => (s.cls || "").includes("costline"));
+  return c ? `<span class="lr-sub ${c.cls}">${c.text}</span>` : "";
+}
+function withoutCost(subs) {
+  const c = (subs || []).find((s) => (s.cls || "").includes("costline"));
+  return (subs || []).filter((s) => s !== c);
 }
 function renderSession(sc) {
-  if (!sc || (!sc.warehouse && !sc.cluster)) return;
+  if (!sc) return;
+  // the same wording the cards use; the chip highlights it like theirs
+  const el = $("session");
+  if (!sc.warehouse && !sc.cluster) {
+    el.textContent = "Databricks cost so far: 0s (no Databricks compute)";
+    el.className = "hint costline zero";
+    return;
+  }
   const session = [];
-  if (sc.warehouse) session.push(fmtSeconds(sc.warehouse) + " warehouse");
-  if (sc.cluster) session.push(fmtSeconds(sc.cluster) + " cluster");
-  $("session").textContent = "Session so far: " + session.join(" + ");
+  if (sc.warehouse) session.push(fmtSeconds(sc.warehouse) + " (Serverless SQL Warehouse)");
+  if (sc.cluster) session.push(fmtSeconds(sc.cluster) + " (All-purpose cluster)");
+  el.textContent = "Databricks cost so far: " + session.join(" + ");
+  el.className = "hint costline";
 }
 // the session's history lives on the server with the cost total -- restored on
 // load so the past-operations stack covers the same runs the total does
@@ -945,7 +976,8 @@ function renderSession(sc) {
     const list = $("op-list");
     for (const op of (d.operations || []).slice(0, 20)) {
       const subs = [];
-      if (op.cost && (op.cost.warehouse_seconds || op.cost.cluster_seconds)) subs.push({ text: costText(op.cost) });
+      // the cost line prints even at 0s — the vended sync's zero-DBU proof is the point
+      if (op.cost) subs.push(costSub(op.cost));
       if (op.error) subs.push({ text: op.error, cls: "failline" });
       if (op.change && op.change.skipped) subs.push({ text: "Skipped — " + op.change.skipped });
       else if (op.change && op.change.sql && op.change.sql.length) for (const stmt of op.change.sql) subs.push({ text: stmt, mono: true });
@@ -956,8 +988,9 @@ function renderSession(sc) {
       row.innerHTML =
         `<div class="lr-head"><b>${mark}${op.label}</b><span><span class="lr-status ${live.cls(op.status)}">${op.status}</span>` +
         (subs.some((s) => s.mono) ? `<span class="lr-chev">▸</span>` : "") + `</span></div>` +
+        costLineOf(subs) +
         `<div class="lr-meta">${op.seconds}s <a href="${op.url}" target="_blank">Open in Dagster</a></div>` +
-        subs.map((s) => `<span class="lr-sub ${s.cls || ""}${s.mono ? " mono" : ""}">${s.text}</span>`).join("");
+        withoutCost(subs).map((s) => `<span class="lr-sub ${s.cls || ""}${s.mono ? " mono" : ""}">${s.text}</span>`).join("");
       const empty = list.querySelector(".op-empty");
       if (empty) empty.remove();
       list.appendChild(row);
@@ -975,6 +1008,11 @@ function run(label, body, plan, btn) {
   lock(true);
   autoInfo = true;
   clearTimeout(phaseTimer);
+  clearTimeout(badgeTimer);
+  // a previous run's delivery timers must not fire into this one — they would
+  // narrate old steps mid-run and re-schedule a landing this run then clears
+  for (const t of downTimers) clearTimeout(t);
+  downTimers = [];
   stagesClear();
   if (btn) btn.classList.add("running");
   const phases = plan ? plan.phases : null;
@@ -1037,8 +1075,7 @@ function run(label, body, plan, btn) {
       const done = ["SUCCESS", "FAILURE", "CANCELED"].includes(st.status);
       const subs = [];
       if (done) {
-        const cost = costText(st.cost);
-        subs.push({ text: cost });
+        subs.push(costSub(st.cost));
         if (st.error) subs.push({ text: st.error, cls: "failline" });
         if (st.change) {
           if (st.change.skipped) subs.push({ text: "Skipped — " + st.change.skipped });
@@ -1141,6 +1178,11 @@ function run(label, body, plan, btn) {
           badgeTimer = setTimeout(stagesFade, 4500);
           phaseTimer = setTimeout(landScene, 4600);
         }
+        // the landing backstop: whichever branch ran (or whose scheduled landing
+        // a later clear killed), the narration card closes and the scene lands —
+        // the vended sync can finish before its own 5.2s delivery timer fires,
+        // and nothing else owned the landing then
+        phaseTimer = setTimeout(landScene, downstreamStarted ? 10400 : 4800);
         return;
       }
       await new Promise((r) => setTimeout(r, 2000));
@@ -1203,7 +1245,7 @@ $("do-rebuild").onclick = async () => {
         live.finish(st.status, st.seconds, st.error ? [{ text: st.error, cls: "failline" }] : []);
         lock(false); return;
       }
-      live.finish("SUCCESS", st.seconds, st.cost ? [{ text: costText(st.cost) }] : []);
+      live.finish("SUCCESS", st.seconds, st.cost ? [costSub(st.cost)] : []);
     }
   } catch (e) {
     live.finish("FAILED", 0, [{ text: e.message, cls: "failline" }]);
@@ -1305,8 +1347,8 @@ function formatStarrocks(d) {
 function formatFederation(d) {
   if (d.error) return card("Federation check failed: " + d.error, [], false);
   const subs = [
-    { text: "This is the other read path — the one with no pipeline. The StarRocks & MV rewrite button demonstrates the serving path (sync → Kafka → Routine Load → PK table); this one shows the analyst path: a query engine pointed at the Databricks table's storage, reading it in place through databricks_uc (UniForm's Iceberg REST over UC, vending credentials). Zero DBU, no warehouse, no lag." },
-    { text: "Source location (from Unity Catalog):", strong: true },
+    { text: "This is the other read path — the one with no pipeline. The StarRocks & MV rewrite button demonstrates the serving path (sync → Kafka → Routine Load → PK table); this one shows the analyst path: a query engine pointed at the Databricks tables' storage, reading them in place through databricks_uc (UniForm's Iceberg REST over UC, vending credentials). Zero DBU, no warehouse, no lag." },
+    { text: "Detail source (" + (d.detail_source || "reverse_etl_avro_source") + ") location (from Unity Catalog):", strong: true },
     { text: d.location, mono: true },
     { text: "Query:", strong: true },
     { text: d.query, mono: true },
@@ -1314,17 +1356,20 @@ function formatFederation(d) {
     { text: fmtN(d.rows) + " rows read from Databricks storage — through the catalog, with no pipeline component touched.", strong: true },
     { text: "Caching, live: the same count twice just measured " + d.cache_ms[0] + " ms, then " + d.cache_ms[1] + " ms. The metadata re-reads from the source at most every 5s, but the Parquet blocks land in the CN's data cache after the first scan — repeats are answered locally, and Databricks compute is never involved at any point." },
   ];
+  if (d.plain_delta) {
+    subs.push({ text: d.plain_delta, strong: true });
+  }
   const other = Object.entries(d.tables || {});
   if (other.length) {
     subs.push({ text: "The same catalog serves every demo sync's source (rows through it):", strong: true });
-    subs.push({ text: other.map(([t, n]) => t + ": " + (n === null ? "not readable" : fmtN(n))).join("\n"), mono: true });
+    subs.push({ text: other.map(([t, n]) => t + ": " + (n === null ? "not in the catalog" : fmtN(n))).join("\n"), mono: true });
   }
   const cols = d.columns || [];
   if (cols.length) {
     subs.push({ text: "Latest rows, read in place:", strong: true });
     subs.push({ table: { columns: cols, rows: d.latest } });
   }
-  return card("Delta source — StarRocks reads it in place:", subs, true);
+  return card("The sources — StarRocks reads them in place:", subs, true);
 }
 
 function formatFlight(d) {
@@ -1333,7 +1378,7 @@ function formatFlight(d) {
   const speedup = (sc.mysql_best_s / sc.flight_best_s).toFixed(1);
   const subs = [
     { text: "Same queries, two wire formats. MySQL converts every row on both ends of the socket; Arrow Flight SQL streams columnar record batches — the format DuckDB, pandas and pyarrow consume natively — with zero conversion. The client talks to the FE's Flight port (8010); the FE plans, the CN computes, and the batches are proxied back over gRPC." },
-    { text: "1) Full pull of the Databricks Delta source, read in place through databricks_uc (" + fmtN(sc.rows) + " rows, streamed, best of " + sc.repetitions + "):", strong: true },
+    { text: "1) Full pull of the Databricks source, read in place through databricks_uc (" + fmtN(sc.rows) + " rows, streamed, best of " + sc.repetitions + "):", strong: true },
     { table: { columns: ["protocol", "best", "throughput"], rows: [
       ["MySQL", sc.mysql_best_s + "s", fmtN(Math.round(sc.rows / sc.mysql_best_s)) + " rows/s"],
       ["Flight (Arrow)", sc.flight_best_s + "s", fmtN(Math.round(sc.rows / sc.flight_best_s)) + " rows/s"],
@@ -1358,7 +1403,7 @@ function formatDuckdb(d) {
   if (d.error) return card("DuckDB demo failed: " + d.error, [], false);
   const subs = [
     { text: "The pairing the Arrow wire makes possible: StarRocks computes, the result arrives as Arrow record batches over Flight, and DuckDB scans those buffers in place — zero copy, zero conversion, on either side. This ran from the demo server's own process on the host (" + d.endpoint + ")." },
-    { text: "Pulled " + fmtN(d.rows) + " rows from the Databricks Delta source — read in place through databricks_uc (UniForm's Iceberg REST) — in " + d.seconds + "s, " + d.mib + " MiB, still in Arrow format (the same rows through the MySQL protocol would cost ~10x the client-side bytes).", strong: true },
+    { text: "Pulled " + fmtN(d.rows) + " rows from the Databricks source — read in place through databricks_uc (UniForm's Iceberg REST) — in " + d.seconds + "s, " + d.mib + " MiB, still in Arrow format (the same rows through the MySQL protocol would cost ~10x the client-side bytes).", strong: true },
     { text: "DuckDB SQL StarRocks never precomputed — the make-up of the source:", strong: true },
     { table: { columns: d.makeup.columns, rows: d.makeup.rows } },
     { text: "An analytic cut over a filter:", strong: true },

@@ -716,12 +716,16 @@ def _uc_locations() -> dict:
 
 
 def check_federation(sync: str) -> dict:
-    """StarRocks reads the Databricks Delta source in place through its
-    databricks_uc catalog (UniForm's Iceberg REST over UC, vending
-    credentials) — no pipeline, no compute. The counts go through
-    databricks_uc; the HMS shim and the delta_federation catalog it served
-    were retired 2026-12-12. Delta sync only — the card reads that source
-    table."""
+    """StarRocks reads the Databricks sources in place through its databricks_uc
+    catalog (UniForm's Iceberg REST over UC, vending credentials) — no
+    pipeline, no compute. The counts go through databricks_uc; the HMS shim
+    and the delta_federation catalog it served were retired 2026-12-12.
+
+    Since 2026-12-13 the delta source is the PLAIN-DELTA vended-credential
+    trial (the sync reads it with delta-rs over a per-run vended SAS — zero
+    DBU, no storage identity), so it no longer appears in the databricks_uc
+    catalog: the detail queries here run on the avro source, a UniForm
+    sibling. Delta sync only — the card reads that story."""
     if sync != "delta":
         return {"error": f"no federation for sync '{sync}' — only the delta source is wired"}
     try:
@@ -738,15 +742,19 @@ def check_federation(sync: str) -> dict:
             user=os.environ.get("STARROCKS_USER", "root"), connect_timeout=5,
         )
 
-    def refresh_and_count(table_name: str) -> int:
+    def refresh_and_count(table_name: str) -> int | None:
         """REFRESH + COUNT on one source, on its own connection — the per-source
-        work runs in parallel (~0.6s wall) instead of serially (~2.8s)."""
+        work runs in parallel (~0.6s wall) instead of serially (~2.8s). A table
+        that fails reports None — the delta source's steady state since it left
+        the catalog with its plain-Delta trial (see run())."""
         conn = connect()
         try:
             cur = conn.cursor()
             cur.execute(f"REFRESH EXTERNAL TABLE databricks_uc.sr_poc_vented_test2.{table_name}")
             cur.execute(f"SELECT COUNT(*) FROM databricks_uc.sr_poc_vented_test2.{table_name}")
             return int(cur.fetchone()[0])
+        except Exception:
+            return None
         finally:
             conn.close()
 
@@ -763,16 +771,19 @@ def check_federation(sync: str) -> dict:
         names = [fqn.rpartition(".")[2] for fqn in fed.SOURCES]
         with concurrent.futures.ThreadPoolExecutor(len(names)) as pool:
             counts = dict(zip(names, pool.map(refresh_and_count, names)))
-        tables: dict[str, int | None] = {n: c for n, c in counts.items() if n != fed.SOURCE_TABLE}
-        rows = counts[fed.SOURCE_TABLE]
-        # The delta source's detail queries: the in-place proof (a plan
-        # scanning Delta storage directly), a taste of the data, and the
-        # cache evidence — two back-to-back counts, showing that after the
-        # first ADLS scan the CN's block cache answers repeats.
+        tables: dict[str, int | None] = dict(counts)
+        # The detail queries run on the avro source (a UniForm sibling): the
+        # delta source left the catalog with its plain-Delta trial (see the
+        # docstring), and these prove the in-place path itself -- the plan
+        # scanning Delta/Iceberg storage directly, a taste of the data, and
+        # the cache evidence (two back-to-back counts: after the first ADLS
+        # scan the CN's block cache answers repeats).
+        detail_table = "reverse_etl_avro_source"
+        rows = counts[detail_table]
         conn = connect()
         try:
             cur = conn.cursor()
-            table = f"databricks_uc.sr_poc_vented_test2.{fed.SOURCE_TABLE}"
+            table = f"databricks_uc.sr_poc_vented_test2.{detail_table}"
             cur.execute(f"EXPLAIN SELECT description, COUNT(*) FROM {table} GROUP BY description")
             plan = "\n".join(r[0] for r in cur.fetchall())
             cur.execute(f"SELECT * FROM {table} ORDER BY id DESC LIMIT 5")  # id: the natural key (rid retired 2026-12-12)
@@ -790,8 +801,10 @@ def check_federation(sync: str) -> dict:
             conn.close()
         return {
             "location": uc_location,
+            "detail_source": detail_table,
             "rows": rows,
             "tables": tables,
+            "plain_delta": "reverse_etl_delta_source is the plain-Delta vended-credential trial (the sync reads it with delta-rs over a per-run vended SAS) -- it does not appear in this catalog",
             "plan_scanned": next((n for n in ("IcebergScanNode", "DeltaLakeScanNode") if n in plan), ""),
             "latest": latest,
             "columns": columns,
@@ -801,12 +814,19 @@ def check_federation(sync: str) -> dict:
 
     try:
         fed.load_env()
-        result = run(_uc_locations(), _uc_locations()[fed.DEFAULT_SOURCE_FQN])
+        detail_fqn = f"de_dev.sr_poc_vented_test2.reverse_etl_avro_source"
+        result = run(_uc_locations(), _uc_locations()[detail_fqn])
         # A COUNT failure on a cache-served location means UC moved since the
-        # cache was filled (a rebuild) — bust and re-run once.
-        if any(v is None for v in result["tables"].values()):
+        # cache was filled (a rebuild) — bust and re-run once. The delta
+        # source's None is expected now (it left the catalog with its
+        # plain-Delta trial) and must not trigger the bust.
+        if any(
+            v is None
+            for k, v in result["tables"].items()
+            if k != "reverse_etl_delta_source"
+        ):
             _uc_cache.update(at=0.0, locs=None)
-            result = run(_uc_locations(), _uc_locations()[fed.DEFAULT_SOURCE_FQN])
+            result = run(_uc_locations(), _uc_locations()[detail_fqn])
         return result
     except Exception as e:
         return {"error": f"{type(e).__name__}: {e}"}
