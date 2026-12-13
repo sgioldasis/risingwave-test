@@ -1,6 +1,6 @@
-"""The reset job runs op by op through Dagster with fake resources. The watermark and the location cache are
-cleared BEFORE any Databricks call, so a failed drop cannot leave a stale watermark behind (the recreated source
-restarts at version 0).
+"""The reset teardown runs through Dagster (the reset_all asset) with fake resources. The watermark and the
+location cache are cleared BEFORE any Databricks call, so a failed drop cannot leave a stale watermark behind
+(the recreated source restarts at version 0).
 
 Run from the repo root:  .venv/bin/python -m pytest
 """
@@ -18,9 +18,8 @@ from tests.fakes import FakeAdmin, FakeHttp, FakeKafka, bind_connections, error_
 @pytest.fixture
 def run_reset(resources, monkeypatch):
     def run(cfg, **options):
-        job = reset_module.build_reset_job(cfg)
         bind_connections(monkeypatch, resources(**options))
-        return job.execute_in_process(raise_on_error=False)
+        return dg.materialize([reset_module.build_reset_asset(cfg)], raise_on_error=False)
 
     return run
 
@@ -151,12 +150,11 @@ class WatermarkPostgres:
 
 @pytest.fixture
 def run_with(resources, monkeypatch):
-    """Run the reset job with some of the fake resources replaced."""
+    """Run the reset teardown with some of the fake resources replaced."""
 
     def run(cfg, **overrides):
         bind_connections(monkeypatch, {**resources(), **overrides})
-        job = dg.Definitions(jobs=[reset_module.build_reset_job(cfg)]).get_job_def(cfg.reset_job)
-        return job.execute_in_process(raise_on_error=False)
+        return dg.materialize([reset_module.build_reset_asset(cfg)], raise_on_error=False)
 
     return run
 

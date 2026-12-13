@@ -144,6 +144,10 @@ class FakeDatabricks:
         self.state_location = state_location
         self.state_fqn = state_fqn
         self.table_columns = table_columns  # what DESCRIBE TABLE reports
+        # The table_setup watermark baseline reads the source's current version through
+        # the same client; tests that care pin it, the rest just see it recorded.
+        self.workspace_url = "https://fake-databricks"
+        self.table_version_value = 7
 
     def require_env(self):
         self.calls.append(("env", ""))
@@ -189,6 +193,14 @@ class FakeDatabricks:
 
     def clear_location_cache(self):
         self.calls.append(("cache", "cleared"))
+
+    def table_version(self, token, fqn=None, cfg=None, **_):
+        fqn = fqn if fqn is not None else cfg
+        self.calls.append(("version", fqn))
+        return self.table_version_value
+
+    def table_version_cached(self, token, fqn=None, cfg=None, **_):
+        return self.table_version(token, fqn, cfg)
 
 
 class FakeSchemaRegistry:

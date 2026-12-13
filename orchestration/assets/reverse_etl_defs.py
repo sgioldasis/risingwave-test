@@ -30,7 +30,7 @@ from .reverse_etl_demo_hooks import DemoSyncHooks
 from .reverse_etl_debezium_sink import build_debezium_sink_asset
 from .reverse_etl_health import build_sink_health_check, build_sink_health_job_and_schedule
 from .reverse_etl_change import build_change_asset, build_change_job
-from .reverse_etl_reset import build_reset_job
+from .reverse_etl_reset import build_reset_asset, reset_all_asset_name
 from .reverse_etl_risingwave_setup import build_risingwave_table_asset
 from .reverse_etl_starrocks_target import build_starrocks_target_asset
 from .reverse_etl_topic import build_topic_asset
@@ -54,15 +54,31 @@ def build_target_defs(cfg: ReverseEtlTargetsConfig, source_fqn: str = "", read_e
         postgres_cfg = postgres_target_config(cfg)
         health_check = build_sink_health_check(postgres_cfg)
         health_job, health_schedule = build_sink_health_job_and_schedule(postgres_cfg, health_check)
+    has_starrocks_target = "starrocks" in cfg.targets
+    starrocks_job = None
+    if has_starrocks_target:
+        starrocks_cfg = starrocks_target_config(cfg, source_fqn, read_engine=read_engine)
+        # The recovery's phase D launches this by name: in_process (the same shape as
+        # the sync/setup jobs) so the run pays the code import once — the asset's own
+        # vended schema read + the StarRocks scheduler wait dominate, a per-step
+        # subprocess re-import just added a second one.
+        starrocks_job = define_asset_job(
+            name=f"{cfg.sync_name}_starrocks_target_job",
+            selection=AssetSelection.assets(AssetKey(starrocks_cfg.starrocks_asset)),
+            executor_def=in_process_executor,
+        )
     return Definitions(
         assets=[
             *([build_risingwave_table_asset(risingwave_target_config(cfg, source_fqn, read_engine=read_engine))] if "risingwave" in cfg.targets else []),
             *([build_debezium_sink_asset(postgres_cfg)] if has_postgres_target else []),
             *([build_duckdb_target_asset(duckdb_target_config(cfg))] if "duckdb" in cfg.targets else []),
-            *([build_starrocks_target_asset(starrocks_target_config(cfg, source_fqn, read_engine=read_engine))] if "starrocks" in cfg.targets else []),
+            *([build_starrocks_target_asset(starrocks_cfg)] if has_starrocks_target else []),
         ],
         asset_checks=[health_check] if has_postgres_target else [],
-        jobs=[health_job] if has_postgres_target else [],
+        jobs=[
+            *([health_job] if has_postgres_target else []),
+            *([starrocks_job] if starrocks_job is not None else []),
+        ],
         schedules=[health_schedule] if has_postgres_target else [],
     )
 
@@ -76,16 +92,22 @@ def build_demo_defs(cfg: ReverseEtlSyncConfig) -> Definitions:
     table, "postgres" the Debezium JDBC sink with its health check, "duckdb" a local file
     mirror."""
     assets = [
-        build_table_setup_asset(cfg),
+        build_table_setup_asset(cfg, reset_dep=AssetKey(reset_all_asset_name(cfg))),
         # The demo's hooks reach RisingWave, Kafka Connect and the Postgres target through the
         # env-fed connection functions (reverse_etl_connections.py) — nothing to declare as a
         # Dagster resource; the setup and topic assets are wired in as upstream deps.
         build_sync_asset(
             cfg,
             hooks=DemoSyncHooks(),
-            deps=[AssetKey(cfg.table_setup_asset), AssetKey(cfg.topic_asset)],
+            # The seed rides as a dep: in the setup/rebuild jobs the sync runs AFTER it
+            # and delivers the seed rows in the same run (the pre-seed watermark
+            # baseline comes from table_setup). Selecting the sync without the seed —
+            # the UI's Sync button — runs it unblocked, exactly as before.
+            deps=[AssetKey(cfg.table_setup_asset), AssetKey(cfg.topic_asset)]
+                 + ([AssetKey(cfg.seed_asset)] if cfg.seed_statements else []),
         ),
     ]
+    assets.append(build_reset_asset(cfg))
     if cfg.create_topic_asset:
         assets.append(build_topic_asset(cfg, cfg.topic_asset))
     if cfg.seed_statements:
@@ -114,9 +136,10 @@ def build_demo_defs(cfg: ReverseEtlSyncConfig) -> Definitions:
         name=cfg.setup_job,
         selection=selection,
         description=(
-            f"Create {cfg.sync_name}'s Databricks tables and Kafka topic, run the first sync, then "
-            "build the selected targets (RisingWave table, Debezium JDBC sink, DuckDB mirror, StarRocks "
-            "table + Routine Load), and last seed the demo rows if the sync has seed statements."
+            f"Create {cfg.sync_name}'s Databricks tables (the watermark baselined pre-seed) and Kafka "
+            "topic, seed the demo rows, run the sync that delivers them, then build the selected "
+            "targets (RisingWave table, Debezium JDBC sink, DuckDB mirror, StarRocks table + Routine "
+            "Load). After it the demo is fully synced."
         ),
         executor_def=in_process_executor,
     )
@@ -133,13 +156,30 @@ def build_demo_defs(cfg: ReverseEtlSyncConfig) -> Definitions:
         description=f"Ensure {cfg.sync_name}'s Kafka topic exists, then run the sync.",
         executor_def=in_process_executor,
     )
+    # The recovery's phase C launches ONE job per sync: the teardown asset ahead of the
+    # full setup selection — one run (one code import) where the reset+setup chain used
+    # to launch two. The order is graph-enforced, not selection-order luck: table_setup
+    # carries a dep on reset_all, which only binds here (the setup job's selection
+    # leaves the reset asset out, so a plain setup runs unblocked).
+    rebuild_job = define_asset_job(
+        name=f"{cfg.sync_name}_rebuild_job",
+        selection=AssetSelection.assets(
+            AssetKey(reset_all_asset_name(cfg)),
+            *[AssetKey(name) for name in job_assets],
+        ),
+        description=(
+            f"Reset and set up {cfg.sync_name} in one run: teardown, Databricks tables and "
+            "Kafka topic, first sync, targets, then the demo seed."
+        ),
+        executor_def=in_process_executor,
+    )
     return Definitions.merge(
         Definitions(
             assets=assets,
             jobs=[
                 setup_job,
                 sync_job,
-                build_reset_job(cfg),
+                rebuild_job,
                 *([build_change_job(cfg, change_asset)] if change_asset is not None else []),
             ],
         ),

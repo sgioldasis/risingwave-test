@@ -1,7 +1,9 @@
 #!/bin/bash
 
-# Reset and set up the reverse-ETL syncs, one after the other per sync but all syncs at the same time.
-# Each sync's objects are separate, so this takes about 2 minutes instead of about 4.
+# Reset and set up the reverse-ETL syncs, all syncs at the same time. Each sync launches
+# ONE Dagster job — reverse_etl_<sync>_rebuild_job, whose graph chains the teardown asset
+# ahead of the full setup selection — so each sync pays one run-worker import instead of
+# the two the old reset+setup run pair cost.
 #
 # Usage:
 #   ./bin/3_rebuild_reverse_etl.sh                # avro cdf orders delta
@@ -9,7 +11,7 @@
 #   DAGSTER_URL=http://localhost:3000 ./bin/3_rebuild_reverse_etl.sh
 #
 # Needs the stack up (Dagster on port 3000) and the VPN on (the staging Kafka and registry).
-# This only resets and sets up. The first sync and its Kafka messages come from the sync asset,
+# This only rebuilds. The first sync and its Kafka messages come from the sync asset,
 # for example reverse_etl_avro_to_kafka (not the Databricks notebook job, which starts a cluster).
 
 set -e
@@ -76,13 +78,10 @@ results = {}
 
 
 def chain(sync):
-    for kind in ("reset", "setup"):
-        job = f"reverse_etl_{sync}_{kind}_job"
-        status, seconds, detail = run(job)
-        results[job] = (status, seconds, detail)
-        print(f"  {status:8} {seconds:5.0f}s  {job}", flush=True)
-        if status != "SUCCESS":
-            return
+    job = f"reverse_etl_{sync}_rebuild_job"
+    status, seconds, detail = run(job)
+    results[job] = (status, seconds, detail)
+    print(f"  {status:8} {seconds:5.0f}s  {job}", flush=True)
 
 
 start = time.time()
@@ -93,9 +92,9 @@ for t in threads:
     t.join()
 
 failed = [j for j, (s, _, _) in results.items() if s != "SUCCESS"]
-expected = len(SYNCS) * 2
+expected = len(SYNCS)
 print(f"\nDone in {time.time() - start:.0f}s")
 if failed or len(results) < expected:
-    print("FAILED or skipped:", failed or "a setup job did not run after a failed reset")
+    print("FAILED or skipped:", failed or "a rebuild job did not launch")
     sys.exit(1)
 PYEOF

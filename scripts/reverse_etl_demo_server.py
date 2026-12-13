@@ -235,10 +235,11 @@ def launch(
             except (TypeError, ValueError):
                 raise ValueError(f"rows must be an integer, got {rows!r}") from None
         params["runConfigData"] = {"ops": {f"reverse_etl_{sync}_make_change": {"config": config}}}
-    elif action not in ("reset", "setup"):
+    elif action not in ("setup", "rebuild"):
         raise ValueError(f"unknown action {action!r}")
-    if action == "reset":
+    if action == "rebuild":
         # a new demo session: the cost total and the history start over with it
+        # (the rebuild IS a reset+setup in one run — same session semantics)
         SESSION_COST["warehouse"] = 0.0
         SESSION_COST["cluster"] = 0.0
         _COSTED_RUNS.clear()
@@ -250,6 +251,8 @@ def launch(
             label = "Sync"
         elif action == "change":
             label = f"Bulk insert ({rows:,} rows)" if change == "bulk_1m" and rows else f"Change ({change})"
+        elif action == "rebuild":
+            label = "Reset and set up"
         else:
             label = action.capitalize()
         _RUN_LABELS[result["runId"]] = label
@@ -1016,9 +1019,17 @@ class Handler(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
+    # the Jobotron panel mention only when this start actually warmed it up
+    # (JOBOTRON_WARMUP=1 — the start script's --jobotron flag); the reverse-ETL
+    # demo output stays about the reverse-ETL demo otherwise
+    panel = (
+        f" — Jobotron panel at http://localhost:{PORT}/jobotron"
+        if os.environ.get("JOBOTRON_WARMUP") == "1"
+        else ""
+    )
     print(
-        f"Reverse-ETL demo at http://localhost:{PORT}/?sync=delta — Jobotron panel at "
-        f"http://localhost:{PORT}/jobotron (Dagster: {DAGSTER_URL})",
+        f"Reverse-ETL demo at http://localhost:{PORT}/?sync=delta{panel} "
+        f"(Dagster: {DAGSTER_URL})",
         flush=True,
     )
     class DualStackHTTPServer(ThreadingHTTPServer):

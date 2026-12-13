@@ -344,94 +344,12 @@ PY
         echo "❌ C-conn. the Kafka Connect API never came ready in 120s -- the reset jobs' connector steps would fail on connection refused." >&2
         exit 1
     fi
-    log "=== C. Rebuilding the demo syncs (reset + setup, in parallel) ==="
+    log "=== C. Rebuilding the demo syncs (one rebuild job per sync, in parallel) ==="
     ./bin/3_rebuild_reverse_etl.sh avro cdf orders delta company
-    # C2. The setup job's seed step runs AFTER its sync step, so a fresh rebuild
-    # leaves the topics empty — and the Debezium sink only creates the Postgres
-    # table on its first record. Push the seed rows through now, or every
-    # target check fails with UndefinedTable until the user's first sync click.
-    # This second round is REQUIRED, not an accident of ordering: the vended
-    # sync's first run baselines at the table's CURRENT version when history
-    # has aged out (UC managed tables age versions out fast — verified
-    # 2026-12-13: a seed-before-sync reorder left the seeds undelivered), so
-    # the seeds must land after the baseline sync and be carried by this one.
-    log "=== C2. First sync per demo sync (seeds flow through the whole pipeline) ==="
-    python3 - <<'PY'
-import json
-import threading
-import time
-import urllib.error
-import urllib.request
-
-URL = "http://localhost:3000/graphql"
-def gql(query, variables=None):
-    req = urllib.request.Request(URL, json.dumps({"query": query, "variables": variables or {}}).encode(),
-                                 {"content-type": "application/json"})
-    return json.load(urllib.request.urlopen(req, timeout=120))["data"]
-
-def gql_retry(query, variables=None, attempts=24):
-    # Dagster can blip mid-recovery (its code-server socket is the known weak
-    # point); a connection refusal is worth retrying, not aborting the phase.
-    # RuntimeError, not SystemExit: inside a worker thread SystemExit exits the
-    # thread SILENTLY, the result is never recorded, and the summary KeyErrors.
-    last = None
-    for _ in range(attempts):
-        try:
-            return gql(query, variables)
-        except (urllib.error.URLError, OSError) as e:
-            last = e
-            time.sleep(5)
-    raise RuntimeError(f"Dagster unreachable after retries: {last}")
-
-repo = gql_retry("{repositoriesOrError{... on RepositoryConnection{nodes{name location{name}}}}}")["repositoriesOrError"]["nodes"][0]
-
-def run(sync, results):
-    try:
-        # the named in-process sync job: topic-first (self-heals a deleted topic) and
-        # no per-step subprocess re-imports — five parallel syncs used to pay
-        # 3 imports each on the multiprocess executor
-        selector = {"repositoryLocationName": repo["location"]["name"], "repositoryName": repo["name"],
-                    "jobName": f"reverse_etl_{sync}_sync_job"}
-        launched = gql_retry("mutation($s:JobOrPipelineSelector!){launchRun(executionParams:{selector:$s})"
-                             "{__typename ... on LaunchRunSuccess{run{runId}} ... on PythonError{message}}}", {"s": selector})["launchRun"]
-        if launched["__typename"] != "LaunchRunSuccess":
-            results[sync] = ("LAUNCH_FAIL", launched.get("message", ""))
-            return
-        run_id = launched["run"]["runId"]
-        # say so per sync as it launches and lands: five ~60-90s runs in
-        # parallel otherwise leave the log silent for minutes, which reads
-        # exactly like a hang
-        print(f"  {sync}: launched ({run_id[:8]})", flush=True)
-        while True:
-            info = gql_retry("query($i:ID!){runOrError(runId:$i){... on Run{status}}}", {"i": run_id})["runOrError"]
-            if info["status"] in ("SUCCESS", "FAILURE", "CANCELED"):
-                results[sync] = (info["status"], run_id)
-                print(f"  {sync}: {info['status']}", flush=True)
-                return
-            time.sleep(3)
-    except Exception as e:  # a crashed thread must not KeyError the summary
-        results[sync] = ("FAILURE", repr(e))
-
-# Parallel (the webserver's 3G limit gives the headroom; at 1.5G five parallel
-# runs OOM-killed two of them live). Safety net: any failure gets ONE sequential
-# retry — an OOM kill under pressure self-heals instead of failing the phase.
-results = {}
-threads = [threading.Thread(target=run, args=(s, results)) for s in ("avro", "cdf", "orders", "delta", "company")]
-for t in threads:
-    t.start()
-for t in threads:
-    t.join()
-for s in ("avro", "cdf", "orders", "delta", "company"):
-    print(f"  {results[s][0]:8} {s}", flush=True)
-failed = [s for s in ("avro", "cdf", "orders", "delta", "company") if results.get(s, ("FAILURE", ""))[0] != "SUCCESS"]
-for s in failed:
-    print(f"  retrying {s} (sequential)", flush=True)
-    run(s, results)
-    print(f"  {results[s][0]:8} {s} (retry)", flush=True)
-still_failed = [s for s in ("avro", "cdf", "orders", "delta", "company") if results.get(s, ("FAILURE", ""))[0] != "SUCCESS"]
-if still_failed:
-    raise SystemExit(f"first-sync runs failed: {still_failed}")
-PY
+    # The rebuild job folds the whole chain: teardown, tables (with the watermark
+    # baselined pre-seed), topic, seed, and ONE sync that reads exactly the seed's
+    # commits — the demo is fully synced when the rebuilds land. The old C2 round
+    # (a second sync run per sync) is gone with it.
 else
     echo "✅ C. Demo syncs already in place (RisingWave target table present)"
 fi
@@ -444,7 +362,38 @@ if [ "$MODE" != "full" ]; then
     echo "   Demo UI: http://localhost:4002/?sync=delta"
     exit 0
 fi
-if [ "$(get serving_db)" != "True" ] || [ -z "$(get routine_load_state)" ] || [ "$(get routine_load_state)" = "None" ]; then
+# Re-probe the serving side here: the startup snapshot predates phase C, and the
+# delta rebuild job now builds the serving table + Routine Load itself — without a
+# fresh read, D would drop and recreate what C just made (seen 2026-12-13).
+SERVE_NOW=$(docker exec -i dagster-webserver python - <<'PY'
+import json
+
+import pymysql
+
+def sr(query, db=None):
+    conn = pymysql.connect(host="starrocks", port=9030, user="root", database=db, connect_timeout=5)
+    try:
+        with conn.cursor() as cur:
+            cur.execute(query)
+            if cur.description is None:
+                return []
+            names = [d[0] for d in cur.description]
+            return [dict(zip(names, row)) for row in cur.fetchall()]
+    finally:
+        conn.close()
+
+out = {}
+try:
+    out["serving_db"] = any(row.get("Database") == "reverse_etl" for row in sr("SHOW DATABASES"))
+    loads = sr("SHOW ROUTINE LOAD", db="reverse_etl") if out["serving_db"] else []
+    out["routine_load_state"] = loads[0].get("State") if loads else None
+except Exception:
+    out["serving_db"], out["routine_load_state"] = False, None
+print(json.dumps(out))
+PY
+)
+get2() { echo "$SERVE_NOW" | python3 -c "import json,sys;print(json.load(sys.stdin).get('$1',''))"; }
+if [ "$(get2 serving_db)" != "True" ] || [ -z "$(get2 routine_load_state)" ] || [ "$(get2 routine_load_state)" = "None" ]; then
     log "=== D. Recreating the StarRocks serving table + Routine Load (Dagster asset) ==="
     RUN_ID=$(python3 - <<'PY'
 import json, urllib.request
@@ -456,8 +405,11 @@ def gql(query, variables=None):
     return json.load(urllib.request.urlopen(req, timeout=120))["data"]
 
 repo = gql("{repositoriesOrError{... on RepositoryConnection{nodes{name location{name}}}}}")["repositoriesOrError"]["nodes"][0]
+# the named in-process job (reverse_etl_defs.py): one import instead of two —
+# the asset's vend read + SR scheduler wait dominate, a step subprocess would
+# just re-import the code before doing nothing
 selector = {"repositoryLocationName": repo["location"]["name"], "repositoryName": repo["name"],
-            "jobName": "__ASSET_JOB", "assetSelection": [{"path": ["reverse_etl_delta_starrocks_target"]}]}
+            "jobName": "reverse_etl_delta_starrocks_target_job"}
 out = gql("mutation($s:JobOrPipelineSelector!){launchRun(executionParams:{selector:$s})"
           "{__typename ... on LaunchRunSuccess{run{runId}} ... on PythonError{message}}}", {"s": selector})["launchRun"]
 if out["__typename"] != "LaunchRunSuccess":
@@ -482,12 +434,12 @@ for _ in range(60):
             raise SystemExit(f"asset run {st} — see the Dagster UI for the logs")
         print("✅ serving asset run succeeded")
         break
-    time.sleep(5)
+    time.sleep(2)
 else:
     raise SystemExit("asset run did not finish in 5 minutes")
 PY
 else
-    echo "✅ D. Serving db + Routine Load already in place ($(get routine_load_state))"
+    echo "✅ D. Serving db + Routine Load already in place ($(get2 routine_load_state))"
 fi
 
 # --- D2. Replay when the table is empty but the topic is not ------------------------
@@ -507,8 +459,8 @@ import json
 print(int(all(v == 0 for v in json.loads(latest).values())) if latest else 1)
 ")
     if [ "$EMPTY" = "1" ]; then
-        echo "✅ D2. Topic is empty (fresh rebuild: sources recreated + seeded) — the load will" \
-             "consume from offsets 0 as the demo produces. Nothing to replay."
+        echo "✅ D2. Load has consumed nothing yet (the rebuild's seed events sit at offsets 0) —" \
+             "it picks them up as soon as it schedules. Nothing to replay."
     else
         log "=== D2. Table empty, topic has history — replaying the Routine Load from offsets 0 ==="
         recreate_load replay

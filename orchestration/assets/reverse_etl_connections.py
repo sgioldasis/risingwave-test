@@ -233,20 +233,22 @@ def databricks() -> DatabricksApi:
     return DatabricksApi()
 
 
-def source_row_fields(databricks: DatabricksApi, token: str, cfg) -> list:
-    """The source's (name, connect type, nullable) fields, read the way the sync reads them:
-    on `databricks_sql` the warehouse's information_schema serves the schema (the SP has no
-    blob access on the vendable UC storage — a delta-rs read of the table's location 403s on
-    the unity-storage paths); on `delta_rss` delta-rs reads under a vended credential — the
-    same per-call vend the sync's data read uses, because the bare location 403s on the
-    vended account (the SP holds no storage RBAC there by design; in a sync run the sync has
-    already set the credential, but a standalone asset run — the recovery's SR target, the
-    notebook job, the drt setup — must vend its own). Every schema consumer goes through this
-    one place, so the engine choice lives in the sync's config alone."""
+def source_schema(databricks: DatabricksApi, token: str, cfg) -> tuple:
+    """The source's (name, connect type, nullable) fields AND their columnMapping ids, read
+    the way the sync reads them: on `databricks_sql` the warehouse's information_schema
+    serves the schema (the SP has no blob access on the vendable UC storage — a delta-rs
+    read of the table's location 403s on the unity-storage paths) and the ids are
+    unrecordable there ({} — the documented trade-off); on `delta_rss` delta-rs reads both
+    under a vended credential — the same per-call vend the sync's data read uses, because
+    the bare location 403s on the vended account (the SP holds no storage RBAC there by
+    design; in a sync run the sync has already set the credential, but a standalone asset
+    run — the recovery's SR target, the notebook job, the drt setup — must vend its own).
+    Every schema consumer goes through this one place, so the engine choice lives in the
+    sync's config alone."""
     if getattr(cfg, "read_engine", "delta_rss") == "databricks_sql":
         from kaizen_dagster_reverse_etl.core.databricks_sql_reader import get_row_fields as _sql_row_fields
 
-        return _sql_row_fields(databricks, token, cfg.source_fqn)
+        return _sql_row_fields(databricks, token, cfg.source_fqn), {}
     from kaizen_dagster_reverse_etl.core import delta_reader
     from kaizen_dagster_reverse_etl.core.connections import DatabricksApi as LibraryDatabricks
 
@@ -256,9 +258,17 @@ def source_row_fields(databricks: DatabricksApi, token: str, cfg) -> list:
         {"account_name": credential["account_name"], "sas_token": credential["sas_token"]}
     )
     try:
-        return delta_reader.get_row_fields(credential["location"])
+        fields = delta_reader.get_row_fields(credential["location"])
+        ids = delta_reader.get_column_ids(credential["location"])
+        return fields, ids
     finally:
         delta_reader.set_vended_credential(None)   # the SAS must not leak into later reads
+
+
+def source_row_fields(databricks: DatabricksApi, token: str, cfg) -> list:
+    """The source's fields (see source_schema, which also returns the columnMapping ids)."""
+    fields, _ = source_schema(databricks, token, cfg)
+    return fields
 
 
 def kafka() -> KafkaClients:

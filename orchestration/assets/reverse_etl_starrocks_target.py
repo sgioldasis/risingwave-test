@@ -335,7 +335,10 @@ def _wait_running(cur, cfg: StarrocksTargetConfig) -> str:
         state = (_routine_load_state(cur, cfg).get("State") or "").upper()
         if state in ("RUNNING", "NEED_SCHEDULE"):
             return state
-        time.sleep(2)
+        # 1s: SHOW ROUTINE LOAD is a metadata query, and SR's scheduler flips the
+        # state on its own cycle — the poll only bounds the detection lag, so
+        # halving the interval halves the average wait after the flip
+        time.sleep(1)
     return state
 
 
@@ -375,11 +378,25 @@ def build_starrocks_target_asset(cfg: StarrocksTargetConfig):
                 # The old job knows the topic's partition list — capture it before the drop so
                 # the fresh CREATE can pin its start offsets to each partition's beginning.
                 partitions = _partitions(_routine_load_state(cur, cfg))
+                offsets = ""
+                if not partitions:
+                    # No old job (a fresh start): pin offsets 0 for every partition of the
+                    # topic, read live from Kafka. A fresh Routine Load without explicit
+                    # offsets starts at the topic's END — which pre-fold was harmless ("the
+                    # topic is empty at create time on the reset->setup shape"), but the
+                    # folded rebuild runs this step AFTER its sync has already produced the
+                    # seed events: starting at the end silently skipped them and the
+                    # serving table stayed empty forever (seen live 2026-12-13).
+                    md = connections.kafka().admin_client().list_topics(timeout=15)
+                    if cfg.kafka_topic in md.topics:
+                        n = len(md.topics[cfg.kafka_topic].partitions)
+                        partitions = ",".join(str(i) for i in range(n))
+                        offsets = ",".join("0" for _ in range(n))
                 _stop_and_drop(cur, cfg)
                 cur.execute(f"DROP TABLE IF EXISTS `{cfg.starrocks_database}`.`{cfg.starrocks_table}`")
                 context.log.info(f"rebuilding {cfg.starrocks_database}.{cfg.starrocks_table}")
                 cur.execute(_table_ddl(cfg, row_fields))
-                cur.execute(_routine_load_ddl(cfg, row_fields, partitions))
+                cur.execute(_routine_load_ddl(cfg, row_fields, partitions, offsets))
                 context.log.info(
                     f"created Routine Load {cfg.routine_load_name}"
                     + (f" from the beginning of partitions {partitions}" if partitions else " (no prior partitions known — starts at the topic's end)")

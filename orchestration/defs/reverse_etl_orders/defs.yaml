@@ -47,9 +47,10 @@ attributes:
       - "description STRING"
       - "total DOUBLE"
       - "updated_at TIMESTAMP"
-    # Demo seed, run as the LAST step of the setup job -- after the setup's own
-    # baseline sync, so the watermark starts at the pre-seed version and it is the
-    # chain's first data sync that lands these rows on the targets. {source_table}
+    # Demo seed, run BEFORE the setup/rebuild job's sync: table_setup baselines the
+    # watermark at the fresh table's current version BEFORE these statements commit,
+    # so the job's one sync reads exactly the seed's versions and lands the rows on
+    # the targets in the same run. {source_table}
     # is substituted with the source table name. The MERGE keeps re-runs
     # idempotent, and the trailing update + delete give every fresh setup its
     # first update and delete events.

@@ -5,12 +5,21 @@ Runs through Dagster (materialize) with fake resources. Run from the repo root: 
 
 import dagster as dg
 
+from orchestration.assets import reverse_etl_connections as connections
 from orchestration.assets import reverse_etl_demo_assets as demo_assets
 from tests.fakes import bind_connections, error_text, make_config
 
 
 def run_setup(cfg, monkeypatch, resources, **options):
     bind_connections(monkeypatch, resources(**options))
+    # the watermark baseline reads the source's schema through the vend path — stubbed
+    # here like the other tests stub it (test_drt, test_notebook_job): the schema read
+    # answers a fixed row-field list, and the library client's version probe (a real UC
+    # REST call otherwise) answers 7
+    from kaizen_dagster_reverse_etl.core.connections import DatabricksApi as LibraryDatabricks
+
+    monkeypatch.setattr(connections, "source_schema", lambda databricks, token, cfg: ([("id", "int64", False)], {}))
+    monkeypatch.setattr(LibraryDatabricks, "table_version", lambda self, token, fqn: 7)
     return dg.materialize([demo_assets.build_table_setup_asset(cfg)], raise_on_error=False)
 
 

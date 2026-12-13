@@ -61,7 +61,7 @@ def report_json() -> dict:
     ddb = duckdb.connect()
     ddb.register("delta_source", arrow)
     q1 = ddb.sql(
-        "SELECT description, COUNT(*) AS n FROM delta_source GROUP BY 1 ORDER BY n DESC LIMIT 5"
+        "SELECT value, COUNT(*) AS n FROM delta_source GROUP BY 1 ORDER BY n DESC LIMIT 5"
     )
     q2 = ddb.sql(
         """SELECT count(*) AS rows, count(DISTINCT id) AS distinct_ids,
@@ -125,10 +125,10 @@ analytic cut over a row-id filter. Each prints its input SQL first.
     print("Arrow buffers StarRocks streamed:")
 
     print("\n1) The make-up of the source (every change the demo ever produced):")
-    print("   input: SELECT description, COUNT(*) AS n FROM delta_source")
+    print("   input: SELECT value, COUNT(*) AS n FROM delta_source")
     print("          GROUP BY 1 ORDER BY n DESC LIMIT 5")
     ddb.sql(
-        "SELECT description, COUNT(*) AS n FROM delta_source GROUP BY 1 ORDER BY n DESC LIMIT 5"
+        "SELECT value, COUNT(*) AS n FROM delta_source GROUP BY 1 ORDER BY n DESC LIMIT 5"
     ).show()
 
     print("2) An analytic cut — summary stats over a filter:")
@@ -171,7 +171,7 @@ helpers:
 A four-beat story to type in front of an audience:
 
   # profile the federation's make-up -- DuckDB-local over the Arrow buffers
-  >>> SELECT description, COUNT(*) n FROM delta_source GROUP BY 1 ORDER BY n DESC LIMIT 5
+  >>> SELECT value, COUNT(*) n FROM delta_source GROUP BY 1 ORDER BY n DESC LIMIT 5
 
   # query a kafka-fed StarRocks table live -- pushed DOWN to StarRocks over Flight SQL
   >>> star("SELECT country, SUM(viewers) AS v FROM sr_local_db.funnel_summary_direct GROUP BY 1")

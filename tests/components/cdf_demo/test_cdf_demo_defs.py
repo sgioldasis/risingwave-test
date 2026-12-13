@@ -62,6 +62,8 @@ BASE = {
     "reverse_etl_unittest_risingwave_target",
     "reverse_etl_unittest_jdbc_sink",
     "reverse_etl_unittest_topic_setup",
+    # the teardown asset the rebuild job chains ahead of the setup selection
+    "reverse_etl_unittest_reset_all",
 }
 
 
@@ -110,10 +112,14 @@ class TestAssets:
 
 
 class TestJobs:
-    def test_every_sync_gets_a_setup_job_a_reset_job_and_a_health_check_job(self):
+    def test_every_sync_gets_a_setup_job_a_rebuild_job_a_sync_job_and_a_health_check_job(self):
         names = job_names(build())
-        assert {"reverse_etl_unittest_setup_job", "reverse_etl_unittest_reset_job"} <= names
-        assert len(names) == 3
+        assert {
+            "reverse_etl_unittest_setup_job",
+            "reverse_etl_unittest_rebuild_job",
+            "reverse_etl_unittest_sync_job",
+        } <= names
+        assert len(names) == 4
 
     def test_source_columns_add_the_make_change_job(self):
         assert "reverse_etl_unittest_make_change_job" in job_names(build(sync__source_columns=COLUMNS))
@@ -124,8 +130,10 @@ class TestJobs:
         assert "reverse_etl_unittest_make_change" not in asset_names(defs)
 
     def test_job_names_follow_the_overrides(self):
-        names = job_names(build(setup_job="my_setup", reset_job="my_reset"))
-        assert {"my_setup", "my_reset"} <= names
+        # the reset_job name stays in the config for the released component, but the
+        # demo no longer builds a standalone reset job — the rebuild job owns that
+        names = job_names(build(setup_job="my_setup"))
+        assert "my_setup" in names
 
     def test_there_is_one_asset_check_and_one_schedule_for_the_sink_health(self):
         defs = build()
@@ -134,6 +142,10 @@ class TestJobs:
 
 
 class TestSetupJobSelection:
+    # the setup job's selection: everything the demo builds except the reset_all asset,
+    # which only the rebuild job chains in (a plain Setup must not reset)
+    SETUP_SELECTION = BASE - {"reverse_etl_unittest_reset_all"}
+
     def selected(self, defs, resources, job):
         resolved = with_fakes(defs, resources).resolve_job_def(job)
         return {key.to_user_string() for key in resolved.asset_layer.executable_asset_keys}
@@ -151,11 +163,11 @@ class TestSetupJobSelection:
         assert set(sync.required_resource_keys) - {"io_manager"} == set()
 
     def test_the_setup_job_runs_the_pipeline_assets_and_the_topic_asset(self, resources):
-        assert self.selected(build(), resources, "reverse_etl_unittest_setup_job") == BASE
+        assert self.selected(build(), resources, "reverse_etl_unittest_setup_job") == self.SETUP_SELECTION
 
     def test_seed_runs_in_the_setup_job_too(self, resources):
         defs = build(sync__seed_statements=["SELECT 1"])
-        assert self.selected(defs, resources, "reverse_etl_unittest_setup_job") == BASE | {"reverse_etl_unittest_seed"}
+        assert self.selected(defs, resources, "reverse_etl_unittest_setup_job") == self.SETUP_SELECTION | {"reverse_etl_unittest_seed"}
 
     def test_make_change_is_not_part_of_the_setup_job(self, resources):
         defs = build(sync__source_columns=COLUMNS)
@@ -167,7 +179,7 @@ class TestSetupJobSelection:
             return None
 
         defs = dg.Definitions.merge(build(create_topic_asset=False), dg.Definitions(assets=[shared_topic_setup]))
-        assert self.selected(defs, resources, "reverse_etl_unittest_setup_job") == BASE
+        assert self.selected(defs, resources, "reverse_etl_unittest_setup_job") == self.SETUP_SELECTION
 
 
 class TestTargets:
@@ -197,7 +209,11 @@ class TestTargets:
         defs = build(targets__targets=["risingwave"])
         assert len(defs.asset_checks) == 0
         assert len(defs.schedules) == 0
-        assert job_names(defs) == {"reverse_etl_unittest_setup_job", "reverse_etl_unittest_reset_job"}
+        assert job_names(defs) == {
+            "reverse_etl_unittest_setup_job",
+            "reverse_etl_unittest_rebuild_job",
+            "reverse_etl_unittest_sync_job",
+        }
 
     def test_the_default_builds_both_warehouse_targets_and_the_health_check(self):
         defs = build()
@@ -247,4 +263,4 @@ class TestLoadable:
             build(name="one", sync__sync_name="reverse_etl_one"), build(name="two", sync__sync_name="reverse_etl_two")
         )
         assert len(asset_names(merged)) == 2 * len(BASE)
-        assert len(job_names(merged)) == 6
+        assert len(job_names(merged)) == 8

@@ -1023,12 +1023,10 @@ function renderSession(sc) {
         if (/^(Sync|Bulk insert|Change )/.test(label)) {
           const plan = label.startsWith("Sync") ? SYNC_PLAN : CHANGE_PLAN;
           run(label, null, plan, null, d.active);
-        } else if (/^(Reset|Setup)$/i.test(label)) {
-          // a Reset-and-set-up chain mid-flight: adopt the running action and
-          // finish the chain — a reset still owes its setup
-          const action = label.toLowerCase();
-          const actions = action === "reset" ? ["reset", "setup"] : ["setup"];
-          runRebuildChain(actions, { runId: d.active.runId, url: d.active.url });
+        } else if (/^Reset and set up$/.test(label)) {
+          // a rebuild run (teardown + setup in one) mid-flight: adopt it — the
+          // rebuild needs no continuation, the card just re-attaches and finishes
+          runRebuildChain(["rebuild"], { runId: d.active.runId, url: d.active.url });
         }
       }
     } catch (e) { console.error("run adoption failed:", e); }
@@ -1306,7 +1304,7 @@ async function runRebuildChain(actions, adopt = null) {
   try {
     for (let i = 0; i < actions.length; i++) {
       const action = actions[i];
-      live.begin(`Reset and set up · ${action}`, "");
+      live.begin(action === "rebuild" ? "Reset and set up" : `Reset and set up · ${action}`, "");
       let started;
       if (i === 0 && adopt) {
         started = { runId: adopt.runId, url: adopt.url || "" };
@@ -1333,7 +1331,9 @@ async function runRebuildChain(actions, adopt = null) {
   }
   lock(false);
 }
-$("do-rebuild").onclick = () => runRebuildChain(["reset", "setup"]);
+// one rebuild run (teardown asset + the full setup chain in one Dagster job) where
+// the reset and setup used to be two runs and two code imports
+$("do-rebuild").onclick = () => runRebuildChain(["rebuild"]);
 // The inspect cards speak the 2D page's conventions: a colored headline, sub
 // lines (mono for SQL/paths, strong for the load-bearing claims, tables for
 // rows) and honest failure copy — no JSON dumps.
@@ -1354,8 +1354,8 @@ function card(headline, subs, ok) {
 const fmtN = (n) => Number(n).toLocaleString("en-US");
 
 async function inspect(btn, url, num = "3", format = null) {
-  if (btn.classList.contains("running")) return;
-  document.querySelectorAll("#rail button.running").forEach((b) => b.classList.remove("running"));
+  if (busy) return;
+  lock(true);
   btn.classList.add("running");
   showInfo({ num, t: btn.textContent.trim(), d: '<p class="hint">running…</p>' });
   try {
@@ -1364,6 +1364,7 @@ async function inspect(btn, url, num = "3", format = null) {
     showInfo({ num, t: btn.textContent.trim(), d: body });
   } finally {
     btn.classList.remove("running");
+    lock(false);
   }
 }
 
@@ -1512,10 +1513,14 @@ for (const s of SYNCS) {
   $("sync-select").appendChild(opt);
 }
 
-// helper pill
+// helper pill — `helper` also feeds the rail lock: lock(false) computes
+// `on || !helper`, so an undeclared name here would throw on every unlock
+// and leave the buttons disabled after the first run (seen live 2026-12-13)
+let helper = false;
 (async () => {
   try {
     const d = await get("/api/ping");
+    helper = !!d.ok;
     $("helper-pill").classList.toggle("ok", !!d.ok);
     $("bar-msg").textContent = d.ok ? "demo helper connected" : "demo helper unreachable";
   } catch {

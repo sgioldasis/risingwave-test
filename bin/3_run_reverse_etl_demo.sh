@@ -120,7 +120,13 @@ log "=== Setting up CloudBeaver (admin + demo connections) ==="
 python3 scripts/setup_cloudbeaver.py \
     || echo "⚠️  CloudBeaver setup failed — open http://localhost:8978 and configure manually" >&2
 
-log "=== Demos on http://localhost:$PORT/?sync=delta and http://localhost:$PORT/jobotron ==="
+# the Jobotron panel is only announced when this start actually warmed it up
+# (--jobotron); the default start's output stays about the reverse-ETL demo
+if [ "$JOBOTRON_WARMUP" = "1" ]; then
+    log "=== Demos on http://localhost:$PORT/?sync=delta and http://localhost:$PORT/jobotron ==="
+else
+    log "=== Demo on http://localhost:$PORT/?sync=delta ==="
+fi
 echo "    (StarRocks web UI: http://localhost:8978 — CloudBeaver, admin / Sr_poc_admin_2026)"
 set -a
 . "$(dirname "$0")/../.env"

@@ -5,6 +5,7 @@ reusable sync component (decoupling plan step 4): a team pointing the sync at an
 existing table brings their own table and their own state, and gets neither asset.
 """
 
+import json
 import time
 
 from dagster import AssetExecutionContext, AssetKey, MetadataValue, asset
@@ -12,18 +13,24 @@ from deltalake import DeltaTable
 from kaizen_dagster_reverse_etl.core import delta_reader
 from kaizen_dagster_reverse_etl.core.connections import DatabricksApi as LibraryDatabricks
 from kaizen_dagster_reverse_etl.core.state import delta_state_ddl, iceberg_state_ddl
+from kaizen_dagster_reverse_etl.core.wire import last_schema_json
 
 from . import reverse_etl_connections as connections
 from .databricks_cost_meter import reset as meter_reset
 from .reverse_etl_cdf_setup import _cost_metadata
-from .reverse_etl_state import DuckDBSyncState, PostgresSyncState
+from .reverse_etl_state import DuckDBSyncState, PostgresSyncState, build_sync_state
 from .reverse_etl_config import ReverseEtlSyncConfig
 
 
-def build_table_setup_asset(cfg: ReverseEtlSyncConfig):
+def build_table_setup_asset(cfg: ReverseEtlSyncConfig, reset_dep: "AssetKey | None" = None):
     @asset(
         name=cfg.table_setup_asset,
         group_name=cfg.group_name,
+        # reset_dep (the rebuild job only): one Nothing-edge puts the teardown ahead of
+        # the create in the graph. The setup job's selection does not include the reset
+        # asset, so a plain setup runs unblocked — the dep only binds where both are
+        # selected.
+        deps=([reset_dep] if reset_dep is not None else []),
         description=(
             f"Create the reverse-ETL source table {cfg.source_fqn} (Change Data Feed enabled "
             "at creation) and its watermark bookkeeping table, if absent. "
@@ -191,6 +198,32 @@ def build_table_setup_asset(cfg: ReverseEtlSyncConfig):
             state_desc = f"{cfg.state_table} (Postgres)"
         context.log.info(f"{state_desc} ready (watermark + last_schema per sync)")
 
+        # The watermark baseline (replaces the old baseline sync, 2026-12-13): record the
+        # table's current version + schema BEFORE the seed commits. The sync's first-run
+        # contract baselines at the table's CURRENT version when the state is empty — with
+        # the seed already committed by then, that silently skips the seeds (tried and
+        # reverted the same day). Writing the pre-seed version here makes the ONE sync
+        # after the seed read exactly the seed's versions, so the rebuild/setup job leaves
+        # the demo fully synced and the recovery's separate first-sync round is gone.
+        # last_schema is the wire's own format (name + columnMapping id, None where the
+        # engine can't see ids) — the state row must be byte-compatible with what a sync
+        # writes, or the drop/rename guard misreads the next run. The version probe lives
+        # on the module-global LibraryDatabricks (the demo wrapper delegates the control
+        # plane to it) — the uncached variant: the tables may just have moved. No local
+        # import here: the plain-Delta branch above already uses the module global, and a
+        # function-level import would make the name local and blow up that earlier use.
+        fields, column_ids = connections.source_schema(databricks, token, cfg)
+        version = LibraryDatabricks(databricks.workspace_url).table_version(token, cfg.source_fqn)
+        if version is None:
+            raise RuntimeError(f"{cfg.source_fqn}: no table version readable — cannot baseline the watermark")
+        build_sync_state(cfg, postgres, databricks).write(
+            cfg.sync_name, version, last_schema_json(fields, column_ids),
+            source_fqn=cfg.source_fqn, label=cfg.label,
+        )
+        context.log.info(
+            f"Watermark baselined at version {version} ({len(fields)} columns) — the seed's commits are the next sync's reads"
+        )
+
         context.add_output_metadata({
             "source_table": MetadataValue.text(cfg.source_fqn),
             "state_table": MetadataValue.text(state_desc),
@@ -204,17 +237,13 @@ def build_seed_asset(cfg: ReverseEtlSyncConfig):
     @asset(
         name=cfg.seed_asset,
         group_name=cfg.group_name,
-        # After everything else, so the rows are not picked up by the setup job's
-        # first sync and the demo can show them arriving.
-        deps=[
-            AssetKey(cfg.table_setup_asset),
-            AssetKey(cfg.sync_asset),
-            AssetKey(cfg.risingwave_asset),
-            AssetKey(cfg.sink_asset),
-        ],
+        # After the tables exist (and the watermark is baselined), BEFORE the sync:
+        # the setup/rebuild job's single sync then reads exactly the seed's commits and
+        # lands them on the targets — the demo is fully synced when the job ends.
+        deps=[AssetKey(cfg.table_setup_asset)],
         description=(
             f"Run the demo seed statements against {cfg.source_fqn} (insert, update, delete). "
-            f"Not synced until {cfg.sync_asset} runs."
+            f"Delivered to the targets by {cfg.sync_asset}, which runs right after this."
         ),
     )
     def seed(context: AssetExecutionContext):
