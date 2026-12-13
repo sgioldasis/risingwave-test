@@ -676,8 +676,10 @@ warehouse use in the demo loop is the one `CREATE TABLE IF NOT EXISTS` statement
 that setup runs to create the state table. The demo
 helper reads the metadata back through GraphQL and shows it as the "Databricks
 cost" chip; the semantics (seconds, not DBUs) are in
-[`REVERSE_ETL_DBU_COST_NOTES.md`](REVERSE_ETL_DBU_COST_NOTES.md). Per-process is deliberate: multiprocess steps get
-isolation for free, and the in-process setup job resets at every asset entry.
+[`REVERSE_ETL_DBU_COST_NOTES.md`](REVERSE_ETL_DBU_COST_NOTES.md). Every demo job now
+runs `in_process`, so the meter resets at every asset entry (the multiprocess
+per-step isolation that used to split it is gone — see the executor-choice
+gotcha in §11).
 
 ## 10. One change, end to end
 

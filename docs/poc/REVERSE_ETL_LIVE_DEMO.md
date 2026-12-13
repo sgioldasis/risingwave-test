@@ -97,7 +97,8 @@ While a sync runs (2026-10-19): the diagram walks the sync's steps and, on succe
 downstream ones — the watermark move, the two readers, Postgres — before the green badges land; a failure
 stops at the watermark step with red badges. The walk's timing is the page's own (Dagster reports only run
 status), but the status chip and the run log show the run's **real** progress read back from the Dagster
-event log: the sync's per-chunk heartbeat (`Chunk 2/6: table versions 2-3 of 4, 2 rows, 1 events (total 4)`) replaces
+event log: the sync's per-chunk heartbeat (`Chunk 2/6: table versions 2-3 of 4, 2 rows, 1 events (total 4)`;
+a single-commit chunk says `table version 2 of 4` — the delta sync's chunked reads always do) replaces
 the invented phase counter in the chip, and the heartbeat and schema-propagation lines (`Produced N event(s)
 to …`, `Added column(s) to the RisingWave table …`) appear in the run log as they are logged.
 
