@@ -729,7 +729,11 @@ of the proven size. The reset flow clears the table when the demo is done.
 - **The rid columns were retired** (2026-12-12): identity columns blocked UniForm and
   served nothing downstream; the change droplet keys on `id`.
 - **The sync labels/ops log and cost meter** (demo server) accumulate server-side so
-  page reloads cannot reset them; the cards' rounded costs sum exactly to the total.
+  page reloads cannot reset them; the cards' rounded costs sum exactly to the total. The
+  server also tracks every launched-but-unfinished run (`_ACTIVE_RUNS`) and reports it as
+  `active` in `/api/operations`, so a hard refresh mid-run re-attaches the page to the
+  in-flight run instead of orphaning it — and a run whose launching page died still has
+  its terminal status reconciled (and its cost recorded) on the next page load.
 - **The notebook path exists as a comparison only** — running syncs via the Dagster
   asset is the default (the notebook job starts a costly Databricks cluster; the
   notebook is how a Databricks-side engineer would run the identical flow).

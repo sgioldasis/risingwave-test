@@ -62,6 +62,11 @@ An animated walkthrough of one change, step by step with a description of each s
 [`reverse_etl_data_flow.html`](reverse_etl_data_flow.html) (open it in a browser). It also describes what the
 Databricks source table needs and how to define it. For the code behind it — config, assets, both sync
 backends, Kafka production, targets — see [`REVERSE_ETL_CODE_WALKTHROUGH.md`](REVERSE_ETL_CODE_WALKTHROUGH.md).
+The same walkthrough exists as a 3D scene, [`reverse_etl_3d.html`](reverse_etl_3d.html) (served at `/3d`):
+the pipeline as physical nodes, data particles flowing the real paths while a run narrates, and the same
+ops panel (Running / Session cost / History). A hard refresh mid-run is safe there: the demo server tracks
+every launched run, and the page re-attaches to the in-flight one on load (its card, cost and history all
+live server-side, so they survive any reload; a reset clears them with the cost total).
 
 To run the steps from the page, start `./bin/3_run_reverse_etl_demo.sh` and open `http://localhost:4002/?sync=avro`.
 The script starts the demo's containers **and** the StarRocks serving stack (FE + CN, catalog init, and the
@@ -70,6 +75,9 @@ serving — so every button works from the first click.
 If buttons fail with "Dagster's code server is unreachable" (typical after the Mac slept with the stack up —
 the code server kills itself when heartbeats stop), run `docker compose restart dagster-webserver dagster-daemon`
 and click again.
+The demo server itself is supervised by the same script (it respawns within 2s whenever it exits): to pick up
+edits in `scripts/reverse_etl_demo_server.py`, kill the process and start nothing — hand-starting a second
+instance silently splits the port into an IPv6 and an IPv4 server, each with its own in-memory history.
 (`cdf`, `orders` and `delta` work too — the page's top-bar table selector switches sync live and updates the
 URL, so `?sync=` is only needed for the first load). Step 1 makes an insert, update, delete, column add or
 column drop in Databricks, steps 2 to 5 and 8 run the sync
