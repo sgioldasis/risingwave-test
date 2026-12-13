@@ -237,6 +237,61 @@ version, and `last_schema` reflects the source's current columns (that is the
 drop-propagation evidence). If the watermark stalls while `DESCRIBE HISTORY`
 grows, the sync runs are failing — check Dagster before Databricks.
 
+## 6. The catalogManaged case (2026-12-13)
+
+An existing table can carry Delta's `catalogManaged` protocol feature — UC
+auto-stamps it on managed tables at CREATE, and it is what makes delta-rs
+refuse the table outright: the kernel demands the catalog's max version, which
+the deltalake binding does not expose (delta-io/delta-rs#4549). The refusal
+applies to **every version whose metadata carries the feature**, so it is not
+just a head-of-log problem. Three ways in, by how much you may touch the
+table:
+
+**You cannot alter the table** — run the sync with `read_engine:
+databricks_sql`. The warehouse reads `table_changes()` happily on
+catalogManaged tables; the cost is ~2–8s of warehouse per sync and everything
+else in this note is unchanged.
+
+**You may alter it once** — the zero-DBU route, in four steps. The trick is
+the watermark is engine-agnostic: both engines version off the same Delta
+commits and resume at `last_version + 1` either way, so the SQL engine can
+seed the watermark past the history delta-rs cannot read.
+
+1. Drop the feature once (needs table ownership/MANAGE):
+   `ALTER TABLE <fqn> DROP FEATURE catalogManaged;` — verified live; the
+   removal reaches the Delta log asynchronously (~2s), and every version below
+   the drop commit becomes **permanently unreadable** to delta-rs.
+2. Define the sync with `read_engine: databricks_sql` (leave
+   `storage_credential` unset — it pairs with `delta_rss` only) and run the
+   setup job. The first sync reads the **current snapshot as inserts**: every
+   row lands on the targets and the watermark is written at the head version.
+   For event-level history instead of current state, set
+   `REVERSE_ETL_BACKFILL_FROM_VERSION=<first version>` for that one run —
+   subject to `table_changes()`'s 7-day retention.
+3. Flip the engine: `read_engine: delta_rss` +
+   `storage_credential: vended`, reload the definitions, run the sync again.
+   It resumes at `watermark + 1` — zero DBUs from here on, no storage
+   identity anywhere.
+4. Keep `sync_name` and the state backend identical across the flip; the
+   watermark is the only thing that carries over, and it is enough.
+
+The order matters: the SQL backfill must precede the first vended sync. A
+vended first run on a freshly-dropped table would baseline at the drop
+version with an empty mirror — correct but lossier. With the watermark seeded
+past the floor, the kernel never touches a version it would refuse.
+
+Two watch-items: UC could re-stamp the feature on a future platform upgrade
+(the fix is the same one ALTER), and if other engines read the table through
+UniForm's Iceberg REST face, verify that face still serves reads after the
+drop — reads were never the gated side, but a live consumer deserves a test.
+
+**You may recreate the table** — the demo's own lifecycle: create it plain
+(CDF + column mapping, no UniForm), let UC auto-upgrade it to catalogManaged,
+drop the feature right after the CREATE, and poll the log until delta-rs
+loads the head (~2s publication). Version 0 is clean, so the first sync
+backfills the **full history** from the beginning — the strongest variant,
+and what the delta sync's setup asset does since 2026-12-13.
+
 ## A worked example, from zero (defaults only)
 
 A complete runbook: create a realistic table with pure Databricks defaults —
