@@ -1,6 +1,6 @@
 # Reverse-ETL technical design — every decision and its reason
 
-Design record for **kaizen-dagster-reverse-etl 0.2.14** (the library) and the demo
+Design record for **kaizen-dagster-reverse-etl 0.2.16** (the library) and the demo
 deployment built on it in the `risingwave-test` repository. Companion file:
 `reverse_etl_library_code.md` — the complete library source, every module, which this
 document references by module name. Read the two together: this document says *why*;
@@ -603,7 +603,8 @@ whole run. Dagster's multiprocess executor runs each step in its own process, wh
 keeps the snapshots per-step." The idle path reports the meter too (a no-op's usage is
 0 and saying so is the point). The demo's cost meter extends this with the run's
 cluster seconds and a `databricks_compute` text line naming where the watermark state
-lives.
+lives. Since 2026-12-13 every demo job runs `in_process` (§13.4), so the accumulator
+spans the whole run — the meter resets at every asset entry, not per subprocess.
 
 ---
 
@@ -676,9 +677,9 @@ vended credential (§8.5) — the zero-DBU, no-storage-identity engine, live and
 (sync 59s, warehouse 0.0s, cluster 0.0s). The other four sources stay Delta+CDF+**UniForm**
 (`enableIcebergCompatV2=true`, `universalFormat.enabledFormats='iceberg'`, CDF on —
 UniForm and CDF coexist by design) with their SQL-engine reads available. Watermark
-state lives in per-sync UC Iceberg tables over vended credentials. StarRocks reads the
-four UniForm sources in place through the `databricks_uc` catalog (UniForm's Iceberg
-REST over UC, vending) — the HMS-shim `delta_federation` catalog was retired
+state lives in per-sync UC Iceberg tables over vended credentials. StarRocks reads
+Databricks through the `databricks_uc` catalog — the four UniForm sources via
+UniForm's Iceberg REST face over UC, with vending — the HMS-shim `delta_federation` catalog was retired
 2026-12-12 (UC metadata is always fresh; nothing to self-heal); the plain-Delta delta
 source is deliberately **not visible** there (no Iceberg face) — StarRocks serves its
 *target* table instead, and the source itself is browsable zero-DBU via delta-rs.
@@ -732,8 +733,22 @@ of the proven size. The reset flow clears the table when the demo is done.
   page reloads cannot reset them; the cards' rounded costs sum exactly to the total. The
   server also tracks every launched-but-unfinished run (`_ACTIVE_RUNS`) and reports it as
   `active` in `/api/operations`, so a hard refresh mid-run re-attaches the page to the
-  in-flight run instead of orphaning it — and a run whose launching page died still has
-  its terminal status reconciled (and its cost recorded) on the next page load.
+  in-flight run instead of orphaning it — a mid-flight **Reset-and-set-up re-chains too**
+  (the adopted reset still runs its setup, so the chain finishes even if the page that
+  launched it is gone) — and a run whose launching page died still has its terminal
+  status reconciled (and its cost recorded) on the next page load.
+- **Every demo job runs `in_process`** (2026-12-13): setup, change, reset — and the sync
+  itself, which moved off the default multiprocess executor onto a named
+  `reverse_etl_<sync>_sync_job` (launched by the UI's Sync button and the recovery's
+  first syncs). The multiprocess default spawns a fresh subprocess **per step** that
+  re-imports dagster + the library (~15-27s on this VM) before doing ~1s of work;
+  in-process cut a no-op delta sync from ~89s to ~26s launch→terminal. The sync job
+  runs the **topic asset first** (the component's own `_require_topic` contract): a
+  topic deleted on the staging cluster self-heals on the next sync. Missing UC
+  source/state tables still need a reset-and-set-up — exercised for real the same day,
+  when staging deleted `reverse_etl_delta_topic` and both delta UC tables while the
+  other four syncs' artifacts survived; the demo's Setup job recreated all three in
+  ~105s.
 - **The notebook path exists as a comparison only** — running syncs via the Dagster
   asset is the default (the notebook job starts a costly Databricks cluster; the
   notebook is how a Databricks-side engineer would run the identical flow).
