@@ -567,14 +567,25 @@ All factories take the config and return Dagster objects; all names come from it
 
 - **`build_table_setup_asset`** (`reverse_etl_demo_assets.py`) — creates the source table if absent, with the
   properties the whole design rests on: `delta.enableChangeDataFeed`, column
-  mapping, deletion vectors off, UniForm/iceberg compat — plus the identity key —
-  and the watermark state table. For the delta backend (the demo default) that is
-  the sync's own UC Delta table `cfg.state_fqn`, created with one warehouse
+  mapping, deletion vectors off — plus the identity key — and the watermark state
+  table. Since 2026-12-13 the source shape is **per sync**: the four UniForm
+  sources add UniForm/iceberg compat (StarRocks reads them through
+  `databricks_uc`); the delta sync's source stays **plain Delta** (no UniForm) for
+  the vended delta-rs engine — and because UC auto-upgrades managed tables on its
+  own storage to `catalogManaged` at CREATE (which blocks delta-rs,
+  delta-io/delta-rs#4549), the asset drops the feature right after the CREATE and
+  polls the Delta log until delta-rs can load the head (the removal publishes
+  asynchronously, ~2s measured). For the delta backend the state table is the
+  sync's own UC Delta table `cfg.state_fqn`, created with one warehouse
   statement — `delta_state_ddl()` with `delta.enableDeletionVectors` and
   `delta.enableRowTracking` disabled, the Databricks defaults delta-rs cannot
   read or write — because a managed UC table cannot be created through the UC
   REST API from outside Databricks; delta-rs does everything after that. The
-  Postgres state table (`reverse_etl_sync_state`, `get_postgres_connection`) is
+  delta sync itself uses the **iceberg** state backend (a UC Iceberg table,
+  `iceberg_state_ddl()` plus the unlock ALTER, read and written by pyiceberg over
+  vended credentials; the demo patches the DDL with `IF NOT EXISTS` and tolerates
+  the already-unlocked ALTER on re-runs). The Postgres state table
+  (`reverse_etl_sync_state`, `get_postgres_connection`) is
   still created for the postgres backend. Idempotent (`IF NOT EXISTS` everywhere).
 - **`build_seed_asset`** — optional demo rows (the YAML's `seed_statements`,
   `{source_table}` substituted), run as the *last* step of the setup job so the
@@ -729,7 +740,12 @@ isolation for free, and the in-process setup job resets at every asset entry.
 - **Watermark + inclusive `startingVersion`**: any new reader of the state table
   must resume at `last_version + 1`, or the last synced version is re-delivered
   (harmless for upserts, wrong for deletes' audit trail).
-- **UniForm split**: source tables stay UniForm (Iceberg readers); the state
+- **UniForm split** (updated 2026-12-13): the four SQL-engine sources stay
+  UniForm (Iceberg readers); the delta source is deliberately **plain Delta** —
+  its reader is the vended delta-rs engine (0.2.15's `storage_credential: vended`),
+  which requires a non-catalogManaged protocol (delta-io/delta-rs#4549), and the
+  trade is StarRocks cannot see the source (no Iceberg face) — SR serves the delta
+  *target* instead. The state
   table must keep a delta-rs-compatible protocol — created plain Delta with
   `delta.enableDeletionVectors` and `delta.enableRowTracking` disabled (the two
   Databricks defaults delta-rs can neither read nor write; §8's setup statement

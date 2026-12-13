@@ -351,6 +351,13 @@ as the Databricks-compute alternative and shares the watermark unchanged.
 
 ### Why the make-change itself is not worth de-costing (2026-10-14)
 
+> **2026-12-13 supersession:** the premise below that "the source must stay
+> UniForm" no longer holds — the delta source went plain Delta and the *read*
+> became zero-DBU via the vended delta-rs engine (see the 2026-12-13 addendum in
+> section 5). The make-change **write** itself remains warehouse-billed for
+> exactly the reasons recorded here: every API write path runs on Databricks
+> compute.
+
 Considered making the remaining make-change write free via APIs. Conclusion: it
 is already at the floor. Every Databricks API that can write a UC-managed Delta
 table runs on Databricks compute — Statement Execution (SQL warehouse, the
@@ -526,6 +533,28 @@ Two verified findings worth keeping:
 - The reconstruction reproduces `table_changes()`'s output exactly on the demo
   loop: backfill of the 3-row seed as inserts, then insert/update/delete change
   ops each produced the same single event the CDF read produced.
+
+### 2026-12-13 — the zero-DBU source read shipped without Spark: vended delta-rs
+
+The delta sync's read is now `read_engine: delta_rss` +
+`storage_credential: vended` (library 0.2.15/0.2.16): UC vends a short-lived,
+table-scoped SAS per run (the temporary-table-credentials API, keyed by table_id),
+and delta-rs reads the Delta log and data over HTTPS with it — no storage identity
+presented anywhere, no warehouse statements, **0.0 warehouse seconds per sync**
+(live: a 59s run moving 120k events). The blocker that parked this among the
+rejected alternatives — `catalogManaged` — was cleared by making the source plain
+Delta: UC auto-upgrades managed tables to catalogManaged at CREATE (declaring it
+`unsupported` is rejected outright), so the setup asset drops the feature right
+after the CREATE and polls the log until delta-rs loads the head (~2s publication,
+measured). Versions below the drop commit stay permanently unloadable to the
+kernel, so a first run baselines at the first readable version (0.2.16) — honest,
+since those commits are protocol-only with zero data rows. The trade: the delta
+source left the `databricks_uc` catalog (no UniForm face), so StarRocks serves the
+delta *target* instead of the source — the free-read premise moves from "SR reads
+the source" to "the sync itself reads for free; SR reads what it serves". The
+other four sources keep their UniForm + SQL-engine reads (~2–8s per sync,
+unchanged). What still costs DBUs in the demo loop: the make-change write
+(~1–2s), the four SQL-engine syncs, and the setup statements.
 
 ---
 

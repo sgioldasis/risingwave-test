@@ -29,15 +29,19 @@ Databricks table (Change Data Feed)
 
 Names are for the `avro` sync. Every name is `reverse_etl_<label>_<role>`, so for `cdf` or `orders` replace `avro`.
 The demo also has a `delta` sync whose source table is created as **plain Delta** (`uniform: false` in its
-`defs.yaml` — Change Data Feed only, no UniForm/Iceberg/column-mapping properties): it shows the pipeline is
-UniForm-agnostic end to end. The trade-off is visible in StarRocks, whose `databricks_uc` catalog reads tables
-through UniForm's Iceberg metadata — `reverse_etl_delta_source` does not appear there. The `delta` sync is also
+`defs.yaml` — Change Data Feed + column mapping, **no UniForm/Iceberg face**): the vended delta-rs engine's
+requirement. The sync reads it with `read_engine: delta_rss` + `storage_credential: vended` (library 0.2.15+) —
+UC vends a short-lived, table-scoped SAS per run and delta-rs reads the log and data directly, so the sync
+costs **zero DBUs** and presents no storage identity anywhere; the setup asset drops UC's automatic
+`catalogManaged` upgrade at CREATE (delta-io/delta-rs#4549 blocks delta-rs on such tables) and polls the log
+until the removal is published. The trade-off is visible in StarRocks, whose `databricks_uc` catalog reads tables
+through UniForm's Iceberg metadata — `reverse_etl_delta_source` does not appear there; StarRocks serves the
+delta *target* instead. The `delta` sync is also
 the one with a **third target**: a StarRocks Primary Key table fed by a Routine Load (Debezium Avro, the
 `starrocks` target in its `defs.yaml`), rebuilt by the setup job and kept in step with the source's schema
 changes by the same sync hooks that care for RisingWave and Postgres — adds before the messages, renames/drops
 after delivery; see [STARROCKS_SERVING_LAYER.md](STARROCKS_SERVING_LAYER.md) §12 for the ingestion DDL and the
-schema-change semantics. The delta source is *also* readable by StarRocks with no pipeline at all — the Delta
-catalog federation (§13 of the same doc, demo button "StarRocks reads Delta in place"). The `avro`/`cdf`/`orders`
+schema-change semantics. The `avro`/`cdf`/`orders`
 syncs remain two-target (RisingWave + Postgres), so the schema-change sections below describe those two; on the
 `delta` sync every statement about the targets holds for StarRocks as well.
 

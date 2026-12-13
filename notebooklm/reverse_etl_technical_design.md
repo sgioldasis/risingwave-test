@@ -1,0 +1,827 @@
+# Reverse-ETL technical design — every decision and its reason
+
+Design record for **kaizen-dagster-reverse-etl 0.2.14** (the library) and the demo
+deployment built on it in the `risingwave-test` repository. Companion file:
+`reverse_etl_library_code.md` — the complete library source, every module, which this
+document references by module name. Read the two together: this document says *why*;
+the code file says *what, exactly*.
+
+---
+
+## 1. What the library is — and deliberately is not
+
+**Is:** a Dagster component library that moves one Delta table's changes to one Kafka
+topic as Debezium-style events. Batch, not streaming: each run reads the commits since
+the last watermark, produces them, and advances the watermark. The sync asset is the
+only asset the component builds; its connections come from environment-fed functions.
+
+**Deliberately is not:**
+
+- **Not a Spark job, no JVM, no Databricks compute in the delta-rs engine.** The
+  original sin the library was built to escape: the first implementations used either
+  the OSS Spark `readChangeFeed` (a local JVM) or `table_changes()` on a warehouse
+  (DBUs). The delta-rs engine (core/delta_reader.py) reconstructs the change feed by
+  diffing per-version snapshots — the same thing Spark's CDF read does internally —
+  with no warehouse and no JVM. Reason: the library's summary line is "zero Databricks
+  compute", and the delta-rs engine is what makes that literal.
+- **Not an infra creator.** The component creates no topic, no state table, no
+  connector. The topic and the state store are the deployment's to provide, and both
+  are *checked before anything runs* — a missing one fails the sync with the exact
+  statement to create it (the Postgres DDL rides in the error message). Reason: a
+  reusable component that silently creates shared infrastructure becomes the thing
+  teams fear; fail-fast with the remedy keeps ownership explicit.
+- **Not schema-management for downstream.** Column adds/drops/renames on the *source*
+  are detected and propagated, but the downstream tables' schema lifecycle is a
+  consuming project's concern (the hooks exist exactly for that). Reason: the core
+  stays deployable without any specific target.
+- **Not multi-key.** One key column (the surrogate that identifies a row downstream).
+  Reason: the Debezium JDBC sink resolves the primary key from `record_key`, and every
+  consumer upserts by that one key; composite keys complicate the envelope and the
+  upsert story for no demo need.
+
+**The one target is Kafka.** Everything downstream (Postgres via Debezium JDBC sink,
+RisingWave via `FORMAT DEBEZIUM ENCODE AVRO`, StarRocks via Routine Load, DuckDB in
+tests) consumes the topic independently. Reason (a rejected alternative): routing
+predictions/reads through StarRocks or JDBC directly was tried and reverted — Kafka as
+the single fan-out point keeps the sync's contract tiny, keeps targets decoupled, and
+lets each reader keep its own offset/pace.
+
+---
+
+## 2. The context that shaped every credential decision
+
+Infra's position (APR-351, comment 22436461): the service principal's direct RBAC on
+the storage account (`sr-poc-cont1`) will be removed after the PoC and will never exist
+in production. Everything the sync does must go through UC permissions + vended
+credentials or Databricks compute. Every major architectural move in the library's
+0.1.x–0.2.x line is a step down that cliff:
+
+| Step | What moved | Why |
+|---|---|---|
+| Watermark state → UC Iceberg + pyiceberg over **vended credentials** (0.1.6) | The state table's delta-rs-over-storage reads/writes | No direct storage identity; the catalog's short-lived tokens serve the data plane |
+| CDF read → **Statement Execution** `table_changes()` (0.2.3, "option b") | The sync's read path, the last direct-storage dependency | The warehouse serves the data; UC serves the permissions; no storage credential is ever presented. Cost: ~2–8s of 2X-Small PRO time per sync — the deliberate trade for credential-freedom |
+| Delta-federation → **databricks_uc** (retired 2026-12-12) | How StarRocks reads the sources | UniForm's Iceberg REST over UC with vending replaced an HMS-shim catalog and its self-healing |
+| Static ADLS creds → **commented out** (SR restarted with zero storage credentials) | StarRocks's ADLS identity | Every table it reads is migrated to `sr_poc_vented_test2` with vending |
+| Source read → **delta-rs over a per-run vended credential** (0.2.15, `storage_credential: vended`) | The sync's source reads — the last DBU-costing path | Zero DBU, no storage identity anywhere: UC vends a short-lived, table-scoped SAS per run (§8.5). Live: 59s sync, warehouse 0.0s |
+
+The vended delta-rs engine was **shipped in 0.2.15/0.2.16** after having been parked as
+blocked. The blocker was real: Delta's `catalogManaged` protocol feature makes delta-rs
+demand the max catalog version, which the deltalake Python binding (1.7.0) exposes no
+`with_max_catalog_version` for (tracked upstream as delta-io/delta-rs#4549). The
+resolution did not wait for upstream — it made the *source* plain Delta:
+
+- **UC auto-upgrades managed tables on its own storage to `catalogManaged` at CREATE**
+  (the feature is stamped into the create commit; declaring it `unsupported` is rejected
+  outright). The demo's setup asset runs `ALTER TABLE … DROP FEATURE catalogManaged`
+  right after the CREATE — reverting the auto-upgrade, which is what keeps the source
+  plain. Vending itself does NOT re-stamp it (verified).
+- **Versions below the drop commit are permanently unloadable to delta-rs** (the kernel
+  refuses any version whose metadata carries `catalogManaged`). The drop commit is the
+  first clean one, and CDF-from-scratch on such a table is impossible with this binding —
+  so 0.2.16 added `Max catalog version` to `delta_reader._VERSION_LOAD_FAILURE`: the
+  earliest-version bisection now reads the refusal as *unreadable history* and the first
+  run **baselines at the first loadable version**, exactly like aged-out retention
+  (honest: those early commits are protocol-only, zero data rows).
+- **The drop's log publication is fast** (~2s, measured) — the setup polls the head
+  with the sync's own read path (vend + delta-rs open) before finishing, because a sync
+  started in the un-published window fails at its first read.
+- The trade: any UC capability gated on `catalogManaged` (nothing the demo uses) and
+  the guarantee that no storage-credentialed writer can bypass the catalog. UC could
+  re-stamp the feature on a future upgrade; the setup re-drops on every run, and a
+  mid-life re-stamp fails the sync visibly (one ALTER fixes it).
+
+---
+
+## 3. Architecture: modules, dependency rules, extension points
+
+```
+components/cdf_sync/
+  component.py   the Dagster Component: defs.yaml instance → CdfSyncConfig → one sync asset
+  config.py      CdfSyncConfig: the frozen, resolved config (keyword-only dataclass)
+  naming.py      the naming policy: reverse_etl_<label>[_<role>]
+  sync.py        build_sync_asset(): the sync engine itself
+core/
+  delta_reader.py          delta-rs engine: version-range reconstruction of the CDF
+  databricks_sql_reader.py warehouse engine: table_changes() over Statement Execution
+  wire.py                  the wire contract: Debezium envelopes, JSON + Avro encodings
+  state.py                 the watermark: four backends behind one Protocol
+  warehouse_meter.py       per-process warehouse-seconds meter
+  connections.py           the env contract: one env-fed function per connection
+```
+
+Dependency rules, and why:
+
+- `config.py` imports nothing from the other modules, so any of them can import it
+  without cycles. The config is the one value everything takes — the engine, state and
+  wire modules "take nothing else".
+- `wire.py` touches no Kafka client, no Dagster, no environment. Reason: it makes the
+  wire-format tests possible without services — golden files pin the output byte for
+  byte.
+- The asset declares **no Dagster resources** (see §11).
+- The component builds exactly one asset; a deployment wires its own table-setup and
+  topic assets in via `deps`.
+
+Extension points: `SyncHooks` (run_start / before_produce / after_delivery, §13) and
+per-sync config (`read_engine`, `state_backend`, `encoding`, `asset_key_prefix`). The
+hooks reach their connections through the same env-fed functions — nothing new to bind.
+
+---
+
+## 4. The sync run, end to end — every step and its reason
+
+A run of `cdf_to_kafka` (components/cdf_sync/sync.py) proceeds:
+
+### 4.1 Preconditions and the idle pre-check
+
+1. **Meter reset** — the warehouse meter zeroes per run so the metadata reports the
+   run's own usage.
+2. **Topic check** (`_require_topic`) — the topic must exist; the sync never creates
+   one. The topic wants `cleanup.policy=compact` (a change topic's documented default —
+   keyed upserts, the log is a per-key history).
+3. **State precondition** (`state.require()`) — Postgres fails with the DDL; DuckDB
+   creates its file (a local file is not shared infrastructure, so the sync may create
+   it — the one exception to "never creates").
+4. **The watermark guard** (`check_watermark_identity`) before anything reads the
+   source — see §7.3.
+5. **Idle pre-check** — read (watermark, source's current version) with **zero
+   warehouse compute** and end the run when nothing moved. Reasons:
+   - `table_changes()` past the latest version **raises**
+     `DELTA_CDC_START_VERSION_AFTER_LATEST` rather than returning empty — the idle
+     question must be answered before any range read.
+   - A schema change is always a commit, so an unchanged version cannot hide one —
+     version equality is a sufficient idle test.
+   - The delta-rs path runs the pre-check in a **watchdog thread with a 5s join**:
+     "a hung pre-check must not make a no-op slower than the sync it would have saved,
+     and fail-open on any error: the pre-check is an optimization, never a gate."
+   - The pre-check's result is **reused** for the main path ("re-reading both costs
+     two snapshot loads for the same answer"); on pre-check failure the fallback
+     re-reads only the state row ("the only fallback that does not repeat whatever
+     broke the pre-check").
+
+The version probe itself has a history of decisions (see §8.4): the UC tables API's
+`delta.lastUpdateVersion` property **lags warehouse commits by minutes** on
+catalogManaged tables (live: property said 1, DESCRIBE HISTORY said 4 — syncs silently
+idled on fresh commits), so 0.2.4 moved the probe to
+`SELECT max(version) FROM (DESCRIBE HISTORY fqn)` (~1s), and 0.2.14 added a **delta-rs
+version pre-check in front of the whole sync** (thread + 5s watchdog) so idle no-ops
+cost zero warehouse statements again.
+
+### 4.2 First run: snapshot, never time travel
+
+With no watermark row:
+
+- **SQL engine:** read the CURRENT snapshot (`SELECT * FROM fqn`) as inserts, recorded
+  at the latest version. Reason: `table_changes` from version 0 **fails on tables older
+  than the 7-day retention**
+  (`DELTA_UNSUPPORTED_TIME_TRAVEL_BEYOND_DELETED_FILE_RETENTION_DURATION`, verified on
+  the company source). The snapshot needs no time travel and is "strictly better than
+  the delta-rs path's behavior on the same scenario". The watermark baselines at the
+  snapshot's version.
+- **delta-rs engine:** if the log's earliest available version is 0 (full history
+  intact) backfill from the beginning; otherwise baseline at the current version with
+  no historical rows (history aged out). An env override
+  (`REVERSE_ETL_BACKFILL_FROM_VERSION`) forces a start version either way.
+- The **streamed snapshot** produces in `_SNAPSHOT_BATCH_ROWS` (50,000) batches. Reason:
+  snapshot rows are ALL inserts — each row is its own create event, so a batch boundary
+  cannot split anything `to_debezium_events` would pair — and "the driver's memory is
+  one batch, not one table. A billion-row first run is bounded by the warehouse's
+  statement deadline, not Python". The warehouse statement itself streams chunk-by-chunk
+  behind the iterator; the manifest's `total_row_count` is verified when the stream is
+  exhausted, so a short read fails the run after earlier batches were produced — safe by
+  the replay contract (§5).
+
+### 4.3 Chunking: why 10 versions, and why the SQL engine reads one statement per chunk
+
+`_version_chunks(start, end, _CDF_CHUNK_VERSIONS=10)` splits the unsynced version range
+into inclusive sub-ranges of 10 versions. Reasons:
+
+- **Memory ceiling:** a single huge commit still arrives as one chunk — "comfortable to
+  ~100k rows on the 512m driver". The chunk, not the window, is the memory unit.
+- **Streaming, not collecting:** a backlog of many commits streams through the driver
+  instead of collecting every row up front. The SQL engine used to read the entire
+  range in one statement — a many-commit backlog collected every row up front; 0.2.x
+  made both engines read **one statement per version chunk** ("a wide backlog pays one
+  statement per ten versions, which is the same change-proportional shape the reads
+  themselves have").
+- **No prefetch thread:** it measured **187s vs 126s on the 1M sync** — the reader
+  thread's collect→dict conversion and the main thread's event building are both
+  GIL-bound, so they contend instead of overlapping. The overlap that *does* pay is
+  `flush=False` production: the broker transfers (GIL-free) while the next chunk's read
+  runs.
+- **Per-chunk heartbeats** (`Chunk 3/3: ... (total N)`) exist for the watching audience:
+  "the pipeline is bursty by design (read 100k → build → enqueue → repeat), and without
+  this line a watching audience just sees the counts plateau every chunk."
+
+### 4.4 Schema handling inside the window
+
+The recorded `last_schema` (the previous run's columns) is compared against the current
+columns:
+
+- **SQL engine, schema changed inside the unsynced window → re-snapshot the whole
+  window.** Reasons: Delta's CDF **refuses a span whose start and end schemas are
+  incompatible** on a column-mapped table (a rename — found live 2026-12-12:
+  `incompatible data schema at version N`), and where the span *does* read, it projects
+  with the window's **START schema**, silently dropping the new column's values. The
+  rescue re-snapshots as upserts under the CURRENT schema, with `before_produce` adding
+  the column downstream before any message flows. Documented limit: a delete committing
+  in the same window is the one case the snapshot misses (the target keeps the row).
+- **delta-rs engine: split chunks at schema changes** (`_split_at_schema_changes`) —
+  bisect every chunk whose columns differ between first and last version so each chunk
+  has one schema. Reason: delta-rs sees real columnMapping ids (a rename is a genuine
+  rename), and "a chunk spanning versions is read and enveloped with the schema of its
+  top version: a row written before a rename in the same chunk would be produced under
+  the new name with its value dropped". Bisection costs two schema reads per
+  multi-version chunk "and a few more only where a schema really changed".
+- **Per-chunk schema pinning:** the schema is resolved per EVENT-BEARING chunk, pinned
+  to the chunk's top version, with hooks firing before any message. Reason (verified
+  live 2026-10-19): set-once-and-reuse is wrong the moment the schema changes between
+  chunks — "later chunks' events would be enveloped with the FIRST chunk's column list,
+  and the wire's row projection would silently drop every value under a column the
+  first chunk predated". Metadata previews likewise snapshot the events *as produced,
+  with this chunk's schema* — re-projecting earlier chunks at metadata time would show
+  nulls for columns those events never carried.
+
+### 4.5 The watermark advances for every chunk — including 0-row ones
+
+Reason (verified live 2026-10-19): updating only for row-bearing chunks stranded the
+watermark on the last EVENT-bearing chunk — "a RENAME committing after the last data
+event in the same sync was read (0 rows) but never watermarked, deferring its
+propagation to the next sync (Postgres kept the old column name after the rename
+demo)". A 0-row chunk is a schema-only commit (DROP/ADD COLUMN emits no row events);
+the watermark must reach the pinned top or the schema commit is re-read by every sync
+forever and drop propagation never fires.
+
+`_next_watermark` casts versions explicitly: the Statement Execution API returns every
+column value as a **string** regardless of SQL type — `max()` over strings sorts
+lexicographically, which would corrupt the watermark.
+
+### 4.6 Production and the single flush
+
+- `produce()` is async (enqueues only); delivery failures surface in librdkafka's
+  background threads. Delivery callbacks collect errors per message; the run fails on
+  the **flush — before the watermark append** — "so the next sync replays from the same
+  version instead of silently skipping events that never reached the topic (broker
+  blip, rotated SASL credentials, recreated topic)". Duplicate replays are harmless:
+  consumers upsert by key.
+- **BufferError backpressure:** the queue ceiling (500k messages — "above any 100k-row
+  sync but below a 1M-row one") raises `BufferError`; the loop serves delivery
+  callbacks with `poll(0.1)` and retries, bounded by a **120s deadline** ("a wedged
+  broker must fail the run, not hang it").
+- **`flush=False` per chunk, one bounded `flush(30)` after the last chunk:** the
+  overlap that pays (broker transfer during the next read). The streamed snapshot
+  drains the queue **every batch** — an intermediate flush failing raises before the
+  watermark moves (replay contract), and without the drain librdkafka would accumulate
+  ~1 GB of queue on a streamed snapshot, "which would grow the driver with the window
+  again — the very thing the streaming removed".
+- The **Kafka producer is created before the reads** so the TLS/SASL handshake runs in
+  librdkafka's background threads while the version-diff reads run.
+
+### 4.7 The state write, hooks, and drop propagation
+
+- The watermark write is **skipped when the version is unchanged**: "writing the same
+  version costs a full snapshot + commit for nothing. A schema change is always a
+  commit, so an unchanged version cannot hide one."
+- `after_delivery` fires **after the flush succeeded, before the watermark write** —
+  "a failing hook fails the run before the watermark moves, and the next run replays
+  the same versions and re-runs it (every hook operation is idempotent)". This is where
+  a deployment adds a column downstream (before any message uses it) and propagates
+  drops/renames.
+- The recorded `last_schema` is the table's **FINAL schema** (the version the
+  watermark advances to), never the last event-bearing chunk's. Reason (verified live
+  2026-10-19): a rename committing after the last data event would otherwise never
+  leave that chunk's schema, the diff would see no change, and the rename would never
+  reach the topic. Reading the column ids unconditionally at the same point keeps the
+  state row from pairing one commit's names with another's ids ("the leak wrote state
+  rows pairing one commit's names with another's ids (id=None), which would turn the
+  next sync's diff into a bogus drop").
+
+---
+
+## 5. The replay contract — the central invariant
+
+> The watermark is appended only AFTER the final Kafka flush succeeded. A failed run
+> moves nothing; the next run replays the same versions; consumers upsert by key, which
+> makes the replay safe.
+
+This contract shapes the whole module: the flush-before-watermark ordering, the
+hooks' position (fail before the watermark), the streamed snapshot's short-read
+behavior ("safe by the replay contract: the watermark moves only at the state write,
+and consumers upsert by key"), and the error classification (anything unrecognized →
+run fails, watermark unmoved). Every hook operation must be idempotent because the
+replay re-runs it. Delivery semantics are therefore **at-least-once with idempotent
+consumers** — deliberately not exactly-once: exactly-once needs transactional
+coordination across Kafka and the targets that no target here provides, and the
+upsert-by-key pattern gives the same effective result for table targets.
+
+---
+
+## 6. The wire: the Debezium envelope and its two encodings
+
+The wire contract (core/wire.py) is the thing consumers depend on; the builders are
+"the contract's text".
+
+### 6.1 The envelope and CDF grouping
+
+- CDF emits an update as **two rows** (update_preimage, update_postimage). The wire
+  collapses them into one `before`/`after` envelope with `op` ∈ {c, u, d} — "audit-useful
+  but redundant for any consumer that just wants current state, and isn't a shape most
+  downstream systems (FORMAT DEBEZIUM sources, generic CDC consumers) understand
+  natively".
+- **Grouping by (key, commit version), not adjacency:** `table_changes()` documents no
+  ordering guarantee, and the delta reader orders only by `_commit_version` — assuming
+  preimage/postimage are adjacent would corrupt events.
+- **Lists per change type, paired positionally (`zip_longest`):** the source table has
+  no enforced key uniqueness ("a real, reachable state, not a theoretical one"), so one
+  commit can touch N physical rows sharing a key; CDF emits each row's own preimage
+  next to its own postimage, so positional pairing reconstructs N independent update
+  events instead of silently collapsing them into one.
+- CDF's metadata columns move into `source` — "which is where Debezium's own
+  convention puts change-event metadata as opposed to row content".
+
+### 6.2 Two encodings, one envelope
+
+- **Kafka Connect JSON with embedded schemas** (`{"schema": ..., "payload": ...}`) —
+  what the Debezium JDBC sink consumes. The key is non-null so the sink can resolve
+  the primary key; deletes carry the row in `before` with `op="d"`.
+- **Confluent-wire Avro** with schemas registered under `<topic>-key`/`<topic>-value`.
+  Every row column is a nullable union defaulting to null — "so a column added later
+  is a backward-compatible schema change". Schemas are registered in the **compact
+  canonical form** (compact JSON, namespace only on the top-level record): "the
+  Confluent converter looks the schema up in the Avro library's compact canonical
+  form" — any other spelling would miss the registry match.
+
+### 6.3 The timestamp decision (the one Avro/JSON divergence)
+
+JSON carries timestamps as ISO-8601 ZonedTimestamp strings (the form that yields
+`timestamptz` in the sink). Avro carries `long` epoch **microseconds**, declared BOTH
+as the `timestamp-micros` logical type AND as `io.debezium.time.MicroTimestamp`.
+Reason (verified live 2026-12-12): RisingWave 3.1.2 maps by the logical type onto
+TIMESTAMPTZ, while the Debezium JDBC sink connector (3.7.1) maps by the Connect schema
+name onto TIMESTAMP — "a shape with only one of the two lands as a raw bigint in the
+other engine". The conversion uses exact integer arithmetic (`(dt - epoch) //
+microsecond`) because "float seconds lose microsecond precision at 2026-era magnitudes
+(float64 has ~256-micros granularity past 2^53 micros)".
+
+### 6.4 The hand-written Avro serializer (performance decision)
+
+`WireAvroSerializer` replaces confluent-kafka's `AvroSerializer` — output byte-identical,
+but the stock one "costs ~1.5 ms per message — at a 1M-row sync that is ~25 minutes of
+pure overhead against ~0.01 ms/msg here (measured 2026-11-09: 1.46 ms/msg via
+AvroSerializer, 0.009 ms/msg via fastavro.schemaless_writer)". The schema id resolves
+**once at construction**: `use_latest=True` mirrors the conf the old path passed when
+the schemas are already registered (get_latest_version), `use_latest=False` mirrors
+`auto.register.schemas` (register at construction). Framing is hand-written (magic
+byte 0, big-endian int32 schema id, payload).
+
+### 6.5 The registry dance (Apicurio's realities)
+
+- **Check-before-register:** when both schemas already exist as the latest versions
+  (one GET per subject), the serializers point at the registered id — "two fewer
+  round-trips per unchanged sync". Comparison parses both sides first, so key-order or
+  whitespace differences cannot false-negative; **any registry error counts as "not
+  registered"** — "a registry blip can never skip a needed registration".
+- **"Registered" is not enough — the built schema must BE the latest:** consumers
+  validate a new column against the registry's latest version, and re-registering
+  content that already exists as an OLDER version is a no-op that returns the old
+  version's id.
+- **Never read after write:** Apicurio's latest-version read lags its writes for
+  seconds (seen live: a register returned a NEW version's id while get_latest_version
+  still reported the old one past a 4s retry window). So the code takes a FRESH
+  snapshot of the subject before the register, then trusts the register's returned
+  schema id — "authoritative for what the register did".
+- **Soft-delete rescue:** if the register deduped onto an OLDER version, the versions
+  after it are soft-deleted and the register is retried — the dedup then lands on that
+  version, now the latest. Soft delete keeps content resolvable by id, "so messages
+  already on the topic still deserialize (verified live: ids of the deleted versions
+  still answer GET /schemas/ids/<id>)".
+
+---
+
+## 7. Watermark state: four backends, one semantics, and the guard
+
+### 7.1 The four backends (core/state.py)
+
+| Backend | Design | Why it exists |
+|---|---|---|
+| `delta` (library default) | A UC-named Delta table resolved to storage through the same cached UC lookup the source uses | Zero compute, zero DBUs, no Postgres dependency; the YAML stays environment-neutral (the lookup failure carries the CREATE TABLE) |
+| `iceberg` (the demo's choice) | A UC Iceberg table through the Iceberg REST catalog; pyiceberg requests **vended credentials** | No direct storage identity anywhere — the data plane rides the catalog's short-lived tokens. Table creation is not permitted for external engines over REST, so `create()` carries the warehouse statements |
+| `postgres` | The shared table, keyed by sync_name | For deployments that prefer a database; the precondition fails with the DDL when absent |
+| `duckdb` | A local file, one sync per file | Local, disposable, single-writer; created on first run (the one thing the sync may create) |
+
+All four keep identical columns and semantics — **append-only writes, freshest-row-wins
+reads** — "so a sync's replay behaviour does not depend on the backend". Append-only is
+deliberate: "history accumulates harmlessly and the write is a cheap single-statement
+insert" (no upsert-in-place, no table rewrite per sync). Every write also records
+`source_fqn` and `label` beside `sync_name` — the watermark guard's stable anchor
+("both sync_name and label move on a rename, the source table does not").
+
+### 7.2 The state's evolution (why it moved twice)
+
+Delta-next-to-source → Postgres → Iceberg/UC. The original Delta state "was a Delta
+table next to the source (full-snapshot scans, plain-Delta/protocol constraints, a
+metered SQL write) — it moved to Postgres, which deleted all of that along with the
+sync's last warehouse touch"; then the post-RBAC world moved it to UC Iceberg over
+vended credentials, deleting the last direct-storage identity.
+
+### 7.3 The watermark guard (the rename/collision decision table)
+
+An empty read for this sync's key must not silently restart the sync from the source's
+current version. `check_watermark_identity` looks up rows for the same `source_fqn`:
+
+| Situation | Behavior | Why |
+|---|---|---|
+| Rows exist for this sync_name | Continue | genuinely continuing |
+| No rows for the source | Proceed | genuinely fresh |
+| Derived sync_name, prior rows also derived | **Error**: "the label was renamed. Pin sync_name in the YAML to keep the watermark, or delete the old rows to start fresh" | a label rename mints a new identity; a silent fresh start would re-snapshot and duplicate |
+| Derived sync_name, prior rows explicitly named | **Error**: "a deliberate sync already watermarks this source" | two syncs on one table need one deliberate identity, not two colliding ones |
+| Explicitly pinned sync_name | Warn and proceed | "a deliberate identity: a pinned rename, or a legitimate second sync on one table" |
+
+The derivation check reproduces the formula over the stored row's own label ("that
+reproduces at read time whether the write's sync_name was minted or pinned"). The
+naming policy behind it (naming.py): "minted names are derived, owned names are typed…
+typing a minted name is how typos mint accidental identities."
+
+---
+
+## 8. The two read engines
+
+### 8.1 delta-rs reconstruction (core/delta_reader.py) — the zero-DBU engine
+
+Reconstructs the change feed **from snapshot diffs alone — no CDF read, no Spark, no
+warehouse scans**:
+
+> for each commit version v in the requested range: diff the snapshot at v-1 against
+> the snapshot at v → insert / delete / update_preimage + update_postimage rows
+
+"which is exactly what Spark's readChangeFeed does internally for tables without the
+CDF table feature." **Per-version diffing is required for correctness:** "a key deleted
+in one commit and reinserted in the next must emit both events, which an endpoint diff
+over a range would net out to nothing." Performance comes from per-commit file-pair
+fast paths: "either just the new files' rows (append-only commits) or two column-pruned
+snapshot scans and a dict diff (rewrites)."
+
+### 8.2 The SQL warehouse engine (core/databricks_sql_reader.py) — the credential-free engine
+
+Reads the *same* CDF rows via `table_changes()` on the warehouse. Reasons: post-RBAC
+(APR-351) it is the only engine needing nothing but the SP's catalog-plane identity.
+Cost (measured 2026-12-11): ~1.1s per statement warm, 2–8s per sync, ~16s once when
+the warehouse cold-starts — "the deliberate trade for credential-freedom, and the
+reversible direction is `read_engine: delta_rss` per sync".
+
+Verified primitives that shaped the client:
+
+- Version space identical to delta-rs's; start inclusive — resume is
+  `last_version + 1` either way.
+- Past-the-latest reads RAISE (hence the pre-check, §4.1).
+- First-run time travel fails past 7-day retention (hence snapshots, §4.2).
+- A 50k-row single-commit result is one 4.5MB response chunked by size.
+- information_schema is per-catalog; `is_nullable` is 'YES'/'NO'; the fqn is a
+  single-quoted STRING in `table_changes()` (backticks resolve as a column).
+- Delta columnMapping **ids are invisible on every SQL surface** (information_schema,
+  UC REST columns, table_changes — all verified) → recorded as `id: null`, which the
+  guard already treats as "renames appear as drop + add". Consequence (documented
+  trade-off): on column-mapped sources a rename no longer carries existing values in
+  the mirror — the old column drops, the new one starts empty.
+- Compound types (struct/map/array) travel as plain strings, same as the delta-rs
+  engine's mapping.
+
+### 8.3 The Statement Execution client
+
+- **Timing:** 50s inline wait (the API holds the HTTP open), then poll every 5s to a
+  600s deadline, **cancelling on timeout** "so the warehouse stops billing for a result
+  nobody reads". The values are the Jobotron's production values.
+- **Chunk-following with completeness verification:** the client follows
+  `next_chunk_index` and verifies the collected count against the manifest
+  (`total_row_count`) — "the silent partial-chunk lesson, found live 2026-10-07". The
+  streamed form (`run_iter`) verifies at stream exhaustion; a short read raises there —
+  after earlier chunks were yielded — which is safe by the replay contract.
+- **Presigned links must be downloaded WITHOUT an `Authorization` header** — "the
+  header breaks the signature" (banked live lesson).
+- One instance per sync run, built on the connection the sync already carries — "no
+  extra configuration". A missing warehouse id fails **at call time, naming the
+  variable** — "the config never carries it (one defs.yaml still deploys to stg and
+  prd)".
+
+### 8.4 The version probe's evolution (three designs, two lessons)
+
+1. UC tables API `properties.delta.lastUpdateVersion` — cached, ~200ms — **retired**:
+   it LAGS warehouse commits by minutes on catalogManaged tables (live: property 1,
+   DESCRIBE HISTORY 4), silently idling syncs on fresh commits.
+2. `SELECT max(version) FROM (DESCRIBE HISTORY fqn)` — always fresh (~1s statement per
+   sync).
+3. 0.2.14 added the **delta-rs pre-check in front of everything** (thread + 5s
+   watchdog, fail-open) so idle no-ops cost zero warehouse statements again — the
+   warehouse probe now runs only when the sync is actually going to read.
+
+### 8.5 The credential axis: `storage_credential` — service_principal vs vended (0.2.15)
+
+The delta-rs engine gained a second dimension: how it authenticates to the source's
+storage. `service_principal` (the default) presents the env SP's client credentials via
+`azure_storage_options` — the pre-0.2.15 contract. **`vended` presents no storage
+identity at all:**
+
+- **One vend per run, control-plane only:** `DatabricksApi.vended_read_credential`
+  calls UC's `GET /tables` (for the **table_id** — the credentials API is id-keyed, a
+  name-keyed request is rejected) and `POST /api/2.1/unity-catalog/temporary-table-credentials`
+  with `operation: READ`, returning an Azure user-delegation SAS scoped to the table's
+  own managed path (~2h life). The credential is never logged and never cached beyond
+  the run.
+- **The credential rides module state** (`delta_reader.set_vended_credential`), the
+  same run-scoped pattern as the warehouse meter; the sync **resets it to None
+  defensively at run start** so a non-vended run can never inherit a previous run's
+  SAS (verified by a leak test).
+- **pyarrow cannot read the vended container**: UC's managed-path abfss URIs carry a
+  `container@account` form that pyarrow's AzureFileSystem rejects
+  (`InvalidResourceName`). The engine therefore reads through **`_VendedFileReader`**
+  — plain HTTPS GETs of log/data files with the SAS in the query string, container in
+  the path, no Authorization header — fed to delta-rs as its FileSystemHandler. The
+  SP-options path remains for the non-vended mode.
+- **Config validation:** `vended` requires `read_engine: delta_rss` — "the SQL engine
+  never touches storage, so there is nothing to vend".
+- **Requires a plain-Delta source**: a `catalogManaged` table's reads must honor the
+  catalog's max version, which the deltalake binding does not expose
+  (delta-io/delta-rs#4549). See §2 for the lifecycle the demo's setup runs to keep the
+  source plain (auto-upgrade → DROP FEATURE → publication poll), and the 0.2.16
+  bisection contract that baselines a first run on a table whose early history is
+  unloadable.
+- The probe, the read, and the state table's pyiceberg access all ride vended
+  credentials — a full sync run presents **no direct storage identity anywhere and
+  costs zero DBUs** (live: warehouse 0.0s, cluster 0.0s).
+
+### 8.6 What schema evolution each engine can — and cannot — miss
+
+The delta-rs engine **dominates on schema evolution**, because the Delta log shows it
+what no SQL surface does:
+
+- **Genuine renames.** `get_column_ids` reads the per-field columnMapping ids (stable
+  across RENAME COLUMN, present only in the log — verified invisible on
+  information_schema, UC REST columns and `table_changes`), so a rename is detected as
+  a rename and propagates with data preserved (RW add+copy+drop, Postgres native
+  rename, StarRocks rename with pinned offsets). The SQL engine records ids as null
+  and sees every rename as drop+add — which is exactly why its schema-change rescue
+  (§8.2's consequence) exists.
+- **Version-pinned schemas.** The schema read is pinned to the same version as the
+  data read, so a commit landing between them cannot misname the envelope and silently
+  null values under a renamed column.
+- **Per-chunk splits.** `_split_at_schema_changes` splits any chunk spanning a schema
+  change, projecting each sub-chunk with one schema — the range path keeps the
+  before-any-message hook contract per sub-chunk.
+- **No rescue gap.** The SQL engine's one documented gap — a delete committing inside
+  the re-snapshot window keeps the zombie row — **does not exist** on the delta-rs
+  path, because there is no re-snapshot to straddle.
+
+Residual gaps, honest inventory:
+
+1. **Rename versions that carry no data** propagate late. A rename is a metadata-only
+   commit — its diff yields zero rows — so if it is the last commit before the sync's
+   current version, no events flow, the hooks do not fire, and the targets keep the
+   old schema until the next data-carrying sync. Latency, not loss.
+2. **Renames the sync never reads** — a first run baselines over them (aged-out
+   history, the catalogManaged baseline, an explicit backfill override). The next
+   sync's `last_schema` diff then sees drop+add: the new column starts **empty** for
+   all pre-existing rows. Values lost in the mirror until rewritten.
+3. **Sources without column mapping** degrade to drop+add even on delta-rs (no ids to
+   read) — the same data loss for renamed columns. All demo sources enable mapping by
+   design.
+4. **Evolution inside compound types** (a field added to a struct/map/array) is
+   invisible by design — compound types travel as strings, so nothing the sync
+   observes changes and nothing can propagate.
+5. **A pure type change under an unchanged column name** (int→string) is neither add,
+   drop, nor rename, and neither engine's propagation handles it explicitly — an
+   engine-agnostic edge, not a delta-rs one.
+
+---
+
+## 9. Metering (core/warehouse_meter.py)
+
+Every SQL-engine statement records its measured wall time (failed statements still
+count) into a **per-process, module-level** accumulator; the sync asset resets it at
+run start and emits `databricks_warehouse_seconds` / `databricks_statements` as run
+metadata. Deliberately process-wide: "the reader builds a fresh `StatementExecution`
+per call (version probe, columns, read), so only a process-wide accumulator sees the
+whole run. Dagster's multiprocess executor runs each step in its own process, which
+keeps the snapshots per-step." The idle path reports the meter too (a no-op's usage is
+0 and saying so is the point). The demo's cost meter extends this with the run's
+cluster seconds and a `databricks_compute` text line naming where the watermark state
+lives.
+
+---
+
+## 10. The env contract (core/connections.py)
+
+**One env-fed function per connection; no Dagster resources anywhere.** "Names and
+decisions live in files, values live in the environment." Every connection reads
+`os.environ` at call time — never import time — "so a test (or a reconfigured process)
+can change the environment between calls". Reason: "the same defs.yaml deploys to
+staging and production with nothing for a team to bind" — the environment is the only
+per-deployment layer (Vault → External Secrets Operator → container_context yaml).
+
+Details with reasons:
+
+- The workspace URL is an **argument, not env**: the sync component resolves
+  `workspace:` against the root `databricks-workspaces.yaml` and passes it down.
+- Credentials: **service principal, never a SAS token** ("a SAS token expires and
+  silently broke every MV refresh once"), and PATs are org-banned.
+- `POSTGRES_HOST` has **no default** — "host.docker.internal does not resolve on the
+  macOS host, so one value cannot serve both the containers and the host".
+- The registry URL is a **config field** with an org default — "everything
+  env-adjacent that is *not* a credential stays in YAML or config".
+
+---
+
+## 11. Naming policy (components/cdf_sync/naming.py)
+
+"Minted names are derived, owned names are typed." Everything
+`reverse_etl_<label>[_<role>]` comes from one formula (`dagster_names`), "so every
+consumer of the sync's names derives byte-identical values by arithmetic, not
+discipline". Infrastructure names (topic, watermark key) are never derived — explicit
+in YAML — unless overridden; every derived field keeps an override "for migrations".
+The watermark guard (§7.3) exists because the one name a replay silently depends on is
+`sync_name`.
+
+---
+
+## 12. Hooks (SyncHooks)
+
+Two fixed points in the run, reached through the env contract:
+
+- `run_start` — once per invocation, after the rename guard, before registry/Kafka
+  setup. "Per-run telemetry resets belong here."
+- `before_produce` — once per EVENT-BEARING chunk, after the chunk's schema resolves,
+  before any of its messages. "A downstream column must exist before the first message
+  that uses it" — this is how the demo adds a new column to RisingWave/StarRocks/Postgres
+  before the wire carries it.
+- `after_delivery` — once, after the final flush SUCCEEDED, before the watermark
+  write. "A failing hook fails the run before the watermark moves, so the next run
+  repeats it. Every hook operation must be idempotent, because that replay re-runs it."
+- Neither hook fires on a run that produces nothing (such a run reports
+  `idle_metadata()`).
+
+Hook metadata merges into the run's metadata: lists extend (dedup, order kept), the
+rest overwrite. "A sync run without hooks touches only Databricks storage, Kafka and
+the state table — that is the reusable component's behaviour."
+
+---
+
+## 13. The demo deployment built on the library
+
+### 13.1 Topology
+
+Five sync instances (avro, cdf, orders, delta, company) defined as Dagster components;
+the delta instance (the demo's protagonist): `state_backend: iceberg`,
+`read_engine: delta_rss`, `storage_credential: vended`, `encoding: avro`, and since
+2026-12-13 **`uniform: false` — a PLAIN Delta source** (CDF + `columnMapping.mode='name'`,
+deletion vectors off, **no UniForm/Iceberg face**), read with delta-rs over a per-run
+vended credential (§8.5) — the zero-DBU, no-storage-identity engine, live and verified
+(sync 59s, warehouse 0.0s, cluster 0.0s). The other four sources stay Delta+CDF+**UniForm**
+(`enableIcebergCompatV2=true`, `universalFormat.enabledFormats='iceberg'`, CDF on —
+UniForm and CDF coexist by design) with their SQL-engine reads available. Watermark
+state lives in per-sync UC Iceberg tables over vended credentials. StarRocks reads the
+four UniForm sources in place through the `databricks_uc` catalog (UniForm's Iceberg
+REST over UC, vending) — the HMS-shim `delta_federation` catalog was retired
+2026-12-12 (UC metadata is always fresh; nothing to self-heal); the plain-Delta delta
+source is deliberately **not visible** there (no Iceberg face) — StarRocks serves its
+*target* table instead, and the source itself is browsable zero-DBU via delta-rs.
+The three readers: Debezium JDBC sink →
+Postgres; RisingWave `FORMAT DEBEZIUM ENCODE AVRO` (native Debezium handling, applies
+each change, no connector); StarRocks Routine Load into a Primary Key table (deletes
+via the before-image fallback and the `__op` marker).
+
+### 13.2 Schema-change propagation (the hooks in action)
+
+- **Add:** the sync's hook adds the column to RisingWave and Postgres before the first
+  message; StarRocks gets the column ALTERed in BEFORE the messages and its load
+  **replays the topic's beginning**, so events consumed before the column existed land
+  after all. Ordering constraint: the StarRocks ALTER must come after the new schema
+  version is registered, "because a reader only fills a column from messages read
+  after the column exists".
+- **Drop:** the sync diffs the source schema against the state's `last_schema`; a
+  column in last_schema absent from the current read is a drop. Drop propagation is on
+  for every sync: RisingWave drops the column (and re-drops its `<col>_ts` generated
+  companions from the pre-0.2.7 wire), Postgres drops and also re-drops anything a
+  sink replay re-added, StarRocks gets the drop with its Routine Load rebuilt under
+  the new mapping.
+- **Rename:** the SQL engine records columnMapping ids as null, so renames appear as
+  drop + add (§8.2 trade-off). RisingWave gets add + update-copy + drop (no
+  `RENAME COLUMN`, data survives via the copy); Postgres a native rename plus an
+  automatic sink task restart — "the JDBC sink's in-memory schema cache would fail the
+  next message otherwise"; StarRocks a native rename with the load rebuilt pinned at
+  its current offsets ("nothing replays, so the preserved values survive").
+- **Rename vs drop detection** (the guard's sync-identity need) is unaffected by
+  null ids — it keys on sync identity, not column ids.
+
+### 13.3 The bulk load generator (make_change)
+
+The demo's `bulk_1m` change (name historical — it is parameterized, 1..10,000,000
+rows) generates id/description/updated_at rows **split into commits of at most
+BULK_COMMIT_ROWS = 100,000** ("so every commit stays at the proven-safe size for the
+chunked CDF read: chunk_versions × rows_per_commit ≤ ~100k"), requiring
+`REVERSE_ETL_CDF_CHUNK_VERSIONS=1` for the next sync (one commit per chunk). Each
+commit's INSERT chains off the previous max(id) via a scalar subquery — "no pre-read is
+needed and repeated loads append after the last bulk row". One description per
+commit-chunk (constant within, distinct across) because "the MV-rewrite demo groups by
+description, so per-row names would make every rollup group a single row". The 40k–210k
+row loads the demo runs cost ~2–8s of warehouse time each and read back in 1–3 chunks
+of the proven size. The reset flow clears the table when the demo is done.
+
+### 13.4 The demo's other deliberate choices
+
+- **The rid columns were retired** (2026-12-12): identity columns blocked UniForm and
+  served nothing downstream; the change droplet keys on `id`.
+- **The sync labels/ops log and cost meter** (demo server) accumulate server-side so
+  page reloads cannot reset them; the cards' rounded costs sum exactly to the total.
+- **The notebook path exists as a comparison only** — running syncs via the Dagster
+  asset is the default (the notebook job starts a costly Databricks cluster; the
+  notebook is how a Databricks-side engineer would run the identical flow).
+- **Browsing the schema** (2026-12-13): CloudBeaver got the bundled-but-unlisted
+  Databricks OSS JDBC driver enabled (patched jars + local wheel, the same recipe as
+  the StarRocks driver) with the SP's AAD credentials as **driver properties** — the
+  driver's URL parser drops URL params, so properties are the only working channel;
+  the connection lands on `de_dev` and every query costs warehouse DBUs. The zero-DBU
+  in-place browse of the plain-Delta delta source remains the unwired Trino option
+  (`trino/catalog/delta.properties` exists: HMS + SP OAuth, one `register_table` call
+  away). The cost UI reports Databricks cost on **every** card — including the vended
+  sync's `0s` chip, which is the proof, not an omission.
+
+---
+
+## 14. Alternatives considered and rejected
+
+| Alternative | Why rejected |
+|---|---|
+| Spark `readChangeFeed` (OSS or Databricks) | A JVM and/or DBUs; the delta-rs reconstruction replaces it byte-for-byte on the row contract |
+| delta-rs + vended SAS, catalogManaged sources | Still blocked by `catalogManaged` (delta-rs needs `with_max_catalog_version`; upstream delta-io/delta-rs#4549). **Shipped for plain-Delta sources in 0.2.15** — `storage_credential: vended` (§8.5); the demo keeps its source plain with the setup's drop-at-create lifecycle. Flip `read_engine`/`storage_credential` per sync |
+| HMS-shim federation (`delta_federation`) for StarRocks | Retired 2026-12-12: UniForm + `databricks_uc` over UC needs no shim, no self-healing, no static creds |
+| Direct JDBC into StarRocks for serving (bypassing Kafka) | Rejected in planning: Kafka stays the fan-out point — targets decouple, each keeps its own pace; the sync's contract stays one topic |
+| Routing ML predictions through StarRocks | Tried and reverted the same day: "too much operational complexity for the benefit" |
+| Exactly-once delivery | Needs transactional coordination across Kafka + targets no target provides; at-least-once + upsert-by-key gives the same effective result for table targets |
+| In-place watermark upserts | Append-only + freshest-row-wins: cheap single-statement writes, free history, identical semantics on all four backends |
+| A prefetch thread for chunk reads | Measured 187s vs 126s (GIL contention); `flush=False` is the overlap that pays |
+| confluent-kafka AvroSerializer | 1.46 ms/msg → 0.009 ms/msg hand-rolled (byte-identical output) |
+| Reading the whole unsynced range in one statement | Collected every row up front on wide backlogs; per-chunk statements are change-proportional and bounded |
+
+---
+
+## 15. Failure modes and what the system does
+
+| Failure | What happens |
+|---|---|
+| Kafka delivery error / wedged broker | The bounded flush fails the run **before the watermark moves**; next run replays the same versions (upsert-by-key makes it safe) |
+| Producer queue full > 120s | Run fails (bounded, never hangs) |
+| Warehouse statement fails | Run fails; watermark unmoved; the meter still records the seconds |
+| Unrecognized CDF read error | Run fails, watermark unmoved, next run replays (unchanged safety) |
+| `DELTA_CDC_START_VERSION_AFTER_LATEST` | Classified as idle (defensive; the pre-check should prevent it) |
+| `DELTA_UNSUPPORTED_TIME_TRAVEL_*` on an incremental read | Snapshot fallback (the stalled-sync > 7 days case) |
+| Pre-check hangs | 5s watchdog, fail-open to the full sync |
+| Hook fails | Run fails before the watermark; replay re-runs it (must be idempotent) |
+| Short manifest read on a streamed snapshot | Raised at stream exhaustion, after earlier batches were produced — safe by the replay contract |
+| Registry blip during the registration check | Treated as "not registered" → register anyway |
+| Registry dedup onto an older version | Soft-delete the newer versions, register again (§6.5) |
+| Label renamed (derived sync_name) | The watermark guard errors instead of silently restarting |
+| Schema change inside the unsynced window | SQL engine: whole-window re-snapshot (documented limit: a delete in the same window keeps the row); delta-rs: chunk bisection |
+
+---
+
+## 16. Testing philosophy
+
+- **Fakes over services:** `tests/reverse_etl_fakes.py` implements the connection
+  surfaces; the tests patch the env-fed functions. The four state backends share one
+  test suite through the same protocol.
+- **Golden files for the wire:** wire.py touches no Kafka/Dagster/env, so golden files
+  pin the JSON/Avro output byte for byte.
+- **A fake Statement Execution** (`FakeStatementExecution`) returns canned manifests +
+  chunk payloads, covering idle pre-check, incremental read, chunk iteration, error
+  classification, snapshot fallback, and watermark writes offline.
+- **Live-gated tests** add one real `table_changes` round-trip against
+  `sr_poc_vented_test2` (skipped without the warehouse).
+- The demo adds a **mutation check** (`tests/mutation_check.py`): breaks the code in a
+  temp copy; every mutation must fail a test.
+
+---
+
+## 17. Known limits and cliff inventory
+
+- One key column; the source's key has no enforced uniqueness (handled positionally,
+  §6.1) but the *envelope* assumes the key identifies a row downstream.
+- Compound types (struct/map/array) travel as strings on both engines.
+- SQL-engine renames are drop + add (columnMapping ids invisible on SQL surfaces);
+  the schema-change rescue's one gap is a delete committing inside the re-snapshot
+  window (the target keeps the row).
+- The SQL engine costs warehouse seconds by design (2–8s/sync at demo scale);
+  `delta_rss` remains selectable per sync for zero-DBU deployments that still have
+  storage identity.
+- Statement Execution returns every value as a string (explicit casts everywhere);
+  the JSON response's size is chunked by the API (the client follows and verifies).
+- First runs baseline at the current version when CDF history has aged out of
+  retention; `REVERSE_ETL_BACKFILL_FROM_VERSION` forces an explicit start.
+- `catalogManaged` blocks the delta-rs+vending engine on such sources until upstream
+  delta-io/delta-rs#4549 ships; the demo's delta source is created plain (UC's
+  auto-upgrade is dropped at CREATE with a log-publication poll) and UC could re-stamp
+  the feature on a future upgrade — the sync fails visibly then, and the fix is the
+  one `ALTER TABLE … DROP FEATURE` the setup already runs. A first run on a table whose
+  early versions carried `catalogManaged` baselines at the first loadable version
+  (0.2.16): the kernel refuses those versions permanently, and CDF-from-scratch on
+  them is impossible with this binding. The casino sources' UC Iceberg migration
+  removed the demo's last static storage credentials.
+- The warehouse statement deadline (~600s client-side) is the wall no client change
+  removes; the bulk-baseline pattern (batched commits) answers it for large first runs.
