@@ -737,11 +737,29 @@ of the proven size. The reset flow clears the table when the demo is done.
   Databricks OSS JDBC driver enabled (patched jars + local wheel, the same recipe as
   the StarRocks driver) with the SP's AAD credentials as **driver properties** — the
   driver's URL parser drops URL params, so properties are the only working channel;
-  the connection lands on `de_dev` and every query costs warehouse DBUs. The zero-DBU
-  in-place browse of the plain-Delta delta source remains the unwired Trino option
-  (`trino/catalog/delta.properties` exists: HMS + SP OAuth, one `register_table` call
-  away). The cost UI reports Databricks cost on **every** card — including the vended
-  sync's `0s` chip, which is the proof, not an omission.
+  the connection lands on `de_dev` and every query costs warehouse DBUs. The cost UI
+  reports Databricks cost on **every** card — including the vended sync's `0s` chip,
+  which is the proof, not an omission.
+- **The Trino-direct route is architecturally closed** (attempted and retired
+  2026-12-13): the delta source lives on UC's system-managed `__unitystorage` storage
+  (the account is not in the customer's subscription at all), so no direct engine —
+  Trino's delta connector, OSS Delta, anything — can reach it; and the four UniForm
+  sources are on the same vended account, where Trino cannot consume UC's vending on
+  Azure (trinodb/trino#23238) and the SP holds no direct RBAC (and cannot be granted
+  any — the account is Databricks-managed). Trino's value in this stack is the local
+  federation (RisingWave, Postgres, the Lakekeeper Iceberg, Kafka) plus the old
+  casino-era tables on the customer-owned account. The enabler found and fixed en
+  route: `catalog.management=dynamic` ignores file-based catalogs (static is required),
+  and the SP credentials live under the `DATABRICKS_AZURE_*` env names.
+- **Zero-DBU writes are closed by UC itself** (proven live 2026-12-13): the
+  temporary-table-credentials API refuses `READ_WRITE` for any `TABLE_DELTA` kind —
+  `Only TABLE_EXTERNAL… can be written externally` — so the gate sits above
+  `catalogManaged` at the table-kind level. The only ask Infra could receive is
+  `CREATE EXTERNAL TABLE` on an external location over customer-owned storage (where
+  the SP already holds data-plane rights), which would also revive Trino-direct; it
+  was deliberately not made — it reverses APR-351's RBAC direction for ~1–2s of
+  warehouse per change. Reads free, writes on the warehouse: the architecture's
+  floor, proven from UC's own API rather than documentation.
 
 ---
 

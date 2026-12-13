@@ -556,6 +556,20 @@ other four sources keep their UniForm + SQL-engine reads (~2–8s per sync,
 unchanged). What still costs DBUs in the demo loop: the make-change write
 (~1–2s), the four SQL-engine syncs, and the setup statements.
 
+**The write side is closed by UC itself (proven live 2026-12-13):** the
+temporary-table-credentials API refuses `READ_WRITE` for the plain-Delta source —
+`Table … cannot be written from outside of Databricks Compute Environment due to its
+kind being TABLE_DELTA. Only TABLE_EXTERNAL… can be written externally.` The gate is
+the table KIND (not catalogManaged — the dropped feature changed nothing here): UC
+vends read credentials for managed tables but never write ones. The only externally
+writable kind is TABLE_EXTERNAL, which needs customer-owned storage the SP cannot
+register (no CREATE EXTERNAL TABLE) — and direct-to-storage commits are impossible on
+UC's system-managed `__unitystorage` paths, which no customer identity can reach
+(verified: the vended account is not in the customer's subscription; a delta-rs
+write would also lack any access channel). So the zero-DBU boundary is: reads free,
+writes always Databricks compute — the make-change's ~1–2s of warehouse is the floor
+for this architecture.
+
 ---
 
 ## 6. How to verify against the billing system
