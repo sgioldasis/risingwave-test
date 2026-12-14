@@ -1,6 +1,6 @@
 # kaizen_dagster_reverse_etl — complete library source
 
-The vendored reverse-ETL library (the demo's wheel, version 0.2.21), every module, in
+The vendored reverse-ETL library (the demo's wheel, version 0.2.22), every module, in
 full. Each file is preceded by its path in the package. Python 3.14, Dagster-native.
 
 
@@ -1008,6 +1008,11 @@ def build_sync_asset(
         # before anything else runs. Neither is ever created here -- except the DuckDB file,
         # which is local and appears on first run (D15).
         _require_topic(kafka, cfg.kafka_topic)
+        # A forced snapshot constructs a producer below even for an empty table.
+        # Start its TLS/SASL handshake now so the state/source setup and the
+        # mandatory version read overlap it. Incremental runs stay lazy: a no-op
+        # must not open a producer it never uses.
+        producer: Producer | None = kafka.producer() if force_snapshot else None
         state.require()
         # One startup state read serves the identity guard, the no-op pre-check and
         # the full sync. Nothing writes state until after the final Kafka flush, so
@@ -1046,7 +1051,6 @@ def build_sync_asset(
         # Both come from the disk cache when warm (see DatabricksApi.cached_token).
         databricks.require_env()
         token = databricks.cached_token()
-        producer: Producer | None = None
 
         sql_engine = cfg.read_engine == "databricks_sql"
         if sql_engine:
@@ -1213,7 +1217,7 @@ def build_sync_asset(
                 f"Forced fresh-start snapshot for {cfg.sync_name} -- reading {cfg.source_table} at version {current_version} as inserts; no historical CDF is replayed"
             )
             first_run_snapshot = True
-            producer = kafka.producer()
+            producer = producer or kafka.producer()
             chunk_start = current_version
         elif last_version is None:
             backfill_from = _resolve_backfill_version()

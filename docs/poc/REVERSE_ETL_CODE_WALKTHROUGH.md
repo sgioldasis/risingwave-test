@@ -1,6 +1,6 @@
 # Reverse-ETL sync: a code walkthrough (Dagster side)
 
-*Written 2026-10-16, against the code as of that date (OSS Delta extraction, Avro encoding, cost meter all in). Updated 2026-10-19 for the delta-rs reconstruction backend — the OSS-Spark and SQL-warehouse branches described in the original are gone ([`REVERSE_ETL_SPARK_FREE_FINDINGS.md`](REVERSE_ETL_SPARK_FREE_FINDINGS.md) has the why and the measurements). Updated 2026-11-05 for the then-new delta state backend, and again on 2026-12-14: all five demo syncs now explicitly select UC Iceberg state through PyIceberg with vended credentials; `delta` remains the reusable library's fallback. The vendored library is 0.2.21.*
+*Written 2026-10-16, against the code as of that date (OSS Delta extraction, Avro encoding, cost meter all in). Updated 2026-10-19 for the delta-rs reconstruction backend — the OSS-Spark and SQL-warehouse branches described in the original are gone ([`REVERSE_ETL_SPARK_FREE_FINDINGS.md`](REVERSE_ETL_SPARK_FREE_FINDINGS.md) has the why and the measurements). Updated 2026-11-05 for the then-new delta state backend, and again on 2026-12-14: all five demo syncs now explicitly select UC Iceberg state through PyIceberg with vended credentials; `delta` remains the reusable library's fallback. The vendored library is 0.2.22.*
 
 > **2026-11-09 — the sync engine moved to the vendored library.** The fork this
 > walkthrough describes (`orchestration/assets/reverse_etl_cdf_setup.py`, then
@@ -396,9 +396,11 @@ event metadata there, not in row content.
 
 ## 5. Producing to Kafka — `_produce_to_kafka`
 
-One producer per run — created **early** (before the CDF read, only when there is
-something to read) so its TLS/SASL handshake to the staging brokers (~9 s over
-VPN) overlaps the Spark work instead of stalling the first produce. Encoding is
+One producer per producing run. Incremental runs create it before the CDF read
+only when there is something to read, so an idle no-op opens no producer. In 0.2.22
+a forced snapshot instead creates it **immediately after the topic check**, letting
+its TLS/SASL handshake to the staging brokers (~9 s over VPN) overlap state/source
+setup and the mandatory current-version read as well as the snapshot read. Encoding is
 config: `avro` (Confluent wire format, schemas under `<topic>-key` /
 `<topic>-value` on the staging Apicurio's `/apis/ccompat/v7`) or `json` (Kafka
 Connect JSON with the schema embedded per message).
@@ -711,8 +713,11 @@ All factories take the config and return Dagster objects; all names come from it
   2.0-2.2s for CDF, orders and Delta. After scripted seeding and 250ms readiness retries,
   the final warm Delta check completed in 38s (41s wrapper), versus 42-44s before those
   changes. After seed prefetch and 0.2.21's single-session forced version read plus one-load
-  Iceberg startup, a later warm Delta rebuild completed in **35s (39s wrapper)**. Full-demo
-  StarRocks init and the reusable target component's default ordering are unchanged.
+  Iceberg startup, a later warm Delta rebuild completed in **35s (39s wrapper)**. With 0.2.22's
+  early forced-snapshot producer, a same-session Delta A/B measured 42s/49s and 41s/50s on
+  0.2.21 versus 40s/48s, 39s/43s and 38s/41s on 0.2.22 (Dagster/wrapper). The subsequent
+  four-sync rebuild passed every readiness gate in 61s overall. Full-demo StarRocks init and
+  the reusable target component's default ordering are unchanged.
 - **Option B** (`reverse_etl_notebook_job.py`) — `reverse_etl_notebook_sync_job`
   finds the `reverse_etl_notebook_sync` Databricks job by name, optionally adds
   missing RisingWave columns first, runs it with the sync's label as a parameter,
@@ -827,12 +832,13 @@ gotcha in §11).
   its current handle for fields and history. The demo hooks still fire per chunk but
   inspect RisingWave/StarRocks only once per unchanged schema per run, resetting at
   `run_start` and caching only successful checks. No cache crosses a run or a Delta version.
-- **Fresh-start snapshots (0.2.19; startup refined in 0.2.21).** Optional `force_snapshot`
+- **Fresh-start snapshots (0.2.19; startup refined through 0.2.22).** Optional `force_snapshot`
   run config bypasses the idle
   return and emits the pinned current table as inserts for either reader. Setup/rebuild uses
   it after `TRUNCATE` + final seed rows, so no historical CDF deletes or topic messages are
-  replayed. The sync returns its emitted row count for the demo's readiness gate; ordinary
-  sync jobs leave the flag false.
+  replayed. The forced path starts its producer immediately after the topic check, hiding the
+  handshake behind state/source setup and the version read. The sync returns its emitted row
+  count for the demo's readiness gate; ordinary sync jobs leave the flag false.
 - **UniForm split** (updated 2026-12-13): the four SQL-engine sources stay
   UniForm (Iceberg readers); the delta source is deliberately **plain Delta** —
   its reader is the vended delta-rs engine (0.2.15's `storage_credential: vended`),

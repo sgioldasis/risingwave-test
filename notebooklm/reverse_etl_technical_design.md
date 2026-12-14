@@ -1,6 +1,6 @@
 # Reverse-ETL technical design — every decision and its reason
 
-Design record for **kaizen-dagster-reverse-etl 0.2.21** (the library) and the demo
+Design record for **kaizen-dagster-reverse-etl 0.2.22** (the library) and the demo
 deployment built on it in the `risingwave-test` repository. Companion file:
 `reverse_etl_library_code.md` — the complete library source, every module, which this
 document references by module name. Read the two together: this document says *why*;
@@ -276,7 +276,10 @@ lexicographically, which would corrupt the watermark.
   ~1 GB of queue on a streamed snapshot, "which would grow the driver with the window
   again — the very thing the streaming removed".
 - The **Kafka producer is created before the reads** so the TLS/SASL handshake runs in
-  librdkafka's background threads while the version-diff reads run.
+  librdkafka's background threads while the version-diff reads run. Incremental no-ops
+  never create one. In 0.2.22 a forced snapshot starts the producer immediately after
+  the topic check, so the handshake also overlaps state/source setup and the mandatory
+  current-version read.
 
 ### 4.7 The state write, hooks, and drop propagation
 
@@ -946,10 +949,24 @@ cold-start bottleneck was more specific: the reverse-ETL init's 1s consume overr
 or all three remote-Kafka consumers time out before EOF on three consecutive tasks. Delta's
 Routine Load now sets per-job **`task_consume_second = "3"`**, mirrored by recovery. A full cold
 A/B reduced Delta from **72.6s to 48.3s**, readiness from **20.8s to 3.0s**, and aborted tasks
-from **three to zero**. All five rebuilds retained exact counts and zero JDBC lag; no launch
-stagger or partition-count change was needed. The final lean-stack suite finished with **899
+from **three to zero**. All five rebuilds retained exact counts and zero JDBC lag. A later
+10s Delta-head-start experiment showed no benefit: two cold starts under heavier external
+load took 201s and 180s overall, with Delta at 78.6s and 87.8s. The stagger was reverted;
+partition reduction and additional target-setup concurrency were not pursued. The final
+lean-stack suite finished with **899
 passed, 4 skipped, 2 deselected, 1 expected xfailed**; all four skips require the full
 location's dbt manifests, which the lean startup deliberately does not build.
+
+Library 0.2.22 moves forced-snapshot producer creation to immediately after the topic check;
+incremental no-ops remain producer-free. The cold handshake now overlaps Iceberg state loading,
+credential vending and the current-version read, not just the subsequent snapshot read. A
+same-session warm Delta A/B measured **42s/49s and 41s/50s on 0.2.21**, versus **40s/48s,
+39s/43s and 38s/41s on 0.2.22** (Dagster/wrapper). This retains a modest current-baseline win,
+not a claim to have beaten the historical 35.1s best. The four parallel rebuilds then passed
+all readiness gates in **61s overall** (orders 38s, CDF 40s, Avro 43s, Delta 44s). The library
+suite finished with **530 passed**, basedpyright reported **0 errors and 0 warnings**, and all
+six sync-group mutations were caught, including the new producer-ordering mutation. The lean
+project suite finished with **899 passed, 4 skipped, 2 deselected, 1 expected xfailed**.
 
 Hive 4.2 exposed one configuration incompatibility: its entrypoint renders
 `/opt/hive/conf/core-site.xml`, which took precedence over the previous Hadoop config

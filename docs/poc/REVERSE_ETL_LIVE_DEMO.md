@@ -82,8 +82,14 @@ For cold remote-Kafka consumers, however, the demo's 1s FE override was too shor
 consecutive tasks timed out before EOF. The Delta Routine Load now sets the per-job
 `task_consume_second = "3"` (the recovery DDL matches). In a full cold-start A/B, Delta fell
 from **72.6s to 48.3s**, readiness fell from **20.8s to 3.0s**, and aborted tasks fell from
-**three to zero**. All five rebuilds passed; launch staggering and partition reduction were
-therefore left out.
+**three to zero**. All five rebuilds passed. A later 10s Delta-head-start experiment did
+not help: two cold starts under heavier external load took 201s and 180s overall, with Delta
+at 78.6s and 87.8s, so the stagger was reverted and partition reduction was not pursued.
+Library 0.2.22 starts a forced snapshot's Kafka producer immediately after the topic check,
+so its TLS/SASL handshake overlaps state/source setup and the mandatory version read; incremental
+no-ops still create no producer. A same-session Delta A/B measured 42s/49s and 41s/50s on
+0.2.21 versus 40s/48s, 39s/43s and 38s/41s on 0.2.22 (Dagster/wrapper). All four parallel
+rebuilds then passed their exact-count, zero-lag and Routine Load gates in 61s overall.
 
 ### Diagram
 
