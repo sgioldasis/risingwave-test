@@ -61,6 +61,30 @@ Grafana provisioning, and HMS Thrift/ABFS-shim compatibility. Hive 4.2's entrypo
 renders `hms/core-site.xml` from `/opt/hive/conf/core-site.xml.template`; installing
 only at the old Hadoop config path bypasses the shim.
 
+Routine Load now uses the supported `max_batch_interval = "5"` floor. SR 4.2's
+default 10s idle reschedule delayed a fresh pre-snapshot load; the change reduced
+Delta readiness from 11.7s to 2.3s in a controlled rebuild. CDF's large
+pre-snapshot variance was traced to external Kafka/UC/warehouse latency; total
+rebuild times remain dependent on the individual setup steps.
+
+The seeded rebuilds now start their Databricks seed script during table setup, overlapping it
+with JDBC/RisingWave setup; the seed asset still waits for completion and propagates any error
+before the forced snapshot can run. Library 0.2.21 also keeps a forced snapshot's mandatory
+version read on one Delta session instead of abandoning it at the incremental pre-check's 5s
+watchdog, and reuses the Iceberg state table loaded by `require()` for the immediately following
+read. The final warm Delta rebuild took **35s (39s including the wrapper)**. All five
+rebuilds then passed again on 0.2.21: two rows per configured Avro/CDF/orders/Delta target,
+33 for company, zero JDBC lag and caught-up StarRocks offsets. Empty pre-snapshot
+Routine Load tasks can increment `abortedTaskNum`: SR 4.2 deliberately cancels a batch with no
+rows and no offset movement because an empty stream-load pipe cannot finish. That counter alone
+is not a data error; final counts, committed rows and caught-up offsets remain the readiness gate.
+For cold remote-Kafka consumers, however, the demo's 1s FE override was too short: three
+consecutive tasks timed out before EOF. The Delta Routine Load now sets the per-job
+`task_consume_second = "3"` (the recovery DDL matches). In a full cold-start A/B, Delta fell
+from **72.6s to 48.3s**, readiness fell from **20.8s to 3.0s**, and aborted tasks fell from
+**three to zero**. All five rebuilds passed; launch staggering and partition reduction were
+therefore left out.
+
 ### Diagram
 
 ![Reverse-ETL components](img/reverse_etl_components.png)

@@ -129,11 +129,15 @@ def _routine_load_ddl(cfg: StarrocksTargetConfig, row_fields: list[RowField], pa
         if partitions
         else ""
     )
+    # Recovery/replay can start a load before data arrives. Use the supported 5s
+    # idle-reschedule floor rather than the 10s default. Cold remote-Kafka
+    # consumers exceeded the demo's 1s FE override and retried empty batches
+    # three times; give each task 3s to reach EOF without changing scheduling.
     return (
         f"CREATE ROUTINE LOAD `{cfg.starrocks_database}`.`{cfg.routine_load_name}` "
         f"ON `{cfg.starrocks_table}`\n"
         f"COLUMNS ({', '.join(columns + derived)})\n"
-        f'PROPERTIES ("format" = "avro", "jsonpaths" = \'{json.dumps(paths)}\')\n'
+        f'PROPERTIES ("format" = "avro", "jsonpaths" = \'{json.dumps(paths)}\', "max_batch_interval" = "5", "task_consume_second" = "3")\n'
         f"FROM KAFKA (\n"
         f'  "kafka_broker_list" = \'{os.environ["KAFKA_OUTPUT_BOOTSTRAP"]}\',\n'
         f'  "kafka_topic" = \'{cfg.kafka_topic}\',\n'

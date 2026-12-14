@@ -1,6 +1,6 @@
 # Reverse-ETL sync: a code walkthrough (Dagster side)
 
-*Written 2026-10-16, against the code as of that date (OSS Delta extraction, Avro encoding, cost meter all in). Updated 2026-10-19 for the delta-rs reconstruction backend — the OSS-Spark and SQL-warehouse branches described in the original are gone ([`REVERSE_ETL_SPARK_FREE_FINDINGS.md`](REVERSE_ETL_SPARK_FREE_FINDINGS.md) has the why and the measurements). Updated 2026-11-05 for the then-new delta state backend, and again on 2026-12-14: all five demo syncs now explicitly select UC Iceberg state through PyIceberg with vended credentials; `delta` remains the reusable library's fallback. The vendored library is 0.2.19.*
+*Written 2026-10-16, against the code as of that date (OSS Delta extraction, Avro encoding, cost meter all in). Updated 2026-10-19 for the delta-rs reconstruction backend — the OSS-Spark and SQL-warehouse branches described in the original are gone ([`REVERSE_ETL_SPARK_FREE_FINDINGS.md`](REVERSE_ETL_SPARK_FREE_FINDINGS.md) has the why and the measurements). Updated 2026-11-05 for the then-new delta state backend, and again on 2026-12-14: all five demo syncs now explicitly select UC Iceberg state through PyIceberg with vended credentials; `delta` remains the reusable library's fallback. The vendored library is 0.2.21.*
 
 > **2026-11-09 — the sync engine moved to the vendored library.** The fork this
 > walkthrough describes (`orchestration/assets/reverse_etl_cdf_setup.py`, then
@@ -247,9 +247,10 @@ The asset skeleton:
    `_get_token_cached`/`get_table_location_cached`). The reset job **clears
    this cache** after dropping the tables — a drop+recreate moves them to new
    storage locations, and a cached location would point at the dead tables (a
-   green no-op that silently skips everything; bit us live). The check is
-   bounded by a 5s watchdog and fails open — any problem with it simply runs
-   the full sync.
+   green no-op that silently skips everything; bit us live). An incremental check is
+   bounded by a 5s watchdog and fails open — any problem with it simply runs the full
+   sync. A forced snapshot instead waits for its mandatory version read on the same
+   Delta session; timing that read out would only repeat work the snapshot must do.
 1. **Read the watermark** from the state backend (`reverse_etl_state.py`). Every demo sync
    selects `state_backend: iceberg`: its own UC Iceberg table `cfg.state_fqn` (for example
    `de_dev.sr_poc_vented_test2.reverse_etl_avro_state`), read and written by PyIceberg through
@@ -262,7 +263,9 @@ The asset skeleton:
    sync appends one row (a cheap single-commit insert — the read-modify-write
    `MERGE` this replaced cost ~2s per real sync), and the read takes the *freshest*
    row for the sync. History accumulates harmlessly — one auditable row per sync —
-   and the no-op pre-check picks the max the same way.
+   and the no-op pre-check picks the max the same way. For Iceberg state, the first
+   read reuses the table handle that `require()` has just loaded and schema-validated;
+   every later operation reloads it, preserving read-your-write behavior.
 2. **First-run policy**: if `REVERSE_ETL_BACKFILL_VERSION` is set, backfill from
    that explicit version (`_resolve_backfill_version`); else if the table's
    earliest available version is 0 (full history intact) backfill from the
@@ -656,6 +659,11 @@ All factories take the config and return Dagster objects; all names come from it
   Table setup, seeding, and the RisingWave/StarRocks target assets use the library's
   45-minute shared token cache instead of each requesting a fresh AAD token; a reset
   may invalidate that cache along with locations, and a fresh request remains the fallback.
+  Setup/rebuild also opts into seed prefetch: after source/state validation, table setup
+  starts the seed script on a per-run future so it overlaps JDBC/RisingWave setup. The
+  background path uses the unmetered SQL helper to avoid corrupting the process-wide cost
+  meter; the seed asset waits, records the statement durations and raises any error before
+  the sync can start. Standalone table setup does not prefetch.
   Databricks source/state tables are deliberately preserved for setup's compatibility
   validation. Every demo sync uses Iceberg state: the clear runs through PyIceberg and
   tolerates a not-yet-created state table. For the SQL backends it is a
@@ -672,8 +680,13 @@ All factories take the config and return Dagster objects; all names come from it
   demo Kafka Connect worker sets `OFFSET_FLUSH_INTERVAL_MS=1000`; the 60s default made
   otherwise-ready JDBC sinks hold this gate for about a minute. The reverse-ETL
   StarRocks init also sets `routine_load_scheduler_interval_millisecond=1000` and
-  `routine_load_task_consume_second=1` (defaults 10000 and 15). Lowering the 12s
-  Kafka timeout did not improve startup and is not changed. Lag checks batch latest
+  `routine_load_task_consume_second=1` (defaults 10000 and 15). Delta's own Routine Load
+  overrides the consume window to 3s because cold remote-Kafka consumers repeatedly hit the
+  1s limit before EOF. A full cold A/B cut Delta from 72.6s to 48.3s and readiness from 20.8s
+  to 3.0s, with zero aborted tasks instead of three. Lowering the 12s Kafka timeout did not
+  improve startup and is not changed. The Routine Load DDL uses
+  `max_batch_interval = "5"`, the supported floor: SR 4.2 otherwise idles an empty
+  pre-snapshot load for the default 10s before rescheduling. Lag checks batch latest
   and any needed earliest offsets through `AdminClient.list_offsets` instead of doing
   two per-partition queries. Each readiness asset also creates its Kafka consumer/admin
   and StarRocks connection once and closes them on exit; subsequent Kafka lag polls
@@ -697,8 +710,9 @@ All factories take the config and return Dagster objects; all names come from it
   11.3s to 6.9s between those runs, and the final warm rebuild verified readiness in
   2.0-2.2s for CDF, orders and Delta. After scripted seeding and 250ms readiness retries,
   the final warm Delta check completed in 38s (41s wrapper), versus 42-44s before those
-  changes. Full-demo StarRocks init and the reusable target component's default ordering
-  are unchanged.
+  changes. After seed prefetch and 0.2.21's single-session forced version read plus one-load
+  Iceberg startup, a later warm Delta rebuild completed in **35s (39s wrapper)**. Full-demo
+  StarRocks init and the reusable target component's default ordering are unchanged.
 - **Option B** (`reverse_etl_notebook_job.py`) — `reverse_etl_notebook_sync_job`
   finds the `reverse_etl_notebook_sync` Databricks job by name, optionally adds
   missing RisingWave columns first, runs it with the sync's label as a parameter,
@@ -813,7 +827,8 @@ gotcha in §11).
   its current handle for fields and history. The demo hooks still fire per chunk but
   inspect RisingWave/StarRocks only once per unchanged schema per run, resetting at
   `run_start` and caching only successful checks. No cache crosses a run or a Delta version.
-- **Fresh-start snapshots (0.2.19).** Optional `force_snapshot` run config bypasses the idle
+- **Fresh-start snapshots (0.2.19; startup refined in 0.2.21).** Optional `force_snapshot`
+  run config bypasses the idle
   return and emits the pinned current table as inserts for either reader. Setup/rebuild uses
   it after `TRUNCATE` + final seed rows, so no historical CDF deletes or topic messages are
   replayed. The sync returns its emitted row count for the demo's readiness gate; ordinary

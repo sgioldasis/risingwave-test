@@ -561,7 +561,20 @@ targets were untouched — SR is just one more consumer group.
 
 **Retest (2026-12-14, SR 4.2.0):** the Delta rebuild delivered exactly two rows to
 the PK target, Routine Load reached the latest source positions with no errors,
-and `updated_at` retained microsecond precision.
+and `updated_at` retained microsecond precision. The load now sets
+`max_batch_interval = "5"` (the supported floor): SR 4.2 otherwise waits its default
+10s before rescheduling an empty pre-snapshot load. In a controlled rebuild this cut
+readiness from 11.7s to 2.3s and the total Delta run from 56.7s to 49.1s.
+An empty pre-snapshot task may still increment `abortedTaskNum`: the 4.2.0 source explicitly
+cancels a batch with zero rows and no offset movement because an empty stream-load pipe cannot
+finish. Five such retries preceded one successful two-row commit in a slow run; they were not
+parse or delivery failures. Judge readiness by the exact count and caught-up offsets, not that
+counter alone. With seed prefetch and library 0.2.21, a later warm Delta rebuild took 35s (39s
+including the wrapper). The load also sets per-job `task_consume_second = "3"`: a cold
+five-way rebuild showed that the reverse-ETL init's 1s FE override let two or all three remote
+Kafka consumers time out before EOF, causing three empty retries. The 3s per-job window changed
+that cold A/B from **72.6s total / 20.8s readiness / three aborts** to **48.3s / 3.0s / zero
+aborts**, without changing the 5s scheduler interval or readiness contract.
 
 ### Setup
 

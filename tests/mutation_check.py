@@ -214,6 +214,8 @@ MUTATIONS = [
     Mutation("component", "topic asset always built", f"{ASSETS}/reverse_etl_defs.py", "    if cfg.create_topic_asset:\n", "    if True:\n", "tests/components"),
     Mutation("component", "seed reset split into warehouse round trips", "orchestration/defs/reverse_etl_delta/defs.yaml", "      - |\n        BEGIN\n          TRUNCATE TABLE {source_table};", "      - \"TRUNCATE TABLE {source_table}\"\n      - |\n        INSERT INTO {source_table} (id, description, updated_at)\n        SELECT 1, 'first', current_timestamp()", "tests/test_reverse_etl_definitions.py"),
     Mutation("component", "seed not part of the setup job", f"{ASSETS}/reverse_etl_defs.py", "    if cfg.seed_statements:\n        job_assets.append(cfg.seed_asset)\n", "", "tests/components"),
+    Mutation("component", "seed prefetch disabled", f"{ASSETS}/reverse_etl_demo_assets.py", 'if op_config.get("prefetch_seed") and cfg.seed_statements:', 'if False and cfg.seed_statements:', "tests/test_table_setup.py"),
+    Mutation("component", "seed prefetch failure swallowed", f"{ASSETS}/reverse_etl_demo_assets.py", "            if error is not None:\n                raise error", "            if False:\n                raise error", "tests/test_table_setup.py"),
     Mutation("component", "make_change built without source columns", f"{ASSETS}/reverse_etl_defs.py", "build_change_asset(cfg) if cfg.source_columns else None", "build_change_asset(cfg)", "tests/components"),
     Mutation("component", "lean startup runs dbt parse", "docker-entrypoint-dagster.sh", 'if [ "$DAGSTER_CODE_LOCATION" != "orchestration.reverse_etl_definitions" ] && [ ! -f "/workspace/dbt/target/manifest.json" ]; then', 'if [ ! -f "/workspace/dbt/target/manifest.json" ]; then', "tests/test_reverse_etl_definitions.py"),
     # --- the core signature: no resources (the env contract), the demo wires its deps in ---
@@ -264,6 +266,7 @@ MUTATIONS = [
     Mutation("preconditions", "create skips the migration", f"{ASSETS}/reverse_etl_state.py", "                cur.execute(state_table_migration_ddl(self.table))", "                pass", "tests/sync_asset/test_state_backends.py"),
     # --- the sync's hooks (the demo's extension points) ---
     # --- the readiness gate ---
+    Mutation("readiness", "cold Routine Load tasks lose their consume headroom", f"{ASSETS}/reverse_etl_starrocks_target.py", ', "task_consume_second" = "3"', "", "tests/test_starrocks_target.py"),
     Mutation("readiness", "target readiness checks are serialized", f"{ASSETS}/reverse_etl_initialized.py", "ThreadPoolExecutor(max_workers=4)", "ThreadPoolExecutor(max_workers=1)", "tests/test_initialized.py"),
     Mutation("readiness", "a pending Postgres table aborts initialization", f"{ASSETS}/reverse_etl_initialized.py", "except psycopg2.errors.UndefinedTable:\n                # Debezium", "except psycopg2.errors.UndefinedColumn:\n                # Debezium", "tests/test_initialized.py"),
     Mutation("readiness", "a pending RisingWave table aborts initialization", f"{ASSETS}/reverse_etl_initialized.py", "except psycopg2.errors.UndefinedTable:\n            # CREATE", "except psycopg2.errors.UndefinedColumn:\n            # CREATE", "tests/test_initialized.py"),

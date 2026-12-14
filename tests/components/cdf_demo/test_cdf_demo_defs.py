@@ -148,7 +148,10 @@ class TestJobs:
             "ops": {
                 "reverse_etl_unittest_to_kafka": {
                     "config": {"force_snapshot": True}
-                }
+                },
+                "reverse_etl_unittest_table_setup": {
+                    "config": {"prefetch_seed": True}
+                },
             }
         }
         assert defs.resolve_job_def("reverse_etl_unittest_setup_job").run_config == expected
@@ -159,7 +162,7 @@ class TestJobs:
                     "config": {"preserve_watermark": True}
                 },
                 "reverse_etl_unittest_table_setup": {
-                    "config": {"preserve_watermark": True}
+                    "config": {"preserve_watermark": True, "prefetch_seed": True}
                 },
             }
         }

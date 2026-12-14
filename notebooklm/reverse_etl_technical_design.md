@@ -1,6 +1,6 @@
 # Reverse-ETL technical design — every decision and its reason
 
-Design record for **kaizen-dagster-reverse-etl 0.2.19** (the library) and the demo
+Design record for **kaizen-dagster-reverse-etl 0.2.21** (the library) and the demo
 deployment built on it in the `risingwave-test` repository. Companion file:
 `reverse_etl_library_code.md` — the complete library source, every module, which this
 document references by module name. Read the two together: this document says *why*;
@@ -150,9 +150,11 @@ A run of `cdf_to_kafka` (components/cdf_sync/sync.py) proceeds:
      question must be answered before any range read.
    - A schema change is always a commit, so an unchanged version cannot hide one —
      version equality is a sufficient idle test.
-   - The delta-rs path runs the pre-check in a **watchdog thread with a 5s join**:
+   - The delta-rs path runs an incremental pre-check in a **watchdog thread with a 5s join**:
      "a hung pre-check must not make a no-op slower than the sync it would have saved,
      and fail-open on any error: the pre-check is an optimization, never a gate."
+     A forced snapshot needs the current version regardless, so 0.2.21 waits for that
+     read on the same Delta session rather than abandoning and repeating it.
    - The pre-check's result is **reused** for the main path ("re-reading both costs
      two snapshot loads for the same answer"); on pre-check failure the fallback
      re-reads only the state row ("the only fallback that does not repeat whatever
@@ -809,6 +811,12 @@ of the proven size. The reset flow clears the table when the demo is done.
   when recreating a source whose version can reset to zero. Table setup, seeding, and
   RisingWave/StarRocks setup use the shared 45-minute token cache rather than fresh
   AAD requests; reset can invalidate the shared cache, with fresh fetch as fallback.
+  Setup/rebuild opts into seed prefetch after source/state validation: the warehouse
+  seed overlaps JDBC/RisingWave setup on a per-run future. The background SQL is
+  unmetered so it cannot corrupt the process-wide meter; the seed asset waits, records
+  each duration and propagates failure before the snapshot. Plain table setup does not
+  prefetch. In 0.2.21 the Iceberg state's first read also reuses the table just loaded
+  and validated by `require()`; every later operation reloads for read-your-write.
 - **The forced snapshot is what makes a fresh start cheap and correct.** Standalone reset
   clears the watermark; rebuild preserves it for compatible sources until successful delivery.
   Setup/rebuild passes `force_snapshot: true` only to its sync step.
@@ -911,6 +919,37 @@ scan and 200-lookup smoke test. Lakekeeper passed a real create/insert/read/drop
 round trip; Redpanda initialization and all five Kafka Connect tasks passed; Grafana
 loaded five dashboards and five datasources. The offline suite finished with **900
 passed, 2 deselected, 1 expected xfailed**.
+
+A later Delta rebuild exposed a real SR 4.2 latency: a fresh load starts before the
+snapshot, finds an empty topic, and waits the default `maxBatchIntervalS=10` to
+reschedule. Setting the supported **`max_batch_interval = "5"` floor** cut readiness
+from **11.7s to 2.3s** and the total run from **56.7s to 49.1s**. A repeat totaled
+56.5s but kept readiness fast at 2.7s; the extra time moved to topic, RisingWave,
+and StarRocks setup. Moving the StarRocks target after the snapshot was slower
+(59.3s total, 10.6s readiness) and was reverted; the original upstream order stays.
+CDF/orders runs also showed 7–26s of variable pre-snapshot latency, but direct cold probes of the same
+Kafka topic check, Iceberg catalog/state reads, and `DESCRIBE HISTORY` returned to a
+~10s total, and a repeated CDF rebuild returned to **41.0s** after the **64.5s**
+outlier. That variance is external-service latency, not a persistent code path
+introduced by the image upgrades. Seed prefetch then hid normal warehouse seeding behind
+JDBC/RisingWave setup, while 0.2.21 removed the forced-snapshot watchdog/retry and a duplicate
+Iceberg state-table load. A final warm Delta rebuild completed in **35s (39s wrapper)**.
+One slow-seed run still took 47.1s: its seed asset waited 9.45s even after the overlapped
+portion, illustrating why external latency remains visible. SR 4.2's `abortedTaskNum` can
+also count benign empty pre-snapshot batches: its source deliberately cancels a zero-row,
+zero-offset-movement batch because an empty stream-load pipe cannot finish. Exact counts,
+committed rows and caught-up offsets remain the readiness evidence. All five rebuild jobs
+passed again on 0.2.21 with the same exact counts and zero JDBC lag; the concurrent validation
+runs took 46–72s under shared external load. The root offline suite finished with **903 passed,
+2 deselected, 1 expected xfailed**, and the library suite with **526 passed**. A subsequent
+cold-start bottleneck was more specific: the reverse-ETL init's 1s consume override let two
+or all three remote-Kafka consumers time out before EOF on three consecutive tasks. Delta's
+Routine Load now sets per-job **`task_consume_second = "3"`**, mirrored by recovery. A full cold
+A/B reduced Delta from **72.6s to 48.3s**, readiness from **20.8s to 3.0s**, and aborted tasks
+from **three to zero**. All five rebuilds retained exact counts and zero JDBC lag; no launch
+stagger or partition-count change was needed. The final lean-stack suite finished with **899
+passed, 4 skipped, 2 deselected, 1 expected xfailed**; all four skips require the full
+location's dbt manifests, which the lean startup deliberately does not build.
 
 Hive 4.2 exposed one configuration incompatibility: its entrypoint renders
 `/opt/hive/conf/core-site.xml`, which took precedence over the previous Hadoop config

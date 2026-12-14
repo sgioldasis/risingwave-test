@@ -65,6 +65,8 @@ class TestRoutineLoadDdl:
             in ddl
         )
         assert "$.after.updated_at" in ddl
+        assert '"max_batch_interval" = "5"' in ddl
+        assert '"task_consume_second" = "3"' in ddl
         assert "`rid` = if(`rid_a` IS NULL, `rid_b`, `rid_a`)" in ddl
 
 

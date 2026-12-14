@@ -5,7 +5,9 @@ reusable sync component (decoupling plan step 4): a team pointing the sync at an
 existing table brings their own table and their own state, and gets neither asset.
 """
 
+import threading
 import time
+from concurrent.futures import Future, ThreadPoolExecutor
 
 from dagster import AssetExecutionContext, AssetKey, Field, MetadataValue, asset
 from deltalake import DeltaTable
@@ -14,10 +16,41 @@ from kaizen_dagster_reverse_etl.core.connections import DatabricksApi as Library
 from kaizen_dagster_reverse_etl.core.state import delta_state_ddl, iceberg_state_ddl
 
 from . import reverse_etl_connections as connections
+from .databricks_cost_meter import record as meter_record
 from .databricks_cost_meter import reset as meter_reset
-from .reverse_etl_cdf_setup import _cost_metadata
+from .reverse_etl_cdf_setup import _cost_metadata, _run_sql_unmetered
 from .reverse_etl_state import DuckDBSyncState, PostgresSyncState, build_sync_state
 from .reverse_etl_config import ReverseEtlSyncConfig
+
+
+_SEED_EXECUTOR = ThreadPoolExecutor(max_workers=1, thread_name_prefix="reverse-etl-seed")
+_SEED_FUTURES: dict[str, Future] = {}
+_SEED_FUTURES_LOCK = threading.Lock()
+
+
+def _seed_work(token: str, cfg: ReverseEtlSyncConfig) -> tuple[list[float], Exception | None]:
+    """Execute seed SQL without touching the process-wide meter; the seed asset records it."""
+    durations: list[float] = []
+    for statement in cfg.seed_statements:
+        started = time.monotonic()
+        try:
+            _run_sql_unmetered(token, statement.replace("{source_table}", cfg.source_fqn))
+        except Exception as error:
+            durations.append(time.monotonic() - started)
+            return durations, error
+        durations.append(time.monotonic() - started)
+    return durations, None
+
+
+def _start_seed_prefetch(run_id: str, token: str, cfg: ReverseEtlSyncConfig) -> None:
+    future = _SEED_EXECUTOR.submit(_seed_work, token, cfg)
+    with _SEED_FUTURES_LOCK:
+        _SEED_FUTURES[run_id] = future
+
+
+def _take_seed_future(run_id: str) -> Future | None:
+    with _SEED_FUTURES_LOCK:
+        return _SEED_FUTURES.pop(run_id, None)
 
 
 def _metadata_or_none(databricks, token: str, cfg, fqn: str) -> dict | None:
@@ -65,7 +98,8 @@ def build_table_setup_asset(cfg: ReverseEtlSyncConfig, reset_dep: "AssetKey | No
         name=cfg.table_setup_asset,
         group_name=cfg.group_name,
         config_schema={
-            "preserve_watermark": Field(bool, is_required=False, default_value=False)
+            "preserve_watermark": Field(bool, is_required=False, default_value=False),
+            "prefetch_seed": Field(bool, is_required=False, default_value=False),
         },
         # reset_dep (the rebuild job only): one Nothing-edge puts the teardown ahead of
         # the create in the graph. The setup job's selection does not include the reset
@@ -279,6 +313,11 @@ def build_table_setup_asset(cfg: ReverseEtlSyncConfig, reset_dep: "AssetKey | No
 
         # No pre-seed watermark write: setup/rebuild jobs force a current-version
         # snapshot after seeding, and the sync writes state only after Kafka delivery.
+        # The in-process executor runs assets serially. Start the independent seed
+        # now so JDBC/RisingWave/StarRocks setup overlaps it; the seed asset waits.
+        if op_config.get("prefetch_seed") and cfg.seed_statements:
+            _start_seed_prefetch(context.run.run_id, token, cfg)
+            context.log.info(f"Started seed prefetch for {cfg.source_fqn}")
 
         context.add_output_metadata({
             "source_table": MetadataValue.text(cfg.source_fqn),
@@ -303,15 +342,25 @@ def build_seed_asset(cfg: ReverseEtlSyncConfig):
         ),
     )
     def seed(context: AssetExecutionContext):
-        databricks = connections.databricks()
-        databricks.require_env()
-        token = databricks.cached_token()
+        future = _take_seed_future(context.run.run_id)
         meter_reset()
-        for statement in cfg.seed_statements:
-            databricks.run_sql(token, statement.replace("{source_table}", cfg.source_fqn))
+        prefetched = future is not None
+        if future is None:
+            databricks = connections.databricks()
+            databricks.require_env()
+            token = databricks.cached_token()
+            for statement in cfg.seed_statements:
+                databricks.run_sql(token, statement.replace("{source_table}", cfg.source_fqn))
+        else:
+            durations, error = future.result()
+            for duration in durations:
+                meter_record(duration)
+            if error is not None:
+                raise error
         context.log.info(f"Ran {len(cfg.seed_statements)} seed statement(s) against {cfg.source_fqn}")
         context.add_output_metadata({
             "statements": MetadataValue.int(len(cfg.seed_statements)),
+            "prefetched": MetadataValue.bool(prefetched),
             **_cost_metadata(),
         })
 

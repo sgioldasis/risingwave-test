@@ -164,7 +164,10 @@ def build_demo_defs(cfg: ReverseEtlSyncConfig) -> Definitions:
     job_assets.append(initialized_asset_name(cfg))
     selection = AssetSelection.assets(*[AssetKey(name) for name in job_assets]).without_checks()
     snapshot_run_config = {
-        "ops": {cfg.sync_asset: {"config": {"force_snapshot": True}}}
+        "ops": {
+            cfg.sync_asset: {"config": {"force_snapshot": True}},
+            cfg.table_setup_asset: {"config": {"prefetch_seed": True}},
+        }
     }
     rebuild_run_config = {
         "ops": {
@@ -173,7 +176,7 @@ def build_demo_defs(cfg: ReverseEtlSyncConfig) -> Definitions:
                 "config": {"preserve_watermark": True}
             },
             cfg.table_setup_asset: {
-                "config": {"preserve_watermark": True}
+                "config": {"preserve_watermark": True, "prefetch_seed": True}
             },
         }
     }

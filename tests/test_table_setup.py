@@ -128,3 +128,59 @@ def test_catalog_managed_blocks_a_delta_rs_source_but_not_its_state():
     incompatible["properties"]["delta.feature.catalogManaged"] = "supported"
     assert not demo_assets._source_matches(incompatible, cfg)
     assert demo_assets._state_matches(state_metadata())
+
+
+def test_seed_prefetch_is_opt_in(calls, monkeypatch, resources):
+    cfg = make_config(state_backend="iceberg", seed_statements=("SEED 1",))
+
+    def no_prefetch(token, statement):
+        raise AssertionError("plain table setup must not start seed work")
+
+    monkeypatch.setattr(demo_assets, "_run_sql_unmetered", no_prefetch)
+    metadata = {cfg.source_fqn: source_metadata(), cfg.state_fqn: state_metadata()}
+    assert run_setup(cfg, monkeypatch, resources, metadata_by_fqn=metadata).success
+
+
+def test_prefetched_seed_is_reused_and_metered(calls, monkeypatch, resources):
+    monkeypatch.setenv("DBT_DATABRICKS_HOST", "https://databricks.invalid")
+    cfg = make_config(state_backend="iceberg", seed_statements=("SEED 1",))
+    metadata = {cfg.source_fqn: source_metadata(), cfg.state_fqn: state_metadata()}
+    bind_connections(monkeypatch, resources(metadata_by_fqn=metadata))
+    seen = []
+    monkeypatch.setattr(
+        demo_assets, "_run_sql_unmetered", lambda token, statement: seen.append(statement) or {}
+    )
+    result = dg.materialize(
+        [demo_assets.build_table_setup_asset(cfg), demo_assets.build_seed_asset(cfg)],
+        run_config={"ops": {cfg.table_setup_asset: {"config": {"prefetch_seed": True}}}},
+        raise_on_error=False,
+    )
+    assert result.success
+    assert seen == ["SEED 1"]
+    assert ("databricks", "SEED 1") not in calls
+    event = next(
+        event
+        for event in result.all_events
+        if event.is_step_materialization and event.asset_key == dg.AssetKey(cfg.seed_asset)
+    )
+    metadata = event.step_materialization_data.materialization.metadata
+    assert metadata["prefetched"].value is True
+    assert metadata["databricks_statements"].value == 1
+
+
+def test_prefetch_failure_fails_the_seed_asset(calls, monkeypatch, resources):
+    cfg = make_config(state_backend="iceberg", seed_statements=("SEED 1",))
+    metadata = {cfg.source_fqn: source_metadata(), cfg.state_fqn: state_metadata()}
+    bind_connections(monkeypatch, resources(metadata_by_fqn=metadata))
+
+    def fail_seed(token, statement):
+        raise RuntimeError("prefetch failed")
+
+    monkeypatch.setattr(demo_assets, "_run_sql_unmetered", fail_seed)
+    result = dg.materialize(
+        [demo_assets.build_table_setup_asset(cfg), demo_assets.build_seed_asset(cfg)],
+        run_config={"ops": {cfg.table_setup_asset: {"config": {"prefetch_seed": True}}}},
+        raise_on_error=False,
+    )
+    assert not result.success
+    assert "prefetch failed" in error_text(result)

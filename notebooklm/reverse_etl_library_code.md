@@ -1,6 +1,6 @@
 # kaizen_dagster_reverse_etl — complete library source
 
-The vendored reverse-ETL library (the demo's wheel, version 0.2.19), every module, in
+The vendored reverse-ETL library (the demo's wheel, version 0.2.21), every module, in
 full. Each file is preceded by its path in the package. Python 3.14, Dagster-native.
 
 
@@ -1101,10 +1101,12 @@ def build_sync_asset(
         # delta-rs no-op pre-check: read the source's current version and the
         # state table's watermark (no Spark, no warehouse) and end the run when
         # nothing moved — a schema change is always a commit, so an unchanged
-        # version cannot hide one. This is the whole run for a no-op. Bounded by a 5s
-        # watchdog, because a hung pre-check must not make a no-op slower than the
-        # sync it would have saved, and fail-open on any error: the pre-check is
-        # an optimization, never a gate.
+        # version cannot hide one. This is the whole run for a no-op. Incremental
+        # runs bound it by a 5s watchdog, because a hung pre-check must not make
+        # a no-op slower than the sync it would have saved, and fail-open on any
+        # error: the pre-check is an optimization, never a gate. A forced snapshot
+        # needs the current version regardless, so it waits for this read instead
+        # of timing out and repeating it on a second Delta session.
         precheck: dict[str, object] = {}
 
         if sql_engine:
@@ -1127,8 +1129,12 @@ def build_sync_asset(
             except Exception as error:  # noqa: BLE001 — fail-open is the design
                 precheck["error"] = error
 
+        if not sql_engine and force_snapshot:
+            _precheck()
         thread = (
-            threading.Thread(target=_precheck, daemon=True) if not sql_engine else None
+            threading.Thread(target=_precheck, daemon=True)
+            if not sql_engine and not force_snapshot
+            else None
         )
         if thread is not None:
             thread.start()
@@ -4334,7 +4340,8 @@ class IcebergSyncState:
     """The watermark in a UC Iceberg table reached through the Iceberg REST catalog (the
     constructor takes the loaded pyiceberg catalog and the schema.table identifier —
     build_sync_state wires both). Keyed by sync_name exactly like the other backends; writes
-    append, and every read loads a fresh table so a run reads its own write.
+    append, and reads reload the table so a run reads its own write. The first read may reuse
+    the handle require() has just validated, before any intervening write.
 
     The table is the deployment's one-time setup: the UC IRC does not permit table creation
     for external engines, so require()/create() carry the warehouse statements instead of
@@ -4346,10 +4353,13 @@ class IcebergSyncState:
     def __init__(self, catalog: Catalog, table_identifier: str) -> None:
         self.catalog = catalog
         self.table_identifier = table_identifier
+        self._validated_table: Table | None = None
 
     def _open(self) -> Table:
         # A fresh load per call: the read must see the write from moments before
-        # (read-your-write), which a cached table object would not guarantee.
+        # (read-your-write), which a cached table object would not guarantee. Any
+        # other operation also invalidates require()'s one-read startup handle.
+        self._validated_table = None
         return self.catalog.load_table(self.table_identifier)
 
     def require(self) -> None:
@@ -4367,13 +4377,21 @@ class IcebergSyncState:
             raise RuntimeError(
                 f"The watermark state table {self.table_identifier} predates the watermark guard (missing column(s): {', '.join(missing)}). Recreate it with the statements in iceberg_state_ddl()."
             )
+        # The sync reads immediately after require(), before any write. Reuse this
+        # just-loaded handle for that first read instead of repeating the REST load.
+        self._validated_table = table
 
     def read(self, sync_name: str) -> list[tuple[int | None, str | None]]:
         # The state table holds one row per run -- Python-side filtering over to_pylist()
-        # is the typed path, mirroring the Delta backend.
+        # is the typed path, mirroring the Delta backend. Only the first read after
+        # require() reuses a handle; every later read reloads to see intervening writes.
+        table = self._validated_table
+        self._validated_table = None
+        if table is None:
+            table = self._open()
         rows = cast(
             "list[dict[str, object]]",
-            self._open().scan().to_arrow().to_pylist(),
+            table.scan().to_arrow().to_pylist(),
         )
         # Freshest first, the Postgres read's ORDER BY last_commit_version DESC.
         pairs = [
