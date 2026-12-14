@@ -1,5 +1,5 @@
 # Dockerfile for Dagster services
-# Uses Python 3.13 and uv for fast dependency management
+# Uses Python 3.14 and uv for fast dependency management
 # Build with: docker buildx build --cache-to type=local,dest=.docker-cache --cache-from type=local,src=.docker-cache -f Dockerfile.dagster .
 
 FROM python:3.14-slim

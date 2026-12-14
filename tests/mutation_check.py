@@ -212,8 +212,10 @@ MUTATIONS = [
     # Two sites read cfg.state_backend (the resource-key guard and the state build); this
     # anchors on the state build. Either one alone is caught statically (test_config_surface).
     Mutation("component", "topic asset always built", f"{ASSETS}/reverse_etl_defs.py", "    if cfg.create_topic_asset:\n", "    if True:\n", "tests/components"),
+    Mutation("component", "seed reset split into warehouse round trips", "orchestration/defs/reverse_etl_delta/defs.yaml", "      - |\n        BEGIN\n          TRUNCATE TABLE {source_table};", "      - \"TRUNCATE TABLE {source_table}\"\n      - |\n        INSERT INTO {source_table} (id, description, updated_at)\n        SELECT 1, 'first', current_timestamp()", "tests/test_reverse_etl_definitions.py"),
     Mutation("component", "seed not part of the setup job", f"{ASSETS}/reverse_etl_defs.py", "    if cfg.seed_statements:\n        job_assets.append(cfg.seed_asset)\n", "", "tests/components"),
     Mutation("component", "make_change built without source columns", f"{ASSETS}/reverse_etl_defs.py", "build_change_asset(cfg) if cfg.source_columns else None", "build_change_asset(cfg)", "tests/components"),
+    Mutation("component", "lean startup runs dbt parse", "docker-entrypoint-dagster.sh", 'if [ "$DAGSTER_CODE_LOCATION" != "orchestration.reverse_etl_definitions" ] && [ ! -f "/workspace/dbt/target/manifest.json" ]; then', 'if [ ! -f "/workspace/dbt/target/manifest.json" ]; then', "tests/test_reverse_etl_definitions.py"),
     # --- the core signature: no resources (the env contract), the demo wires its deps in ---
     # --- the target selection (plan section 12, option A): each gate is pinned by a selection's exact asset set ---
     Mutation("targets", "the RisingWave target is built anyway", f"{ASSETS}/reverse_etl_defs.py", '*([build_risingwave_table_asset(risingwave_cfg)] if risingwave_cfg is not None else []),', '*([build_risingwave_table_asset(risingwave_cfg)]),', "tests/components"),
@@ -231,6 +233,7 @@ MUTATIONS = [
     Mutation("targets", "after_delivery touches targets it was not given", f"{ASSETS}/reverse_etl_demo_hooks.py", 'if "risingwave" not in cfg.targets and "postgres" not in cfg.targets and "starrocks" not in cfg.targets:', "if False:", "tests/sync_asset"),
     Mutation("targets", "unchanged schemas reopen the Delta table", f"{ASSETS}/reverse_etl_demo_hooks.py", 'and schema["event_row_fields"] != schema["row_fields"]', "and True", "tests/sync_asset/test_sync_hooks.py"),
     Mutation("targets", "field-only reads reopen Delta column IDs", f"{ASSETS}/reverse_etl_connections.py", "            if include_column_ids\n            else {}", "            if True\n            else {}", "tests/test_risingwave_setup.py"),
+    Mutation("targets", "RisingWave setup bypasses the token cache", f"{ASSETS}/reverse_etl_risingwave_setup.py", "token = databricks.cached_token()", "token = databricks.token()", "tests/test_risingwave_setup.py"),
     Mutation("targets", "propagate_drops accepts a half selection", f"{ASSETS}/reverse_etl_demo_hooks.py", 'if cfg.propagate_drops and not {"risingwave", "postgres"} <= set(cfg.targets):', "if False:", "tests/sync_asset"),
     Mutation("targets", "tombstones keep the key", f"{ASSETS}/reverse_etl_duckdb_target.py", 'if envelope["op"] == "d":', "if False:", "tests/test_duckdb_target.py"),
     Mutation("targets", "unknown targets pass the config", f"{ASSETS}/reverse_etl_config.py", 'unknown = set(targets) - {"risingwave", "postgres", "duckdb", "starrocks"}', "unknown = set()", "tests/components"),
@@ -264,12 +267,17 @@ MUTATIONS = [
     Mutation("readiness", "target readiness checks are serialized", f"{ASSETS}/reverse_etl_initialized.py", "ThreadPoolExecutor(max_workers=4)", "ThreadPoolExecutor(max_workers=1)", "tests/test_initialized.py"),
     Mutation("readiness", "a pending Postgres table aborts initialization", f"{ASSETS}/reverse_etl_initialized.py", "except psycopg2.errors.UndefinedTable:\n                # Debezium", "except psycopg2.errors.UndefinedColumn:\n                # Debezium", "tests/test_initialized.py"),
     Mutation("readiness", "a pending RisingWave table aborts initialization", f"{ASSETS}/reverse_etl_initialized.py", "except psycopg2.errors.UndefinedTable:\n            # CREATE", "except psycopg2.errors.UndefinedColumn:\n            # CREATE", "tests/test_initialized.py"),
+    Mutation("readiness", "latest offsets are fetched per partition", f"{ASSETS}/reverse_etl_health.py", "high = latest[tp].result(timeout=15).offset", "high = consumer.get_watermark_offsets(tp, timeout=15)[1]", "tests/test_sink.py"),
+    Mutation("readiness", "Kafka clients reconnect every polling round", f"{ASSETS}/reverse_etl_initialized.py", "lag = _consumer_lag_with_clients(lag_consumer, offset_admin, cfg)", "lag = _consumer_lag_with_clients(connections.kafka().consumer(cfg.consumer_group), offset_admin, cfg)", "tests/test_initialized.py"),
+    Mutation("readiness", "StarRocks reconnects every polling round", f"{ASSETS}/reverse_etl_initialized.py", "with starrocks_conn.cursor() as cur:", "with connections.starrocks().connect().cursor() as cur:", "tests/test_initialized.py"),
+    Mutation("readiness", "readiness polling sleeps a full second", f"{ASSETS}/reverse_etl_initialized.py", "                time.sleep(0.25)", "                time.sleep(1)", "tests/test_initialized.py"),
     # --- the reset job ---
     Mutation("reset", "a missing group is retried", f"{ASSETS}/reverse_etl_reset.py", "GROUP_ID_NOT_FOUND", "NEVER_MATCHES", "tests/test_reset.py"),
     Mutation("reset", "independent cleanup is serialized", f"{ASSETS}/reverse_etl_reset.py", "ThreadPoolExecutor(max_workers=4)", "ThreadPoolExecutor(max_workers=1)", "tests/test_reset.py"),
     Mutation("reset", "every reset clears the watermark again", f"{ASSETS}/reverse_etl_reset.py", "clear_watermark=not preserve_watermark", "clear_watermark=False", "tests/test_reset.py"),
     Mutation("reset", "a recreated source revives the old high watermark", f"{ASSETS}/reverse_etl_demo_assets.py", "            and cfg.source_columns\n            and not source_valid\n", "            and cfg.source_columns\n            and False\n", "tests/test_table_setup.py"),
     Mutation("reset", "topic deletion is polled every three seconds", f"{ASSETS}/reverse_etl_reset.py", '            raise RuntimeError(f"Topic {topic} still listed after 90s")\n        time.sleep(1)', '            raise RuntimeError(f"Topic {topic} still listed after 90s")\n        time.sleep(3)', "tests/test_reset.py"),
+    Mutation("reset", "table setup bypasses the token cache", f"{ASSETS}/reverse_etl_demo_assets.py", "    def table_setup(context: AssetExecutionContext):\n        postgres, databricks = connections.state_postgres(), connections.databricks()\n        databricks.require_env()\n        token = databricks.cached_token()", "    def table_setup(context: AssetExecutionContext):\n        postgres, databricks = connections.state_postgres(), connections.databricks()\n        databricks.require_env()\n        token = databricks.token()", "tests/test_table_setup.py"),
     # --- the sync asset ---
     # --- the Jobotron partition-sync host piece (the wheel's registration contract) ---
     Mutation(
@@ -321,6 +329,8 @@ def main(groups: list[str]) -> int:
         for folder in ("orchestration", "tests", "notebooks", "scripts"):
             shutil.copytree(ROOT / folder, work / folder, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
         shutil.copy(ROOT / "pyproject.toml", work / "pyproject.toml")
+        shutil.copy(ROOT / "docker-entrypoint-dagster.sh", work / "docker-entrypoint-dagster.sh")
+        shutil.copy(ROOT / "docker-compose.yml", work / "docker-compose.yml")
         # Without this a copy that cannot run its tests would make every mutation look caught.
         for target in sorted({m.tests for m in chosen}):
             if not run_tests(work, target):

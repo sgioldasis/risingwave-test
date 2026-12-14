@@ -5,6 +5,6 @@
 # restarted manually). Building once here takes the per-start network
 # dependency off the critical path — the init script's only traffic left is to
 # StarRocks and Databricks themselves.
-FROM alpine:3.23.8
+FROM alpine:3.25.0
 
 RUN apk add --no-cache mysql-client

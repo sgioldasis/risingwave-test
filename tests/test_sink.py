@@ -7,8 +7,10 @@ import types
 
 import dagster as dg
 import pytest
+from confluent_kafka import TopicPartition
 
 from orchestration.assets import reverse_etl_debezium_sink as sink_module
+from orchestration.assets import reverse_etl_health as health_module
 from orchestration.assets.reverse_etl_config import postgres_target_config
 from tests.fakes import bind_connections, error_text, make_config
 
@@ -93,3 +95,84 @@ def test_a_large_lag_warns(run_check):
     evaluation = run_check(lag=50_000)
     assert not evaluation.passed
     assert "lag" in evaluation.description
+
+
+def test_consumer_lag_batches_watermarks_and_handles_missing_commits():
+    cfg = postgres_target_config(make_config().targets_config())
+    committed = [
+        TopicPartition(cfg.kafka_topic, 0, 2),
+        TopicPartition(cfg.kafka_topic, 1, -1001),
+    ]
+
+    class Consumer:
+        closed = False
+
+        def list_topics(self, topic, timeout):
+            metadata = types.SimpleNamespace(partitions={0: None, 1: None})
+            return types.SimpleNamespace(topics={topic: metadata})
+
+        def committed(self, partitions, timeout):
+            return committed
+
+        def get_watermark_offsets(self, tp, timeout):
+            raise AssertionError("per-partition watermark lookup was used")
+
+        def close(self):
+            self.closed = True
+
+    class OffsetAdmin:
+        def __init__(self):
+            self.requests = []
+
+        def list_offsets(self, requests, request_timeout):
+            self.requests.append(requests)
+            offsets = {0: 10, 1: 7} if len(self.requests) == 1 else {1: 3}
+            return {
+                tp: types.SimpleNamespace(
+                    result=lambda timeout, offset=offsets[tp.partition]: types.SimpleNamespace(offset=offset)
+                )
+                for tp in requests
+            }
+
+    consumer, admin = Consumer(), OffsetAdmin()
+    kafka = types.SimpleNamespace(
+        consumer=lambda group_id: consumer,
+        output_admin_client=lambda: admin,
+    )
+    assert health_module._consumer_lag(kafka, cfg) == 12
+    assert len(admin.requests) == 2
+    assert {tp.partition for tp in admin.requests[0]} == {0, 1}
+    assert {tp.partition for tp in admin.requests[1]} == {1}
+    assert consumer.closed
+
+
+def test_consumer_lag_skips_earliest_offsets_when_every_partition_is_committed():
+    cfg = postgres_target_config(make_config().targets_config())
+    committed = [TopicPartition(cfg.kafka_topic, 0, 2)]
+    consumer = types.SimpleNamespace(
+        list_topics=lambda topic, timeout: types.SimpleNamespace(
+            topics={topic: types.SimpleNamespace(partitions={0: None})}
+        ),
+        committed=lambda partitions, timeout: committed,
+        close=lambda: None,
+    )
+
+    class OffsetAdmin:
+        calls = 0
+
+        def list_offsets(self, requests, request_timeout):
+            self.calls += 1
+            return {
+                tp: types.SimpleNamespace(
+                    result=lambda timeout: types.SimpleNamespace(offset=2)
+                )
+                for tp in requests
+            }
+
+    admin = OffsetAdmin()
+    kafka = types.SimpleNamespace(
+        consumer=lambda group_id: consumer,
+        output_admin_client=lambda: admin,
+    )
+    assert health_module._consumer_lag(kafka, cfg) == 0
+    assert admin.calls == 1

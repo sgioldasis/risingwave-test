@@ -45,6 +45,22 @@ schema-change semantics. The `avro`/`cdf`/`orders`
 syncs remain two-target (RisingWave + Postgres), so the schema-change sections below describe those two; on the
 `delta` sync every statement about the targets holds for StarRocks as well.
 
+### Validated runtime images (2026-12-14)
+
+The current deployment uses StarRocks FE/CN **4.2.0**, Redpanda **26.3.2**,
+Lakekeeper **0.15.3**, Grafana **13.4.0**, Hive HMS **4.2.1**, and Alpine
+**3.25.0** for the StarRocks/Lakekeeper init images. RisingWave remains **3.1.2**.
+Dagster remains on **Python 3.14.11**: the Python 3.15 probe could not build the
+locked `pyarrow==25.0.1` because its Arrow C++ CMake package was unavailable.
+
+The upgraded lean startup completed in **118s**. All five rebuild jobs passed with
+exact target counts (two rows for Avro/CDF/orders/Delta, 33 for company), zero JDBC
+lag, and a caught-up StarRocks Routine Load. Full-stack checks also passed for UC
+credential-vended reads, Arrow Flight, Lakekeeper writes, Redpanda/Kafka Connect,
+Grafana provisioning, and HMS Thrift/ABFS-shim compatibility. Hive 4.2's entrypoint
+renders `hms/core-site.xml` from `/opt/hive/conf/core-site.xml.template`; installing
+only at the old Hadoop config path bypasses the shim.
+
 ### Diagram
 
 ![Reverse-ETL components](img/reverse_etl_components.png)
@@ -78,7 +94,8 @@ serving stack (FE + CN, a reverse-ETL-only catalog init that skips Lakekeeper, C
 and StarRocks **in parallel** before serving, so every button works from the first click. The unused dedicated
 Iceberg compactor is skipped too. The script ends with a green **Total startup time** line.
 By default Dagster loads the lean `orchestration.reverse_etl_definitions` location, keeping dbt,
-Jobotron, casino, and dashboard imports out of every run worker. **Start Jobotron too** instead loads
+Jobotron, casino, and dashboard imports out of every run worker. The Dagster entrypoint also skips `dbt parse`
+in this mode. **Start Jobotron too** instead loads
 the full `orchestration.definitions` location and runs the Jobotron warm-up; Jobotron jobs are not
 available in lean mode until the demo is restarted with that option.
 If buttons fail with "Dagster's code server is unreachable" (typical after the Mac slept with the stack up —
@@ -96,7 +113,8 @@ self-heals on the next sync — missing source/state tables still need a reset-a
 only check Kafka Connect, RisingWave and Postgres. The Reset and set up button at the top launches **one** run,
 the `reverse_etl_<sync>_rebuild_job` (in-process): teardown → validate/reuse the Databricks tables → topic →
 target setup and `TRUNCATE` + final seed rows where the sync owns seed data → a forced current-version snapshot →
-a readiness gate that waits for consumer lag zero and the snapshot row count in every target. Old topic history and
+a readiness gate that waits for consumer lag zero and the snapshot row count in every target. The seed reset uses one
+non-atomic SQL script, retaining separate `TRUNCATE` and `INSERT` commits without a second warehouse request. Old topic history and
 old CDF commits are never replayed, so rebuilding after a million-row demo still delivers only the two seed rows.
 The JDBC connector, RisingWave table and Delta's offset-0 StarRocks load all start before the snapshot, so their
 background Kafka ingestion overlaps snapshot production. After it, you are at a fully synced steady state — no

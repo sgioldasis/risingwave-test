@@ -190,6 +190,14 @@ class KafkaClients:
 
         return _admin_client()
 
+    def output_admin_client(self):
+        """An admin client on the output cluster, for batched offset lookups."""
+        from confluent_kafka.admin import AdminClient
+
+        from kaizen_dagster_reverse_etl.core.connections import kafka_producer_config
+
+        return AdminClient(kafka_producer_config())
+
     def producer(self):
         """A producer whose TLS/SASL handshake has already started."""
         from kaizen_dagster_reverse_etl.core.connections import KafkaClients as LibraryKafkaClients

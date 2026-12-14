@@ -13,7 +13,7 @@ import pytest
 
 from orchestration.assets import reverse_etl_initialized as initialized_module
 from orchestration.assets.reverse_etl_initialized import build_initialized_asset
-from tests.fakes import bind_connections, error_text, make_config
+from tests.fakes import FakeKafka, bind_connections, error_text, make_config
 
 
 @pytest.fixture(autouse=True)
@@ -98,19 +98,68 @@ def test_a_transient_missing_target_table_is_retried(target, resources, monkeypa
     assert result.success
 
 
+def test_readiness_reuses_and_closes_kafka_clients(resources, monkeypatch):
+    class CountingKafka(FakeKafka):
+        def __init__(self):
+            super().__init__([])
+            self.consumer_calls = 0
+            self.admin_calls = 0
+            self.close_calls = 0
+
+        def consumer(self, group_id, extra=None):
+            self.consumer_calls += 1
+            consumer = super().consumer(group_id, extra)
+            close = consumer.close
+
+            def counted_close():
+                self.close_calls += 1
+                close()
+
+            consumer.close = counted_close
+            return consumer
+
+        def output_admin_client(self):
+            self.admin_calls += 1
+            return super().output_admin_client()
+
+    cfg = make_config(targets=["postgres"])
+    kafka = CountingKafka()
+    bind_connections(monkeypatch, resources())
+    monkeypatch.setattr(initialized_module.connections, "kafka", lambda: kafka)
+    counts = iter([0, 2])
+    monkeypatch.setattr(
+        initialized_module,
+        "_count",
+        lambda connection, table, quote='"': next(counts),
+    )
+    sleeps = []
+    monkeypatch.setattr(initialized_module.time, "sleep", sleeps.append)
+
+    @dg.asset(name=cfg.sync_asset)
+    def snapshot() -> int:
+        return 2
+
+    result = dg.materialize(
+        [snapshot, build_initialized_asset(cfg)], raise_on_error=False
+    )
+    assert result.success
+    assert (kafka.consumer_calls, kafka.admin_calls, kafka.close_calls) == (1, 1, 1)
+    assert sleeps == [0.25]
+
+
 def test_readiness_checks_run_concurrently(resources, monkeypatch):
     cfg = make_config(targets=["postgres", "risingwave"])
     bind_connections(monkeypatch, resources())
     barrier = Barrier(2)
 
-    def no_lag(kafka, config):
+    def no_lag(consumer, admin, config):
         return 0
 
     def two_rows(connection, table, quote='"'):
         barrier.wait(timeout=2)
         return 2
 
-    monkeypatch.setattr(initialized_module, "_consumer_lag", no_lag)
+    monkeypatch.setattr(initialized_module, "_consumer_lag_with_clients", no_lag)
     monkeypatch.setattr(initialized_module, "_count", two_rows)
 
     @dg.asset(name=cfg.sync_asset)
@@ -152,7 +201,7 @@ def test_jdbc_lag_blocks_success_even_when_the_row_count_is_right(
 
 
 def caught_up_load() -> dict:
-    # Live SR 4.1.8 shape: empty partitions are OFFSET_ZERO; partition 1 has
+    # Live SR 4.2.0 shape: empty partitions are OFFSET_ZERO; partition 1 has
     # consumed offset 1 and the broker's next write offset is 2 (two rows).
     return {
         "State": "RUNNING",
@@ -208,6 +257,36 @@ def test_a_running_starrocks_load_at_the_latest_offset_succeeds(resources, monke
         routine_load=caught_up_load(),
     )
     assert result.success
+
+
+def test_starrocks_readiness_reuses_and_closes_its_connection(resources, monkeypatch):
+    cfg = make_config(
+        targets=["starrocks"],
+        starrocks_table="reverse_etl_unittest_target",
+        encoding="avro",
+        schema_registry_url="http://registry.invalid",
+    )
+    bind_connections(monkeypatch, resources())
+    starrocks = mock.MagicMock()
+    cursor = starrocks.connect.return_value.cursor.return_value.__enter__.return_value
+    cursor.fetchone.side_effect = [(0,), (2,)]
+    catching_up = {**caught_up_load(), "Progress": '{"0": "0"}'}
+    states = iter([catching_up, caught_up_load()])
+    monkeypatch.setattr(initialized_module.connections, "starrocks", lambda: starrocks)
+    monkeypatch.setattr(
+        initialized_module, "_routine_load_state", lambda cursor, sr_cfg: next(states)
+    )
+
+    @dg.asset(name=cfg.sync_asset)
+    def snapshot() -> int:
+        return 2
+
+    result = dg.materialize(
+        [snapshot, build_initialized_asset(cfg)], raise_on_error=False
+    )
+    assert result.success
+    assert starrocks.connect.call_count == 1
+    assert starrocks.connect.return_value.close.call_count == 1
 
 
 @pytest.mark.parametrize(

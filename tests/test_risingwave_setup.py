@@ -16,7 +16,7 @@ import pytest
 from orchestration.assets import reverse_etl_connections as connections
 from orchestration.assets import reverse_etl_risingwave_setup as rw
 from orchestration.assets.reverse_etl_config import risingwave_target_config
-from tests.fakes import FakeSchemaRegistry, bind_connections, error_text, fake_resources, make_config
+from tests.fakes import FakeDatabricks, FakeSchemaRegistry, bind_connections, error_text, fake_resources, make_config
 
 FIELDS = [
     ("id", "int64", False),
@@ -374,6 +374,14 @@ class TestTableAsset:
         (create,) = [s for s in table.ddl() if s.startswith("CREATE TABLE IF NOT EXISTS")]
         assert '"id" BIGINT PRIMARY KEY' in create and create.endswith("FORMAT DEBEZIUM ENCODE JSON")
         assert registrations(calls) == []
+
+    def test_setup_uses_the_shared_token_cache(self, monkeypatch):
+        def fresh_token_is_not_needed(self):
+            raise AssertionError("RisingWave setup requested a fresh token")
+
+        monkeypatch.setattr(FakeDatabricks, "token", fresh_token_is_not_needed)
+        result = self.materialize(StatefulRisingWave(), "json", [], monkeypatch)
+        assert result.success
 
     def test_the_table_topic_and_row_count_are_reported_as_metadata(self, monkeypatch):
         result = self.materialize(StatefulRisingWave(count=7), "json", [], monkeypatch)

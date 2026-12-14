@@ -16,6 +16,9 @@ RisingWave reads Databricks Unity Catalog Iceberg tables back into itself as `CR
 > denials as for permission denials); the issue filed on them
 > ([risingwavelabs/risingwave#28355](https://github.com/risingwavelabs/risingwave/issues/28355))
 > was corrected and closed. See [`DATABRICKS_ICEBERG_SINK.md`](DATABRICKS_ICEBERG_SINK.md) §21.
+>
+> **Retest (2026-12-14):** StarRocks 4.2.0 reads the same vending-only sources through the
+> stock `databricks_uc` catalog with zero static storage credentials.
 
 ---
 

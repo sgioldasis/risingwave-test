@@ -10,6 +10,7 @@
 #     javac --release 8 -cp /opt/starrocks/fe/lib/hadoop-common-3.4.3.jar \
 #     shim/AbfsPassthroughFs.java && jar cf abfs-shim.jar shim/AbfsPassthroughFs.class' && \
 #   docker cp starrocks:/tmp/shim/abfs-shim.jar hms/abfs-shim.jar
-FROM apache/hive:4.0.1
+FROM apache/hive:4.2.1
 COPY abfs-shim.jar /opt/hive/lib/
-COPY core-site.xml /opt/hadoop/etc/hadoop/core-site.xml
+# Hive 4.2's entrypoint renders this template into conf/core-site.xml.
+COPY core-site.xml /opt/hive/conf/core-site.xml.template

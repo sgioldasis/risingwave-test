@@ -81,7 +81,7 @@ def build_table_setup_asset(cfg: ReverseEtlSyncConfig, reset_dep: "AssetKey | No
     def table_setup(context: AssetExecutionContext):
         postgres, databricks = connections.state_postgres(), connections.databricks()
         databricks.require_env()
-        token = databricks.token()
+        token = databricks.cached_token()
         meter_reset()
         op_config = context.op_execution_context.op_config or {}
         preserve_watermark = bool(op_config.get("preserve_watermark", False))
@@ -305,7 +305,7 @@ def build_seed_asset(cfg: ReverseEtlSyncConfig):
     def seed(context: AssetExecutionContext):
         databricks = connections.databricks()
         databricks.require_env()
-        token = databricks.token()
+        token = databricks.cached_token()
         meter_reset()
         for statement in cfg.seed_statements:
             databricks.run_sql(token, statement.replace("{source_table}", cfg.source_fqn))

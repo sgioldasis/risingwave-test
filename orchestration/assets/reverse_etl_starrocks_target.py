@@ -368,7 +368,7 @@ def build_starrocks_target_asset(cfg: StarrocksTargetConfig):
             raise ValueError(f"the starrocks target supports encoding='avro' only, got {cfg.encoding!r}")
 
         databricks = connections.databricks()
-        token = databricks.token()
+        token = databricks.cached_token()
         row_fields = connections.source_row_fields(databricks, token, cfg)
 
         conn = _connect()

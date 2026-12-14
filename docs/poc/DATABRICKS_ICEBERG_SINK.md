@@ -30,6 +30,10 @@ RisingWave streams casino UC1 (Real Bet Amount) and UC2 (Turnover Percentage) in
 > account (`stkznneucommoncdddevstd`) is unreachable from VPN-based networks, and Azure
 > returns the same `AuthorizationFailure` for firewall denials as for permission denials.
 > See §21.
+>
+> **Read retest (2026-12-14):** StarRocks 4.2.0 reads the vending-only sources through the
+> stock `databricks_uc` catalog with zero static storage credentials. This is a read check,
+> not a change to the UC write compatibility findings above.
 
 ---
 

@@ -12,6 +12,7 @@ payload and reads typed values from it.
 """
 
 import os
+import time
 
 from dagster import AssetExecutionContext, AssetKey, MetadataValue, asset
 
@@ -321,23 +322,38 @@ def build_risingwave_table_asset(cfg: RisingwaveTargetConfig):
     def risingwave_table(context: AssetExecutionContext):
         databricks, risingwave, registry = connections.databricks(), connections.risingwave(), connections.registry()
         databricks.require_env()
-        token = databricks.token()
+        started = time.monotonic()
+        token = databricks.cached_token()
+        token_seconds = time.monotonic() - started
+        started = time.monotonic()
         row_fields = connections.source_row_fields(databricks, token, cfg)
+        schema_seconds = time.monotonic() - started
+        started = time.monotonic()
         if cfg.encoding == "avro":
             register_avro_schemas(registry.client(cfg.schema_registry_url), cfg, [cfg.key_column], row_fields)
+        registry_seconds = time.monotonic() - started
 
+        started = time.monotonic()
         conn = risingwave.connect()
         try:
             with conn.cursor() as cur:
                 cur.execute(_create_table_sql(cfg, row_fields))
             conn.commit()
+            create_seconds = time.monotonic() - started
             context.log.info(f"{cfg.risingwave_table} ready, sourced from {cfg.kafka_topic}")
 
+            started = time.monotonic()
             with conn.cursor() as cur:
                 cur.execute(f"SELECT COUNT(*) FROM {cfg.risingwave_table}")
                 count = cur.fetchone()[0]
+            count_seconds = time.monotonic() - started
         finally:
             conn.close()
+        context.log.info(
+            f"RisingWave setup timings: token={token_seconds:.2f}s "
+            f"schema={schema_seconds:.2f}s registry={registry_seconds:.2f}s "
+            f"create={create_seconds:.2f}s count={count_seconds:.2f}s"
+        )
 
         context.add_output_metadata(
             {

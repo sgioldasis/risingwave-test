@@ -2,7 +2,7 @@ x-image: &image
   image: ${RW_IMAGE:-risingwavelabs/risingwave:v3.1.1}
 
 x-lakekeeper-image: &lakekeeper-image
-  image: ${LAKEKEEPER__SERVER_IMAGE:-quay.io/lakekeeper/catalog:v0.15.1}
+  image: ${LAKEKEEPER__SERVER_IMAGE:-quay.io/lakekeeper/catalog:v0.15.3}
 
 x-lakekeeper-environment: &lakekeeper-environment
   - LAKEKEEPER__PG_ENCRYPTION_KEY=This-is-NOT-Secure!
@@ -632,7 +632,7 @@ services:
   #   networks:
   #     iceberg_net:
   redpanda:
-    image: redpandadata/redpanda:v26.2.8
+    image: redpandadata/redpanda:v26.3.2
     command:
       - redpanda
       - start
@@ -699,7 +699,7 @@ services:
       iceberg_net:
 
   redpanda-init:
-    image: redpandadata/redpanda:v26.2.8
+    image: redpandadata/redpanda:v26.3.2
     restart: "no"
     depends_on:
       redpanda:
@@ -784,7 +784,7 @@ services:
       - iceberg_net
 
   grafana-0:
-    image: grafana/grafana:13.3.2
+    image: grafana/grafana:13.4.0
     container_name: grafana-0
     deploy:
       resources:
@@ -967,6 +967,7 @@ services:
     environment:
       - DAGSTER_HOME=/workspace
       - PYTHONPATH=/workspace
+      - DAGSTER_CODE_LOCATION=${DAGSTER_CODE_LOCATION:-orchestration.definitions}
       # CDF read chunking (see reverse_etl_cdf_setup._CDF_CHUNK_VERSIONS): how
       # many Delta commits one read→produce round holds in the driver. Lower it
       # when bulk-loading big commits (10 x 100k-row commits wants 1); the
@@ -1058,6 +1059,7 @@ services:
     environment:
       - DAGSTER_HOME=/workspace
       - PYTHONPATH=/workspace
+      - DAGSTER_CODE_LOCATION=${DAGSTER_CODE_LOCATION:-orchestration.definitions}
       # CDF read chunking (see reverse_etl_cdf_setup._CDF_CHUNK_VERSIONS): how
       # many Delta commits one read→produce round holds in the driver. Lower it
       # when bulk-loading big commits (10 x 100k-row commits wants 1); the
@@ -1265,7 +1267,7 @@ services:
     # found. See the doc for the full investigation. Bumped again to 4.1.6 on
     # 2026-10-21 for the 4.1.x patch fixes (docs.starrocks.io release notes 4.1),
     # and to 4.1.7 on 2026-11-07 (latest 4.1 patch).
-    image: starrocks/fe-ubuntu:4.1.8
+    image: starrocks/fe-ubuntu:4.2.0
     hostname: starrocks
     container_name: starrocks
     user: root
@@ -1306,7 +1308,7 @@ services:
       iceberg_net:
 
   starrocks-cn:
-    image: starrocks/cn-ubuntu:4.1.8
+    image: starrocks/cn-ubuntu:4.2.0
     hostname: starrocks-cn
     container_name: starrocks-cn
     user: root
@@ -1353,7 +1355,7 @@ services:
   # setup after it (re)creates the table (UC-minted UUID paths change on
   # every rebuild). Disposable by design: recreated empty on 1_up.sh.
   hms:
-    # Built from ./hms/ (Dockerfile): apache/hive:4.0.1 + the abfs pass-through
+    # Built from ./hms/ (Dockerfile): apache/hive:4.2.1 + the abfs pass-through
     # shim (abfs-shim.jar) and the core-site.xml that wires it in. The FE (and
     # anything else) reaches it at thrift://host.docker.internal:9083 — the
     # docker DNS name `hms` breaks the FE's Java URI parser, which appends the

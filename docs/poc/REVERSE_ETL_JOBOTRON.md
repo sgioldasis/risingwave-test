@@ -55,6 +55,9 @@ Kafka topic jobotron_unverified_customers_<market>  ──►  the demo's consum
   ```
 
   The wheel pins `requires-python >=3.14,<3.15` — a future Python 3.15 bump here is blocked by it.
+  The 2026-12-14 image probe therefore retained Python 3.14. Its Python 3.15 build also fell back
+  to compiling `pyarrow==25.0.1` from source and failed because the Arrow C++ CMake package was
+  unavailable; revisit the base only with compatible library and PyArrow releases.
 
 ## 2. The wire contract (the team's, not ours)
 

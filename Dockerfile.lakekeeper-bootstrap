@@ -4,6 +4,6 @@
 # sat through the whole 1_up.sh run, twice, blocking starrocks/trino/superset
 # which all depend on this one-shot completing). Same treatment as
 # Dockerfile.starrocks-init — see that file for the rationale.
-FROM alpine:3.23.8
+FROM alpine:3.25.0
 
 RUN apk add --no-cache curl jq

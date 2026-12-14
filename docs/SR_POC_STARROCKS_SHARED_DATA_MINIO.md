@@ -48,7 +48,7 @@ to change — the dbt_starrocks profile, `orchestration/*.py`,
 `modern-dashboard/backend/api.py`, and `starrocks/init_catalog.sh` all
 still connect via hostname `starrocks` port 9030.
 
-* **`starrocks`** (service) — `starrocks/fe-ubuntu:4.1.7`, entrypoint
+* **`starrocks`** (service) — `starrocks/fe-ubuntu:4.2.0`, entrypoint
   [starrocks/fe-entrypoint.sh](../starrocks/fe-entrypoint.sh). Sets
   `run_mode = shared_data`, `cloud_native_storage_type = S3`, and carries
   forward every fix accumulated on the old allin1 setup: the ADLS
@@ -59,7 +59,7 @@ still connect via hostname `starrocks` port 9030.
   for why the image default caused multi-second GC pauses),
   `connector_table_query_trigger_analyze_max_running_task_num = 0`, the 10s
   MV refresh floor, and the Iceberg metadata cache settings.
-* **`starrocks-cn`** (service) — `starrocks/cn-ubuntu:4.1.7`,
+* **`starrocks-cn`** (service) — `starrocks/cn-ubuntu:4.2.0`,
   entrypoint [starrocks/cn-entrypoint.sh](../starrocks/cn-entrypoint.sh).
   Registers itself via `ALTER SYSTEM ADD COMPUTE NODE`, carries the same
   ADLS credential (CN does the actual data scanning, same as BE did
@@ -96,6 +96,8 @@ still connect via hostname `starrocks` port 9030.
   `/api/query/funnel`, `/api/query/funnel/aggregate`, and
   `/api/query/funnel/cached` all returned real rows (`degraded: false`)
   reading through the new StarRocks cluster.
+* **Retest (2026-12-14, FE/CN 4.2.0):** both nodes are healthy; the reverse-ETL
+  PK table and Routine Load, UC credential-vended reads, and Arrow Flight all pass.
 
 ## Operational notes
 

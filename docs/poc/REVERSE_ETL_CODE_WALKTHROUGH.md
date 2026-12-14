@@ -16,6 +16,9 @@
 > layer is `kaizen_dagster_reverse_etl.core.wire`, state is
 > `…core.state`. Line numbers still refer to the fork as of the writing date.*
 
+> Current runtime image versions and their 2026-12-14 live validation are recorded in
+> [`REVERSE_ETL_LIVE_DEMO.md`](REVERSE_ETL_LIVE_DEMO.md#validated-runtime-images-2026-12-14).
+
 This walks through the Dagster implementation of the reverse-ETL sync: how one
 Databricks Delta table's changes flow to Kafka and on to RisingWave and Postgres,
 and how a single config object generates the whole thing for any number of syncs.
@@ -582,8 +585,12 @@ All factories take the config and return Dagster objects; all names come from it
   still created for the postgres backend.
 - **`build_seed_asset`** — optional demo rows (the YAML's `seed_statements`,
   `{source_table}` substituted). Seeded demo sources run `TRUNCATE` plus one final-row
-  `INSERT`; company has no seed asset and is never truncated. Setup/rebuild then forces
-  a current-version snapshot instead of reconstructing those commits or older history.
+  `INSERT` in a single non-atomic `BEGIN ... END` request, preserving the two commits while
+  avoiding a second warehouse round trip (`BEGIN ATOMIC` does not permit `TRUNCATE`). A live
+  rebuild measured the scripted Delta seed at 2.45s versus 7.1s for the two requests, with
+  `DESCRIBE HISTORY` confirming `TRUNCATE` then `WRITE` and exactly two final rows. Company
+  has no seed asset and is never truncated. Setup/rebuild then forces a current-version
+  snapshot instead of reconstructing those commits or older history.
 - **`build_change_asset`** — one asset (in its own `define_asset_job`) applying a
   demo change: `insert`/`update`/`delete` target the row with max `id`; `add_column`
   `DESCRIBE`s first and only adds columns that don't exist, so re-clicking it is a
@@ -623,7 +630,10 @@ All factories take the config and return Dagster objects; all names come from it
   older version, the versions after it are soft-deleted and the register repeats,
   landing the dedup on that version as the latest. Soft delete keeps the content
   resolvable by id, so messages already on the topic still deserialize (all
-  verified live 2026-10-19; findings doc §2.8).
+  verified live 2026-10-19; findings doc §2.8). The asset logs token, source-schema,
+  registry, CREATE and row-count timings separately; one cold Delta breakdown was
+  0.40s / 2.43s / 0.60s / 9.25s / 0.03s, identifying streaming-table creation—not
+  the setup-time count—as the cost to investigate.
 - **`build_debezium_sink_asset`** — PUTs the connector config to Kafka Connect
   (`reverse_etl_avro_sink`, Debezium JDBC sink, `tasks.max` from config), waits for
   Connect, then polls the connector every second until it reaches `RUNNING` (the old
@@ -643,6 +653,9 @@ All factories take the config and return Dagster objects; all names come from it
   the watermark only after every branch succeeds. Rebuild defers that delete for compatible
   sources: the forced snapshot writes a newer cursor after delivery. Table setup still clears
   an existing state store when it recreates a source, whose Delta version can restart at zero.
+  Table setup, seeding, and the RisingWave/StarRocks target assets use the library's
+  45-minute shared token cache instead of each requesting a fresh AAD token; a reset
+  may invalidate that cache along with locations, and a fresh request remains the fallback.
   Databricks source/state tables are deliberately preserved for setup's compatibility
   validation. Every demo sync uses Iceberg state: the clear runs through PyIceberg and
   tolerates a not-yet-created state table. For the SQL backends it is a
@@ -660,7 +673,16 @@ All factories take the config and return Dagster objects; all names come from it
   otherwise-ready JDBC sinks hold this gate for about a minute. The reverse-ETL
   StarRocks init also sets `routine_load_scheduler_interval_millisecond=1000` and
   `routine_load_task_consume_second=1` (defaults 10000 and 15). Lowering the 12s
-  Kafka timeout did not improve startup and is not changed. The demo also moves the
+  Kafka timeout did not improve startup and is not changed. Lag checks batch latest
+  and any needed earliest offsets through `AdminClient.list_offsets` instead of doing
+  two per-partition queries. Each readiness asset also creates its Kafka consumer/admin
+  and StarRocks connection once and closes them on exit; subsequent Kafka lag polls
+  measured about 0.2s versus 1.9s with fresh clients, and StarRocks polls about 0.08s
+  versus 0.3-0.45s. The readiness retry interval is 250ms so a consumer that finishes just
+  after a check is not held for a full extra second. The standalone health check still uses
+  a one-shot consumer. Faster Docker healthcheck polling was also tried, but two cold runs showed no
+  measurable container-phase improvement, so those intervals remain unchanged.
+  The demo also moves the
   JDBC, RisingWave and StarRocks targets upstream of the snapshot, so their consumers
   ingest while the sync reads and produces. A just-created Postgres or RisingWave table
   can briefly be absent from a fresh connection; readiness treats that as zero rows and
@@ -669,8 +691,14 @@ All factories take the config and return Dagster objects; all names come from it
   took 103s: 43s for containers/readiness and 59s for recovery, including all five
   rebuilds in 56s. Cold Delta took 50.5s; its snapshot remained 16.3s, while cold
   RisingWave setup/catch-up and the extra StarRocks target accounted for the increase.
-  Full-demo StarRocks init and the reusable target component's default ordering are
-  unchanged.
+  Two later cold runs under heavier host/external load took 165s and 156s: their
+  snapshot steps took 21-32s and RisingWave CREATE reached about 10s, so absolute cold
+  totals remain highly environment-dependent. Delta initialization still fell from
+  11.3s to 6.9s between those runs, and the final warm rebuild verified readiness in
+  2.0-2.2s for CDF, orders and Delta. After scripted seeding and 250ms readiness retries,
+  the final warm Delta check completed in 38s (41s wrapper), versus 42-44s before those
+  changes. Full-demo StarRocks init and the reusable target component's default ordering
+  are unchanged.
 - **Option B** (`reverse_etl_notebook_job.py`) — `reverse_etl_notebook_sync_job`
   finds the `reverse_etl_notebook_sync` Databricks job by name, optionally adds
   missing RisingWave columns first, runs it with the sync's label as a parameter,
@@ -763,8 +791,13 @@ gotcha in §11).
   `orchestration.reverse_etl_definitions`, which builds the five sync YAML components directly
   without scanning the Jobotron folders or importing dbt/casino/dashboard definitions. The
   notebook, consumer, and DRT comparison definitions are included. Five concurrent definition
-  imports measured 3.14s versus 12.54s for the monolithic location.
-  `--jobotron` retains the full location because the panel needs those jobs.
+  imports measured 3.14s versus 12.54s for the monolithic location. The Dagster
+  entrypoint also skips `dbt parse` for this location, so lean startup does not
+  generate an unused manifest or run dbt's on-run-start UDF hooks. Compose passes
+  the selected location into both Dagster containers; after editing the baked
+  entrypoint, rebuild with `docker compose build dagster-webserver` (the daemon
+  shares that image). `--jobotron` retains the full location because the panel
+  needs those jobs.
 - **Laptop runs**: the `dagster` CLI loads `<CWD>/.env` and overrides real env —
   run from a neutral CWD with `PYTHONPATH=<repo>` (see [`REVERSE_ETL_LIVE_DEMO.md`](REVERSE_ETL_LIVE_DEMO.md)).
 - **The notebook** cannot import this repo; its widget defaults must be kept equal

@@ -48,14 +48,17 @@ attributes:
       - "total DOUBLE"
       - "updated_at TIMESTAMP"
     # Reset this demo-owned source to its final two rows before the forced
-    # current-version snapshot. TRUNCATE + one INSERT avoids replaying any older
-    # bulk-demo rows as CDC deletes. {source_table} names the source table.
+    # current-version snapshot. One non-atomic script avoids a warehouse round
+    # trip while preserving the TRUNCATE then INSERT commits. {source_table}
+    # names the source table.
     seed_statements:
-      - "TRUNCATE TABLE {source_table}"
       - |
-        INSERT INTO {source_table} (id, description, total, updated_at)
-        SELECT 1, 'first order', 9.5, current_timestamp()
-        UNION ALL SELECT 2, 'second order (updated)', 21.0, current_timestamp()
+        BEGIN
+          TRUNCATE TABLE {source_table};
+          INSERT INTO {source_table} (id, description, total, updated_at)
+          SELECT 1, 'first order', 9.5, current_timestamp()
+          UNION ALL SELECT 2, 'second order (updated)', 21.0, current_timestamp();
+        END
 
   # The downstream side of the seam: the target names and the selection. The targets are
   # consumers of the sync's topic; the sync itself knows nothing of them.

@@ -4,13 +4,14 @@ the fresh snapshot must be visible in every selected target before startup ends.
 import json
 import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
 
 import psycopg2
 from dagster import AssetExecutionContext, AssetIn, AssetKey, MetadataValue, asset
 
 from . import reverse_etl_connections as connections
 from .reverse_etl_config import ReverseEtlSyncConfig, starrocks_target_config
-from .reverse_etl_health import _consumer_lag
+from .reverse_etl_health import _consumer_lag_with_clients
 from .reverse_etl_starrocks_target import _routine_load_state
 
 
@@ -88,8 +89,12 @@ def build_initialized_asset(cfg: ReverseEtlSyncConfig):
         ),
     )
     def initialized(context: AssetExecutionContext, snapshot_rows: int) -> None:
+        lag_consumer = None
+        offset_admin = None
+        starrocks_conn = None
+
         def postgres_status() -> tuple[int, int]:
-            lag = _consumer_lag(connections.kafka(), cfg)
+            lag = _consumer_lag_with_clients(lag_consumer, offset_admin, cfg)
             try:
                 count = _count(connections.state_postgres(), cfg.postgres_table)
             except psycopg2.errors.UndefinedTable:
@@ -112,20 +117,24 @@ def build_initialized_asset(cfg: ReverseEtlSyncConfig):
                 conn.close()
 
         def starrocks_status() -> tuple[dict, int]:
-            conn = connections.starrocks().connect()
-            try:
-                with conn.cursor() as cur:
-                    job = _routine_load_state(cur, sr_cfg)
-                    cur.execute(
-                        f"SELECT COUNT(*) FROM `{sr_cfg.starrocks_database}`.`{sr_cfg.starrocks_table}`"
-                    )
-                    return job, int(cur.fetchone()[0])
-            finally:
-                conn.close()
+            with starrocks_conn.cursor() as cur:
+                job = _routine_load_state(cur, sr_cfg)
+                cur.execute(
+                    f"SELECT COUNT(*) FROM `{sr_cfg.starrocks_database}`.`{sr_cfg.starrocks_table}`"
+                )
+                return job, int(cur.fetchone()[0])
 
         deadline = time.monotonic() + 180
         previous = ""
-        with ThreadPoolExecutor(max_workers=4) as pool:
+        with ExitStack() as cleanup, ThreadPoolExecutor(max_workers=4) as pool:
+            if "postgres" in cfg.targets:
+                kafka = connections.kafka()
+                lag_consumer = kafka.consumer(cfg.consumer_group)
+                cleanup.callback(lag_consumer.close)
+                offset_admin = kafka.output_admin_client()
+            if "starrocks" in cfg.targets:
+                starrocks_conn = connections.starrocks().connect()
+                cleanup.callback(starrocks_conn.close)
             while True:
                 problems: list[str] = []
                 counts: dict[str, int] = {}
@@ -179,6 +188,6 @@ def build_initialized_asset(cfg: ReverseEtlSyncConfig):
                     raise TimeoutError(
                         f"{cfg.sync_name} did not initialize within 180s: {message}"
                     )
-                time.sleep(1)
+                time.sleep(0.25)
 
     return initialized

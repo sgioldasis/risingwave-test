@@ -18,6 +18,11 @@ the five config gotchas that stood between "port enabled" and "query works".
 source: **0.10s via Flight vs 1.05s via MySQL — ~10x**, 4.0M rows/s. Point
 lookups: Flight ~2x *slower* (more round trips per query). Details below.
 
+**Retest (2026-12-14, FE/CN 4.2.0):** the UC credential-vended scan and 200
+point lookups passed through ADBC Flight SQL. The historical large-pull benchmark
+below remains the performance baseline; the two-row upgrade smoke test is not a
+comparable throughput measurement.
+
 ## The setup (what makes it work on this stack)
 
 Three config pieces, all in the entrypoint scripts (idempotent append-on-start

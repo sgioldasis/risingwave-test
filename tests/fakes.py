@@ -10,6 +10,7 @@ import types
 from unittest import mock
 
 import pyarrow.fs as pafs
+from confluent_kafka import TopicPartition
 from confluent_kafka.schema_registry import SchemaRegistryClient
 from deltalake import DeltaTable
 
@@ -305,10 +306,24 @@ class FakeKafka:
 
         return types.SimpleNamespace(
             list_topics=lambda topic, timeout=0: topic_meta(topic),
-            committed=lambda partitions, timeout=0: [types.SimpleNamespace(offset=0) for _ in partitions],
+            committed=lambda partitions, timeout=0: [TopicPartition(tp.topic, tp.partition, 0) for tp in partitions],
             get_watermark_offsets=lambda tp, timeout=0: (0, self.lag),
             close=lambda: None,
         )
+
+    def output_admin_client(self):
+        lag = self.lag
+
+        class OffsetAdmin:
+            def list_offsets(self, requests, request_timeout):
+                return {
+                    tp: types.SimpleNamespace(
+                        result=lambda timeout: types.SimpleNamespace(offset=lag)
+                    )
+                    for tp in requests
+                }
+
+        return OffsetAdmin()
 
     def admin_client(self):
         self.calls.append(("kafka", "admin"))

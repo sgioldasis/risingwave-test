@@ -6,7 +6,7 @@ Runs through Dagster (materialize) with fake resources. Run from the repo root: 
 import dagster as dg
 
 from orchestration.assets import reverse_etl_demo_assets as demo_assets
-from tests.fakes import bind_connections, error_text, make_config
+from tests.fakes import FakeDatabricks, bind_connections, error_text, make_config
 
 
 def run_setup(cfg, monkeypatch, resources, run_config=None, **options):
@@ -68,6 +68,14 @@ def test_with_source_columns_the_table_is_created_if_absent(calls, monkeypatch, 
 def test_the_watermark_table_is_created_in_postgres(calls, monkeypatch, resources):
     assert run_setup(make_config(), monkeypatch, resources).success
     assert [c for c in calls if c[0] == "postgres" and "CREATE TABLE IF NOT EXISTS reverse_etl_sync_state" in c[1]]
+
+
+def test_setup_uses_the_shared_token_cache(calls, monkeypatch, resources):
+    def fresh_token_is_not_needed(self):
+        raise AssertionError("setup requested a fresh token instead of the shared cache")
+
+    monkeypatch.setattr(FakeDatabricks, "token", fresh_token_is_not_needed)
+    assert run_setup(make_config(), monkeypatch, resources).success
 
 
 def test_rebuild_preserves_watermark_for_a_compatible_source(calls, monkeypatch, resources):

@@ -4,8 +4,9 @@ set -e
 # Use the user's home directory for dbt config (works for both root and dagster user)
 DBT_HOME="${HOME}/.dbt"
 
-# Generate dbt manifest if it doesn't exist
-if [ ! -f "/workspace/dbt/target/manifest.json" ]; then
+# Generate dbt manifest only for the full code location. The lean reverse-ETL
+# location deliberately excludes dbt and must not pay its startup cost.
+if [ "$DAGSTER_CODE_LOCATION" != "orchestration.reverse_etl_definitions" ] && [ ! -f "/workspace/dbt/target/manifest.json" ]; then
     echo "Generating dbt manifest..."
     cd /workspace/dbt
     # Create minimal profiles.yml if it doesn't exist

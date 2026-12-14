@@ -775,19 +775,30 @@ of the proven size. The reset flow clears the table when the demo is done.
   `orchestration.reverse_etl_definitions` builds the five sync YAML components directly, without
   importing the monolithic location's dbt, Jobotron, casino, or dashboard definitions. The
   notebook, consumer, and DRT comparison definitions are included. Five concurrent imports
-  measured 3.14s versus 12.54s. The `--jobotron` startup flag selects the full
-  location instead, since lean mode deliberately omits Jobotron's jobs.
+  measured 3.14s versus 12.54s. The Dagster entrypoint also skips `dbt parse` for this
+  location, avoiding an unused manifest and dbt's on-run-start UDF hooks. Compose
+  passes the selected location into both containers; rebuilding the shared Dagster
+  image is required after editing the baked entrypoint. The `--jobotron` startup
+  flag selects the full location instead, since lean mode deliberately omits
+  Jobotron's jobs.
 - **The rebuild job folds everything into one launch** (2026-12-13, optimized
   2026-12-14): teardown (`reset_all` asset) → validate/reuse compatible Databricks
   tables → topic → target setup and `TRUNCATE` + final seed rows for demo-owned sources →
-  forced current-version snapshot → readiness verification. The JDBC connector,
+  forced current-version snapshot → readiness verification. The four seeded syncs submit their
+  seed writes as one non-atomic `BEGIN ... END` script, preserving the two Delta commits while
+  saving one warehouse round trip; `BEGIN ATOMIC` rejects `TRUNCATE`. The JDBC connector,
   RisingWave table and Delta's offset-0 StarRocks Routine Load are upstream of the
   snapshot: their consumers ingest while the sync reads and produces. This measured
   45s for the four-sync rebuild versus 53s with post-snapshot JDBC/RisingWave setup.
   A full cold start then measured 103s (43s containers/readiness, 59s recovery with
   five rebuilds in 56s, and 1s CloudBeaver setup). Cold Delta took 50.5s: its snapshot
   was still 16.3s, with the increase concentrated in cold RisingWave setup/catch-up
-  and Delta's additional StarRocks target.
+  and Delta's additional StarRocks target. Two later cold runs under heavier
+  host/external load took 165s and 156s, with snapshots at 21-32s and RisingWave
+  CREATE around 10s. Delta initialization nevertheless improved from 11.3s to 6.9s;
+  the final warm rebuild verified CDF, orders and Delta readiness in 2.0-2.2s. The
+  final warm Delta check took 38s (41s wrapper), versus 42-44s before scripted seeding
+  and 250ms readiness retries.
   The old three-run Reset-and-set-up chain became one run; the newer initialization
   removes the drop/recreate DDL, pre-seed state write and historical CDF/topic replay
   as well.
@@ -795,7 +806,9 @@ of the proven size. The reset flow clears the table when the demo is done.
   stays first while Kafka, RisingWave, Postgres, and registry cleanup overlap in a small
   thread pool; standalone watermark clearing remains last and runs only after every branch
   succeeds. Rebuild defers the clear for compatible sources, and table setup clears only
-  when recreating a source whose version can reset to zero.
+  when recreating a source whose version can reset to zero. Table setup, seeding, and
+  RisingWave/StarRocks setup use the shared 45-minute token cache rather than fresh
+  AAD requests; reset can invalidate the shared cache, with fresh fetch as fallback.
 - **The forced snapshot is what makes a fresh start cheap and correct.** Standalone reset
   clears the watermark; rebuild preserves it for compatible sources until successful delivery.
   Setup/rebuild passes `force_snapshot: true` only to its sync step.
@@ -812,7 +825,16 @@ of the proven size. The reset flow clears the table when the demo is done.
   target checks run concurrently, and setup/rebuild omits the redundant sink health
   check (its standalone job/schedule remains). A just-created Postgres or RisingWave
   table may briefly be invisible to a fresh connection; that polls as zero rows rather
-  than aborting initialization. Kafka Connect's demo worker flushes
+  than aborting initialization. JDBC lag reads batch latest and any required earliest
+  offsets with `AdminClient.list_offsets`, rather than two queries per partition. The
+  readiness asset reuses one read-only Kafka consumer/admin pair and one StarRocks
+  connection across rounds, closing them on every exit; subsequent Kafka polls measured
+  about 0.2s versus 1.9s with fresh clients, and StarRocks polls about 0.08s versus
+  0.3-0.45s. Readiness retries after 250ms rather than a full second, avoiding unnecessary
+  sub-second stalls without relaxing any readiness condition. The standalone health check
+  remains one-shot. Faster Docker healthcheck
+  polling was tried too, but two cold runs showed no measurable container-phase
+  improvement, so those intervals remain unchanged. Kafka Connect's demo worker flushes
   offsets every 1s instead of the 60s default, connector status and topic-deletion
   polls also use 1s instead of 3s, so this correctness gate does not add avoidable delay. Reverse-ETL-only StarRocks init similarly
   tunes the Routine Load scheduler and consume interval to 1s (defaults 10s and 15s;
@@ -866,6 +888,38 @@ of the proven size. The reset flow clears the table when the demo is done.
   was deliberately not made — it reverses APR-351's RBAC direction for ~1–2s of
   warehouse per change. Reads free, writes on the warehouse: the architecture's
   floor, proven from UC's own API rather than documentation.
+
+---
+
+### 13.5 Validated runtime images (2026-12-14)
+
+The deployment's current image set is StarRocks FE/CN **4.2.0**, Redpanda
+**26.3.2**, Lakekeeper **0.15.3**, Grafana **13.4.0**, Hive HMS **4.2.1**, and
+Alpine **3.25.0** for the StarRocks/Lakekeeper init images. RisingWave stays at
+**3.1.2**; the other deliberately pinned services were not changed. Dagster stays
+on **Python 3.14.11**. A Python 3.15 image probe was rejected, not silently shipped:
+the locked `pyarrow==25.0.1` fell back to a source build and failed for lack of the
+Arrow C++ CMake package. No dependency pins were changed to force that upgrade.
+
+The upgraded lean startup completed in **118s** (50s containers/readiness, 67s
+recovery, 62s rebuild wrapper). All five rebuild jobs then passed after the full
+Compose start: Avro/CDF/orders/Delta delivered exactly two rows to every configured
+target, company delivered 33, JDBC lag was zero, and Delta's StarRocks Routine Load
+reached the latest source positions. FE and CN reported 4.2.0, timestamps retained
+microseconds, UC credential-vended reads worked, and ADBC Arrow Flight passed its
+scan and 200-lookup smoke test. Lakekeeper passed a real create/insert/read/drop
+round trip; Redpanda initialization and all five Kafka Connect tasks passed; Grafana
+loaded five dashboards and five datasources. The offline suite finished with **900
+passed, 2 deselected, 1 expected xfailed**.
+
+Hive 4.2 exposed one configuration incompatibility: its entrypoint renders
+`/opt/hive/conf/core-site.xml`, which took precedence over the previous Hadoop config
+path and selected the real Azure filesystem instead of the pass-through. The HMS image
+now installs `hms/core-site.xml` as `/opt/hive/conf/core-site.xml.template`. A clean
+rebuild verified Thrift access to all five preserved Delta registrations and resolved
+both the configuration and instantiated filesystem to `shim.AbfsPassthroughFs`.
+Historical 4.1.x findings elsewhere in the docs remain dated observations, not claims
+about this runtime.
 
 ---
 

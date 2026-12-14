@@ -10,6 +10,7 @@ stuck. See docs/poc/REVERSE_ETL_DEBEZIUM_JDBC_SINK.md, section 11.
 
 import requests
 from confluent_kafka import TopicPartition
+from confluent_kafka.admin import OffsetSpec
 from dagster import (
     AssetCheckExecutionContext,
     AssetCheckResult,
@@ -52,6 +53,34 @@ def _connector_problems(http, cfg: PostgresTargetConfig) -> tuple[list[str], dic
     return problems, {label: part["state"] for label, part in parts}
 
 
+def _consumer_lag_with_clients(consumer, admin, cfg: PostgresTargetConfig) -> int:
+    """Read lag with existing clients so readiness does not reconnect every round."""
+    topic = consumer.list_topics(cfg.kafka_topic, timeout=15).topics[cfg.kafka_topic]
+    partitions = consumer.committed(
+        [TopicPartition(cfg.kafka_topic, p) for p in topic.partitions], timeout=20
+    )
+    # One batched broker request replaces two per-partition round trips.
+    # Submit both before waiting so any needed earliest offsets overlap too.
+    latest = admin.list_offsets(
+        {tp: OffsetSpec.latest() for tp in partitions}, request_timeout=15
+    )
+    missing_commits = [tp for tp in partitions if tp.offset < 0]
+    earliest = (
+        admin.list_offsets(
+            {tp: OffsetSpec.earliest() for tp in missing_commits},
+            request_timeout=15,
+        )
+        if missing_commits
+        else {}
+    )
+    lag = 0
+    for tp in partitions:
+        high = latest[tp].result(timeout=15).offset
+        low = earliest[tp].result(timeout=15).offset if tp.offset < 0 else 0
+        lag += max(high - (tp.offset if tp.offset >= 0 else low), 0)
+    return lag
+
+
 def _consumer_lag(kafka, cfg: PostgresTargetConfig) -> int:
     """Messages in the topic the sink's consumer group has not committed yet. A partition with no commit counts
     from its first offset, which is where the connector starts (auto.offset.reset=earliest). The consumer uses
@@ -59,13 +88,9 @@ def _consumer_lag(kafka, cfg: PostgresTargetConfig) -> int:
     disturb the sink. (The admin client's list_consumer_group_offsets timed out on this cluster.)"""
     consumer = kafka.consumer(cfg.consumer_group)
     try:
-        topic = consumer.list_topics(cfg.kafka_topic, timeout=15).topics[cfg.kafka_topic]
-        partitions = [TopicPartition(cfg.kafka_topic, p) for p in topic.partitions]
-        lag = 0
-        for tp in consumer.committed(partitions, timeout=20):
-            low, high = consumer.get_watermark_offsets(tp, timeout=15)
-            lag += max(high - (tp.offset if tp.offset >= 0 else low), 0)
-        return lag
+        return _consumer_lag_with_clients(
+            consumer, kafka.output_admin_client(), cfg
+        )
     finally:
         consumer.close()
 

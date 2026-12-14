@@ -37,7 +37,7 @@ Key point: **RisingWave does the transformation work once** (raw Kafka events �
 > setup, kept as history. It does **not** match the current stack and the
 > build it describes cannot work (`starrocks/Dockerfile` no longer exists):
 > the live services are a **FE + CN shared-data pair** on the stack's own
-> MinIO (`starrocks/fe-ubuntu:4.1.7` + `starrocks/cn-ubuntu:4.1.7`, OAuth
+> MinIO (`starrocks/fe-ubuntu:4.2.0` + `starrocks/cn-ubuntu:4.2.0`, OAuth
 > for ADLS — SAS is not used), publishing ports 9030/8030/8010 (FE) and
 > 8040 (CN), with `starrocks-init` creating the storage volume and catalogs.
 > See §12 of this doc and
@@ -558,6 +558,10 @@ shared-data on MinIO), started with `bin/4_run_starrocks.sh`.
 Updates land as PK-table upserts, deletes propagate correctly, final SR state
 matches the Delta source. The producer, topic, registry and the RW/Postgres
 targets were untouched — SR is just one more consumer group.
+
+**Retest (2026-12-14, SR 4.2.0):** the Delta rebuild delivered exactly two rows to
+the PK target, Routine Load reached the latest source positions with no errors,
+and `updated_at` retained microsecond precision.
 
 ### Setup
 

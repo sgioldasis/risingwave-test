@@ -64,7 +64,7 @@ Grafana is configured for anonymous access with no login required (suitable for 
 1. Open <http://localhost:3001> — you are taken straight to the home screen.
 2. Open the `RisingWave` folder in the dashboard browser.
 
-> **Note:** Grafana is pinned to version `13.0.1`. Earlier versions (`11.6.x`, `12.x`) work as well; avoid the floating `latest` tag (Grafana 13.1+ nightlies / unified storage backend) since it can break traditional file-based dashboard provisioning.
+> **Note:** Grafana is pinned to version `13.4.0`, validated on 2026-12-14 with all five provisioned dashboards and five datasources. Keep the exact tested tag rather than floating `latest`.
 
 Provisioned dashboards:
 
@@ -72,6 +72,7 @@ Provisioned dashboards:
 * `RisingWave Pipeline Health`
 * `RisingWave Funnel Business Health`
 * `Casino PoC — UC1 & UC2 Metrics`
+* `Casino UC Metrics (STG)`
 
 ## What The Dashboards Show
 
