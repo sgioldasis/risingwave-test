@@ -319,6 +319,14 @@ def launch_jobotron(action: str, market: str | None, dry_run: bool | None, _retr
 
 
 def _launch_run(params: dict, _retried: bool = False) -> dict:
+    # Copy the nested launch metadata: retries reuse the caller's params, and
+    # the launcher (not the UI) decides whether this interactive run is warm-eligible.
+    params = dict(params)
+    metadata = dict(params.get("executionMetadata", {}))
+    tags = {tag["key"]: tag["value"] for tag in metadata.get("tags", [])}
+    tags["reverse_etl/interactive"] = "true"
+    metadata["tags"] = [{"key": key, "value": value} for key, value in tags.items()]
+    params["executionMetadata"] = metadata
     result = gql(
         "mutation($p:ExecutionParams!){launchRun(executionParams:$p)"
         "{__typename ... on LaunchRunSuccess{run{runId}} ... on PythonError{message} "

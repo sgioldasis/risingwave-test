@@ -45,6 +45,21 @@ def test_lean_dagster_entrypoint_skips_dbt_parse():
     ) == 2
 
 
+def test_lean_entrypoint_supervises_the_warm_worker_process_group():
+    script = (Path(__file__).parent.parent / "docker-entrypoint-dagster.sh").read_text()
+    assert '[ "$1" = "dagster-webserver" ]' in script
+    assert "setsid /opt/dagster-venv/bin/python -m orchestration.reverse_etl_warm_worker" in script
+    assert 'kill -KILL -- "-$worker_pid"' in script
+    assert script.rstrip().endswith('exec "$@"')
+    compose = (Path(__file__).parent.parent / "docker-compose.yml").read_text()
+    assert compose.count("- REVERSE_ETL_WARM_ENABLED=${REVERSE_ETL_WARM_ENABLED:-1}") == 2
+
+
+def test_dagster_image_hash_covers_baked_warm_worker_configuration():
+    script = (Path(__file__).parent.parent / "bin" / "1_up.sh").read_text()
+    assert "git hash-object uv.lock dagster.yaml docker-entrypoint-dagster.sh" in script
+
+
 def test_seeded_sources_use_one_scripted_truncate_and_insert_request():
     root = Path(__file__).parent.parent
     for sync in ("avro", "cdf", "orders", "delta"):

@@ -968,6 +968,7 @@ services:
       - DAGSTER_HOME=/workspace
       - PYTHONPATH=/workspace
       - DAGSTER_CODE_LOCATION=${DAGSTER_CODE_LOCATION:-orchestration.definitions}
+      - REVERSE_ETL_WARM_ENABLED=${REVERSE_ETL_WARM_ENABLED:-1}
       # CDF read chunking (see reverse_etl_cdf_setup._CDF_CHUNK_VERSIONS): how
       # many Delta commits one read→produce round holds in the driver. Lower it
       # when bulk-loading big commits (10 x 100k-row commits wants 1); the
@@ -1060,6 +1061,7 @@ services:
       - DAGSTER_HOME=/workspace
       - PYTHONPATH=/workspace
       - DAGSTER_CODE_LOCATION=${DAGSTER_CODE_LOCATION:-orchestration.definitions}
+      - REVERSE_ETL_WARM_ENABLED=${REVERSE_ETL_WARM_ENABLED:-1}
       # CDF read chunking (see reverse_etl_cdf_setup._CDF_CHUNK_VERSIONS): how
       # many Delta commits one read→produce round holds in the driver. Lower it
       # when bulk-loading big commits (10 x 100k-row commits wants 1); the

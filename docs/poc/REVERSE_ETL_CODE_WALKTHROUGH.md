@@ -817,6 +817,35 @@ gotcha in §11).
   entrypoint, rebuild with `docker compose build dagster-webserver` (the daemon
   shares that image). `--jobotron` retains the full location because the panel
   needs those jobs.
+- **Persistent warm run worker** (2026-12-14): `orchestration/reverse_etl_run_launcher.py`
+  subclasses `DefaultRunLauncher`; `scripts/reverse_etl_demo_server.py:_launch_run` adds an idempotent
+  `reverse_etl/interactive=true` tag without mutating launch params or dropping Jobotron's partition. Only a
+  tagged lean run with `REVERSE_ETL_WARM_ENABLED=1` and a live lock/fresh heartbeat is accepted into the warm
+  queue. Acceptance is a durable run-tag write followed by a confirming reload; after acceptance there is no
+  gRPC fallback. Untagged, full-location, scheduled, scripted, recovery, and worker-unavailable launches call
+  the inherited default launcher.
+  `orchestration/reverse_etl_warm_worker.py` preloads the lean definitions and polls the existing run rows
+  FIFO (`accepted → claimed → active`). It executes one existing run at a time on its main thread by fully
+  draining Dagster 1.13.33's `core_execute_run(..., inject_env_vars=True)` against the same persistent
+  instance. There is no second run, submission broker, or direct asset invocation. A control thread publishes
+  readiness and turns active `CANCELING` status into a main-thread interrupt; queued cancellation reports
+  `CANCELED` without a `RUN_START`. Run `finally` cleanup clears the vended credential, resets both meters,
+  and restores the post-preload environment. `DemoSyncHooks.run_start()` still resets its schema cache and
+  meter normally.
+  The lean webserver entrypoint starts the worker in its own process group and supervises it as a pair with
+  the webserver. A worker exit kills the group before Docker restarts the pair, so Dagster step children cannot
+  continue after recovery. Startup recovery dispatches only unclaimed `accepted + STARTING` work; claimed or
+  active interrupted runs fail (or finish canceled) rather than replay external effects. The two HTML pages
+  render pending runs dimmed/static and start active animation only on `STARTED`/`RUNNING`.
+  Four-run alternating Delta A/B medians were **0.183s warm versus 9.241s default** for
+  `RUN_STARTING → RUN_START`, **0.355s versus 9.444s** to the first step, and **13.405s versus 25.156s**
+  launch-to-terminal. Real browser-server adoption/history/cost, queued/active cancellation, SIGKILL
+  non-replay recovery, and four default parallel rebuilds (71s, all readiness gates) passed. The final suite
+  passed **918 tests**, with **8/8 warm mutations caught**.
+  The worker starts automatically on a normal lean stop/start. `bin/1_up.sh` hashes `uv.lock`,
+  `dagster.yaml`, and `docker-entrypoint-dagster.sh`, because the latter two are baked; use `1_up.sh --offline`
+  on VPN to retain the current local image. Python worker/launcher edits require a Dagster container restart,
+  while the demo server retains its existing supervised-restart rule.
 - **Laptop runs**: the `dagster` CLI loads `<CWD>/.env` and overrides real env —
   run from a neutral CWD with `PYTHONPATH=<repo>` (see [`REVERSE_ETL_LIVE_DEMO.md`](REVERSE_ETL_LIVE_DEMO.md)).
 - **The notebook** cannot import this repo; its widget defaults must be kept equal

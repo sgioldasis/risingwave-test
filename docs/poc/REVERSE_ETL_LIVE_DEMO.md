@@ -153,6 +153,42 @@ separate first-sync launch anymore. A full cold start on 2026-12-14 took **103s*
 The Postgres check needs a devbox
 shell (`POSTGRES_PASSWORD`). Opened as a plain file, the page is the animation only.
 
+### Interactive launch latency and restart behavior
+
+Lean-mode browser launches use a **persistent warm Dagster run worker**. The demo server adds
+`reverse_etl/interactive=true` to every interactive launch; the custom launcher accepts only those tagged
+runs in `orchestration.reverse_etl_definitions`. The worker preloads the lean definitions and executes the
+existing Dagster run serially through `core_execute_run`, so run IDs, event history, materializations, cost
+metadata, and page-refresh adoption are unchanged. Startup recovery, rebuild scripts, schedules, and the full
+`--jobotron` location retain `DefaultRunLauncher`. A launch made before the worker is ready also falls back to
+the default launcher; it never waits for warm-up.
+
+A same-session, no-op Delta sync A/B (four alternating runs per mode after priming) measured:
+
+| Median | Warm worker | Default launcher |
+|---|---:|---:|
+| `RUN_STARTING → RUN_START` | **0.183s** | **9.241s** |
+| `RUN_STARTING → first STEP_START` | **0.355s** | **9.444s** |
+| Client launch → terminal | **13.405s** | **25.156s** |
+
+The real port-4002 launch path then measured **0.285s launch acknowledgment** and **0.089s
+`RUN_STARTING → RUN_START`**. Queued and active cancellation both finished as `CANCELED` (the queued run had
+zero steps), and a real worker SIGKILL caused conservative failure without replay or further steps; the next
+rebuild succeeded. Four untagged parallel rebuilds retained their readiness gates in **71s** with the warm
+worker present. The final offline suite passed **918 tests**, and all **8 warm-worker mutations** were caught.
+`NOT_STARTED`/`QUEUED`/`STARTING` cards and components are deliberately dimmed and static in both HTML pages;
+active animation starts only on `STARTED`/`RUNNING`.
+
+This survives a normal container or demo **stop/start**. `dagster.yaml` and the supervised entrypoint are baked
+into `risingwave-test/dagster:local`; the launcher and worker Python modules are bind-mounted from the repo.
+The lean webserver starts one worker automatically whenever `REVERSE_ETL_WARM_ENABLED=1` (the Compose default),
+and daemon/full mode retain their normal entrypoint. `bin/1_up.sh` includes `uv.lock`, `dagster.yaml`, and
+`docker-entrypoint-dagster.sh` in its rebuild hash, so pulling a change to a baked file triggers a normal image
+build. While Docker Hub is unreachable on VPN, use `./bin/1_up.sh --offline` to reuse the already-built local
+image. Restart both Dagster containers after editing worker/launcher Python because long-lived imports do not
+follow bind-mount edits automatically. Set `REVERSE_ETL_WARM_ENABLED=0` and recreate the Dagster containers to
+disable warm routing.
+
 While a sync runs (2026-10-19): the diagram walks the sync's steps and, on success, continues through the
 downstream ones — the watermark move, the two readers, Postgres — before the green badges land; a failure
 stops at the watermark step with red badges. The walk's timing is the page's own (Dagster reports only run

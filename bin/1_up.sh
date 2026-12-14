@@ -74,9 +74,10 @@ run_sync_cmd() {
 SYNC_DONE=0
 DAGSTER_BUILD_HASH_FILE=".dagster_build_hash"
 
-# Use git's built-in object hashing — available wherever git is.
-hash_lockfile() {
-    [ -f uv.lock ] && git hash-object uv.lock
+# Use git's built-in object hashing — available wherever git is. The two
+# baked Dagster runtime files can change without any dependency update.
+hash_image_inputs() {
+    git hash-object uv.lock dagster.yaml docker-entrypoint-dagster.sh | git hash-object --stdin
 }
 
 if command -v uv >/dev/null 2>&1; then
@@ -102,15 +103,15 @@ else
 fi
 
 # Determine whether the Dagster image needs rebuilding by comparing the current
-# uv.lock hash against the hash recorded after the last successful build.
-CURRENT_LOCK_HASH="$(hash_lockfile)"
-SAVED_LOCK_HASH="$(cat "${DAGSTER_BUILD_HASH_FILE}" 2>/dev/null || true)"
-if [ -z "${CURRENT_LOCK_HASH}" ] || [ "${CURRENT_LOCK_HASH}" != "${SAVED_LOCK_HASH}" ]; then
+# baked image inputs against the hash recorded after the last successful build.
+CURRENT_IMAGE_HASH="$(hash_image_inputs)"
+SAVED_IMAGE_HASH="$(cat "${DAGSTER_BUILD_HASH_FILE}" 2>/dev/null || true)"
+if [ -z "${CURRENT_IMAGE_HASH}" ] || [ "${CURRENT_IMAGE_HASH}" != "${SAVED_IMAGE_HASH}" ]; then
     NEEDS_BUILD=1
-    echo "uv.lock changed or no previous build recorded → Dagster image will be rebuilt"
+    echo "Dagster image inputs changed or no previous build recorded → Dagster image will be rebuilt"
 else
     NEEDS_BUILD=0
-    echo "uv.lock unchanged since last build → skipping Dagster image rebuild"
+    echo "Dagster image inputs unchanged since last build → skipping Dagster image rebuild"
 fi
 
 echo ""
@@ -151,7 +152,7 @@ if [ "${SKIP_DAGSTER_BUILD:-0}" = "1" ]; then
     docker compose "${COMPOSE_ARGS[@]}" up "${UP_ARGS[@]}"
 elif [ "${NEEDS_BUILD}" = "1" ]; then
     docker compose "${COMPOSE_ARGS[@]}" up --build "${UP_ARGS[@]}"
-    echo "${CURRENT_LOCK_HASH}" > "${DAGSTER_BUILD_HASH_FILE}"
+    echo "${CURRENT_IMAGE_HASH}" > "${DAGSTER_BUILD_HASH_FILE}"
 else
     docker compose "${COMPOSE_ARGS[@]}" up "${UP_ARGS[@]}"
 fi

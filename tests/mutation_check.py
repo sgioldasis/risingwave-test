@@ -154,6 +154,51 @@ MUTATIONS = [
         '    if False:',
         "tests/test_demo_server.py",
     ),
+    # --- the lean demo's persistent run worker ---
+    Mutation(
+        "warm", "acceptance confirmation removed", "orchestration/reverse_etl_run_launcher.py",
+        '        if not accepted or (\n', '        if False and (\n',
+        "tests/test_reverse_etl_warm_worker.py",
+    ),
+    Mutation(
+        "warm", "warm cancellation request not stored", "orchestration/reverse_etl_run_launcher.py",
+        '        self._instance.report_run_canceling(run)\n        return True',
+        '        pass\n        return True',
+        "tests/test_reverse_etl_warm_worker.py",
+    ),
+    Mutation(
+        "warm", "queued cancellation ignored", "orchestration/reverse_etl_warm_worker.py",
+        '        if run.status == DagsterRunStatus.CANCELING:\n            self.instance.report_run_canceled(run, "Warm run was canceled before execution")',
+        '        if False:\n            self.instance.report_run_canceled(run, "Warm run was canceled before execution")',
+        "tests/test_reverse_etl_warm_worker.py",
+    ),
+    Mutation(
+        "warm", "claimed run not failed on recovery", "orchestration/reverse_etl_warm_worker.py",
+        '            else:\n                self.instance.report_run_failed(',
+        '            else:\n                continue\n                self.instance.report_run_failed(',
+        "tests/test_reverse_etl_warm_worker.py",
+    ),
+    Mutation(
+        "warm", "run execution not drained", "orchestration/reverse_etl_warm_worker.py",
+        '        for _event in core_execute_run(recon_job, run, self.instance, inject_env_vars=True):\n            pass',
+        '        if False:\n            pass',
+        "tests/test_reverse_etl_warm_worker.py",
+    ),
+    Mutation(
+        "warm", "vended credential retained", "orchestration/reverse_etl_warm_worker.py",
+        'lambda: set_vended_credential(None)', 'lambda: None',
+        "tests/test_reverse_etl_warm_worker.py",
+    ),
+    Mutation(
+        "warm", "worker singleton lock removed", "orchestration/reverse_etl_warm_worker.py",
+        'fcntl.flock(lock_file, fcntl.LOCK_EX | fcntl.LOCK_NB)', 'fcntl.flock(lock_file, fcntl.LOCK_UN)',
+        "tests/test_reverse_etl_warm_worker.py",
+    ),
+    Mutation(
+        "warm", "orphaned step process group survives", "docker-entrypoint-dagster.sh",
+        'kill -KILL -- "-$worker_pid"', 'kill -KILL "$worker_pid"',
+        "tests/test_reverse_etl_definitions.py",
+    ),
     # --- the Delta reader ---
     # --- the wire formats ---
     # --- properties ---
@@ -334,6 +379,8 @@ def main(groups: list[str]) -> int:
         shutil.copy(ROOT / "pyproject.toml", work / "pyproject.toml")
         shutil.copy(ROOT / "docker-entrypoint-dagster.sh", work / "docker-entrypoint-dagster.sh")
         shutil.copy(ROOT / "docker-compose.yml", work / "docker-compose.yml")
+        (work / "bin").mkdir()
+        shutil.copy(ROOT / "bin" / "1_up.sh", work / "bin" / "1_up.sh")
         # Without this a copy that cannot run its tests would make every mutation look caught.
         for target in sorted({m.tests for m in chosen}):
             if not run_tests(work, target):

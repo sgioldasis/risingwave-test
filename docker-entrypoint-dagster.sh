@@ -46,5 +46,38 @@ if [ -z "$HOST_POSTGRES_URL" ]; then
     fi
 fi
 
+# The lean demo keeps one preloaded run worker beside the webserver. It has its
+# own process group so Dagster step children cannot outlive a crashed worker and
+# race the next worker's conservative recovery. Other modes keep the plain exec.
+if [ "$DAGSTER_CODE_LOCATION" = "orchestration.reverse_etl_definitions" ] \
+    && [ "${REVERSE_ETL_WARM_ENABLED:-0}" = "1" ] \
+    && [ "$1" = "dagster-webserver" ]; then
+    setsid /opt/dagster-venv/bin/python -m orchestration.reverse_etl_warm_worker &
+    worker_pid=$!
+    "$@" &
+    webserver_pid=$!
+
+    shutdown_pair() {
+        trap - TERM INT
+        kill -TERM "$webserver_pid" 2>/dev/null || true
+        kill -TERM -- "-$worker_pid" 2>/dev/null || true
+    }
+    trap shutdown_pair TERM INT
+
+    set +e
+    wait -n "$webserver_pid" "$worker_pid"
+    status=$?
+    if kill -0 "$worker_pid" 2>/dev/null; then
+        kill -TERM -- "-$worker_pid" 2>/dev/null || true
+    else
+        # The worker died: kill its whole group BEFORE Docker can restart us.
+        kill -KILL -- "-$worker_pid" 2>/dev/null || true
+    fi
+    kill -TERM "$webserver_pid" 2>/dev/null || true
+    wait "$worker_pid" 2>/dev/null
+    wait "$webserver_pid" 2>/dev/null
+    exit "$status"
+fi
+
 # Start the requested command
 exec "$@"

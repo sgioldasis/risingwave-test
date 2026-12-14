@@ -10,6 +10,7 @@ publish ran as a dry run.
 Run from the repo root:  .venv/bin/python -m pytest
 """
 
+import copy
 from types import SimpleNamespace
 
 import pytest
@@ -112,3 +113,43 @@ class TestLaunchJobotron:
         params = launched["params"]
         assert params["selector"]["jobName"] == "jobotron_unverified_customers_cy_reset_job"
         assert "runConfigData" not in params
+
+
+def test_launch_run_marks_interactive_without_mutating_or_dropping_tags(monkeypatch):
+    calls = []
+
+    def launch_success(*args):
+        calls.append(args[1]["p"])
+        return {"launchRun": {"__typename": "LaunchRunSuccess", "run": {"runId": "run-1"}}}
+
+    monkeypatch.setattr(server, "gql", launch_success)
+    original = {
+        "selector": {"jobName": "job"},
+        "executionMetadata": {"tags": [{"key": "dagster/partition", "value": "CYSTX"}]},
+    }
+    snapshot = copy.deepcopy(original)
+    server._launch_run(original)
+    server._launch_run(original)
+    assert original == snapshot
+    for params in calls:
+        tags = params["executionMetadata"]["tags"]
+        assert {"key": "dagster/partition", "value": "CYSTX"} in tags
+        assert sum(tag["key"] == "reverse_etl/interactive" and tag["value"] == "true" for tag in tags) == 1
+
+
+def test_launch_retry_does_not_duplicate_the_interactive_tag(monkeypatch):
+    calls = []
+
+    def unreachable_then_success(*args):
+        calls.append(args[1]["p"])
+        if len(calls) == 1:
+            return {"launchRun": {"__typename": "InvalidSubsetError", "message": "unreachable"}}
+        return {"launchRun": {"__typename": "LaunchRunSuccess", "run": {"runId": "run-1"}}}
+
+    monkeypatch.setattr(server, "gql", unreachable_then_success)
+    monkeypatch.setattr(server, "_dagster_unreachable", lambda message: True)
+    monkeypatch.setattr(server, "_restart_dagster", lambda: None)
+    server._launch_run({"selector": {"jobName": "job"}})
+    assert len(calls) == 2
+    for params in calls:
+        assert sum(tag["key"] == "reverse_etl/interactive" for tag in params["executionMetadata"]["tags"]) == 1

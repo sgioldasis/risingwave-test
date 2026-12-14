@@ -6,6 +6,12 @@ run_coordinator:
   module: dagster.core.run_coordinator
   class: DefaultRunCoordinator
 
+# Only UI-tagged runs in the lean reverse-ETL location use the warm queue.
+# Everything else delegates to Dagster's DefaultRunLauncher.
+run_launcher:
+  module: orchestration.reverse_etl_run_launcher
+  class: ReverseEtlWarmRunLauncher
+
 # Local SQLite storage for runs and events
 storage:
   sqlite:

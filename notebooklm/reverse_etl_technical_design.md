@@ -786,6 +786,28 @@ of the proven size. The reset flow clears the table when the demo is done.
   image is required after editing the baked entrypoint. The `--jobotron` startup
   flag selects the full location instead, since lean mode deliberately omits
   Jobotron's jobs.
+- **Interactive lean runs have one persistent warm worker** (2026-12-14): the remaining recurring
+  `STARTING` delay was the code server spawning a fresh interpreter per run, not per-step execution. The demo
+  server now adds `reverse_etl/interactive=true` at its one `_launch_run` seam (without mutating params or
+  losing Jobotron's partition). `ReverseEtlWarmRunLauncher` routes only tagged lean runs with the feature flag
+  and a live worker lock/fresh heartbeat; everything else, including recovery, scripts, schedules, full mode,
+  and pre-ready launches, uses `DefaultRunLauncher`. Durable acceptance is a run-tag write plus confirming
+  reload, after which fallback is forbidden. The run row is the queue — no broker, new run, or direct asset call.
+  The worker preloads the lean definitions and polls accepted runs FIFO by storage ID, persists
+  `accepted → claimed → active`, and drains the existing run through `core_execute_run` on its main thread.
+  This retains Dagster's run IDs, start/step/materialization/terminal events, failure propagation, cost
+  metadata, and demo-server adoption. Serial execution protects process-global meters. A control thread handles
+  heartbeat and active cancellation; queued cancellation emits `CANCELED` without execution. Every run's
+  cleanup clears vended credentials, resets both meters, and restores the post-preload environment; the normal
+  `DemoSyncHooks.run_start()` reset still runs. Long-lived imports/configuration refresh only on restart.
+  The lean webserver supervises the worker in a separate process group and kills that group before Docker
+  restarts a failed pair, covering Dagster step children as well as the worker. Recovery dispatches only
+  unclaimed accepted work; claimed/active interruption fails conservatively (or completes cancellation), never
+  blindly replaying external effects. Pending UI cards/nodes are dimmed and static until `STARTED`/`RUNNING`.
+  A normal stop/start works because the launcher config and entrypoint are baked into the local image and the
+  Python modules are bind-mounted. `bin/1_up.sh` now hashes those baked files along with `uv.lock`, so a pulled
+  launcher/entrypoint change triggers a rebuild. `--offline` reuses the current image on VPN. The Compose
+  default is `REVERSE_ETL_WARM_ENABLED=1`; zero disables warm routing after container recreation.
 - **The rebuild job folds everything into one launch** (2026-12-13, optimized
   2026-12-14): teardown (`reset_all` asset) → validate/reuse compatible Databricks
   tables → topic → target setup and `TRUNCATE` + final seed rows for demo-owned sources →
@@ -967,6 +989,17 @@ all readiness gates in **61s overall** (orders 38s, CDF 40s, Avro 43s, Delta 44s
 suite finished with **530 passed**, basedpyright reported **0 errors and 0 warnings**, and all
 six sync-group mutations were caught, including the new producer-ordering mutation. The lean
 project suite finished with **899 passed, 4 skipped, 2 deselected, 1 expected xfailed**.
+
+The demo-only warm run worker then removed the separate run-launch overhead without changing library 0.2.22.
+Four alternating no-op Delta syncs per mode produced warm/default medians of **0.183s/9.241s** for
+`RUN_STARTING → RUN_START`, **0.355s/9.444s** to the first asset step, and **13.405s/25.156s** from client
+launch to terminal. The real port-4002 path acknowledged in 0.285s and reached `RUN_START` in 0.089s, with
+mid-run adoption and exactly-once terminal cost/history reconciliation. Queued cancellation had zero steps;
+active cancellation completed normally. A real worker SIGKILL with eight recorded steps produced a conservative
+failure, no replay and no later steps, followed by a successful rebuild. Four untagged parallel rebuilds passed
+all readiness gates in 71s with the worker present; independent checks found two rows in every configured
+Avro/CDF/orders/Delta target and a caught-up Delta StarRocks target. The final project suite passed **918
+passed, 4 skipped, 2 deselected, 1 expected xfailed**, and the warm mutation group caught **8/8** mutations.
 
 Hive 4.2 exposed one configuration incompatibility: its entrypoint renders
 `/opt/hive/conf/core-site.xml`, which took precedence over the previous Hadoop config
