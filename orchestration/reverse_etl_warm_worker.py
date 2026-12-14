@@ -24,7 +24,10 @@ from dagster._utils.hosted_user_process import recon_job_from_origin
 from orchestration.reverse_etl_run_launcher import (
     ACCEPTED,
     ACTIVE,
+    CANCELED,
     CLAIMED,
+    FAILED,
+    SUCCEEDED,
     WARM_OWNER_TAG,
     WARM_PID_TAG,
     WARM_PROTOCOL,
@@ -150,6 +153,19 @@ class WarmWorker:
             return True
         return run.is_finished
 
+    def _record_terminal(self, run_id: str) -> None:
+        """Keep warm bookkeeping consistent with Dagster's authoritative status."""
+        run = self.instance.get_run_by_id(run_id)
+        if not run:
+            return
+        state = {
+            DagsterRunStatus.SUCCESS: SUCCEEDED,
+            DagsterRunStatus.FAILURE: FAILED,
+            DagsterRunStatus.CANCELED: CANCELED,
+        }.get(run.status)
+        if state and run.tags.get(WARM_STATE_TAG) != state:
+            self.instance.add_run_tags(run_id, {WARM_STATE_TAG: state})
+
     def run_one(self, candidate: DagsterRun) -> None:
         run_id = candidate.run_id
         self._set_active(run_id)
@@ -196,6 +212,10 @@ class WarmWorker:
             self._resolve_error(run_id)
         finally:
             self._set_active(None)
+            try:
+                self._record_terminal(run_id)
+            except Exception:
+                _LOG.exception("Could not record terminal warm state for run %s", run_id)
             self._cleanup()
 
     def run_next(self) -> bool:
@@ -233,9 +253,11 @@ class WarmWorker:
             run = record.dagster_run
             state = run.tags.get(WARM_STATE_TAG)
             if run.status == DagsterRunStatus.CANCELED:
+                self._record_terminal(run.run_id)
                 continue
             if run.status == DagsterRunStatus.CANCELING:
                 self.instance.report_run_canceled(run, "Warm worker restarted after cancellation")
+                self._record_terminal(run.run_id)
             elif state == ACCEPTED and run.status == DagsterRunStatus.STARTING:
                 continue
             else:
@@ -243,6 +265,7 @@ class WarmWorker:
                     run,
                     f"Warm worker restarted after run ownership state {state!r}; not replaying the run",
                 )
+                self._record_terminal(run.run_id)
 
     def _heartbeat(self) -> None:
         write_heartbeat(

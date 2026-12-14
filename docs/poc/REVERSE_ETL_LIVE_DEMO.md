@@ -159,7 +159,9 @@ Lean-mode browser launches use a **persistent warm Dagster run worker**. The dem
 `reverse_etl/interactive=true` to every interactive launch; the custom launcher accepts only those tagged
 runs in `orchestration.reverse_etl_definitions`. The worker preloads the lean definitions and executes the
 existing Dagster run serially through `core_execute_run`, so run IDs, event history, materializations, cost
-metadata, and page-refresh adoption are unchanged. Startup recovery, rebuild scripts, schedules, and the full
+metadata, and page-refresh adoption are unchanged. Its terminal status is mirrored into `reverse_etl/warm/state`
+as `succeeded`, `failed`, or `canceled`, so completed runs never retain an `active` bookkeeping tag. Startup
+recovery, rebuild scripts, schedules, and the full
 `--jobotron` location retain `DefaultRunLauncher`. A launch made before the worker is ready also falls back to
 the default launcher; it never waits for warm-up.
 
@@ -175,7 +177,7 @@ The real port-4002 launch path then measured **0.285s launch acknowledgment** an
 `RUN_STARTING → RUN_START`**. Queued and active cancellation both finished as `CANCELED` (the queued run had
 zero steps), and a real worker SIGKILL caused conservative failure without replay or further steps; the next
 rebuild succeeded. Four untagged parallel rebuilds retained their readiness gates in **71s** with the warm
-worker present. The final offline suite passed **918 tests**, and all **8 warm-worker mutations** were caught.
+worker present. The final offline suite passed **918 tests**, and all **11 warm-worker/startup mutations** were caught.
 `NOT_STARTED`/`QUEUED`/`STARTING` cards and components are deliberately dimmed and static in both HTML pages;
 active animation starts only on `STARTED`/`RUNNING`.
 
@@ -188,6 +190,23 @@ build. While Docker Hub is unreachable on VPN, use `./bin/1_up.sh --offline` to 
 image. Restart both Dagster containers after editing worker/launcher Python because long-lived imports do not
 follow bind-mount edits automatically. Set `REVERSE_ETL_WARM_ENABLED=0` and recreate the Dagster containers to
 disable warm routing.
+
+Fresh Dagster storage is initialized once under a shared volume-backed lock before the webserver, code server,
+warm worker, or daemon can run its own migration. This prevents concurrent constructors from stamping duplicate
+Alembic heads on a new volume. Recovery failure also stops `3_run_reverse_etl_demo.sh` with an explicit
+**startup is NOT ready** error instead of printing a green total-time message; an empty repository response now
+reports a code-location error rather than `IndexError`. A fresh-volume restart verified the lock, loaded the
+lean repository, kept both Dagster containers healthy, and completed all five rebuilds plus serving checks in
+**58s recovery** (five parallel rebuild wrapper: **53s**).
+
+A full cold-start A/B with the warm worker disabled/enabled then produced **87s/86s** rebuild wrappers
+and **94s recovery in both modes**, so the idle worker did not explain the slower rebuilds. After a 157s
+cold start with 61s readiness and ~17s default launches, dangling-image/build-cache cleanup plus an
+OrbStack restart restored the same code to **105s total**: **43s** readiness, **57s** rebuild wrapper,
+**61s** recovery, and **1s** final setup, with launches back to **4.5-4.7s**. Delta's **51.3s** body
+remained above its 46s record body, leaving the total 2s above the 103s record. All readiness gates
+passed; peak webserver memory was 2.49 GiB with no OOM, memory-limit, or CPU throttling. Cold-start
+timings remain sensitive to host/Docker condition and remote latency.
 
 While a sync runs (2026-10-19): the diagram walks the sync's steps and, on success, continues through the
 downstream ones — the watermark move, the two readers, Postgres — before the green badges land; a failure

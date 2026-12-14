@@ -45,9 +45,15 @@ def gql(query, variables=None):
     return json.load(urllib.request.urlopen(req, timeout=120))["data"]
 
 
-repo = gql("{repositoriesOrError{... on RepositoryConnection{nodes{name location{name}}}}}")[
+nodes = gql("{repositoriesOrError{... on RepositoryConnection{nodes{name location{name}}}}}")[
     "repositoriesOrError"
-]["nodes"][0]
+]["nodes"]
+if not nodes:
+    raise RuntimeError(
+        "Dagster returned no repository for the selected code location; "
+        "check dagster-webserver's code-location error before rebuilding"
+    )
+repo = nodes[0]
 
 
 def run(job):

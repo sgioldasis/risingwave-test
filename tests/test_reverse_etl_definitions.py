@@ -46,12 +46,20 @@ def test_lean_dagster_entrypoint_skips_dbt_parse():
 
 
 def test_lean_entrypoint_supervises_the_warm_worker_process_group():
-    script = (Path(__file__).parent.parent / "docker-entrypoint-dagster.sh").read_text()
+    root = Path(__file__).parent.parent
+    script = (root / "docker-entrypoint-dagster.sh").read_text()
     assert '[ "$1" = "dagster-webserver" ]' in script
     assert "setsid /opt/dagster-venv/bin/python -m orchestration.reverse_etl_warm_worker" in script
     assert 'kill -KILL -- "-$worker_pid"' in script
     assert script.rstrip().endswith('exec "$@"')
-    compose = (Path(__file__).parent.parent / "docker-compose.yml").read_text()
+    # Fresh SQLite storage must be migrated before the worker, code server, or
+    # daemon can initialize it concurrently and stamp duplicate Alembic heads.
+    assert 'lock_path = Path("/workspace/dagster_storage/instance-init.lock")' in script
+    assert "fcntl.flock(lock_file, fcntl.LOCK_EX)" in script
+    assert script.index("with DagsterInstance.get():") < script.index("reverse_etl_warm_worker")
+    startup = (root / "bin" / "3_run_reverse_etl_demo.sh").read_text()
+    assert "if ! ./bin/2_recover_demo_state.sh full; then" in startup
+    compose = (root / "docker-compose.yml").read_text()
     assert compose.count("- REVERSE_ETL_WARM_ENABLED=${REVERSE_ETL_WARM_ENABLED:-1}") == 2
 
 

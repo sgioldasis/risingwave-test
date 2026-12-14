@@ -794,13 +794,17 @@ of the proven size. The reset flow clears the table when the demo is done.
   and pre-ready launches, uses `DefaultRunLauncher`. Durable acceptance is a run-tag write plus confirming
   reload, after which fallback is forbidden. The run row is the queue — no broker, new run, or direct asset call.
   The worker preloads the lean definitions and polls accepted runs FIFO by storage ID, persists
-  `accepted → claimed → active`, and drains the existing run through `core_execute_run` on its main thread.
+  `accepted → claimed → active → succeeded|failed|canceled`, and drains the existing run through `core_execute_run` on its main thread.
   This retains Dagster's run IDs, start/step/materialization/terminal events, failure propagation, cost
   metadata, and demo-server adoption. Serial execution protects process-global meters. A control thread handles
   heartbeat and active cancellation; queued cancellation emits `CANCELED` without execution. Every run's
   cleanup clears vended credentials, resets both meters, and restores the post-preload environment; the normal
   `DemoSyncHooks.run_start()` reset still runs. Long-lived imports/configuration refresh only on restart.
-  The lean webserver supervises the worker in a separate process group and kills that group before Docker
+  Every Dagster entrypoint serializes the initial shared SQLite migration under a volume-backed lock before
+  the code server, daemon, or worker starts; concurrent fresh-volume constructors had otherwise stamped
+  duplicate Alembic heads. Recovery failure now stops the startup script instead of producing a green total,
+  and an empty repository response names the code-location problem rather than leaking an IndexError. The lean
+  webserver supervises the worker in a separate process group and kills that group before Docker
   restarts a failed pair, covering Dagster step children as well as the worker. Recovery dispatches only
   unclaimed accepted work; claimed/active interruption fails conservatively (or completes cancellation), never
   blindly replaying external effects. Pending UI cards/nodes are dimmed and static until `STARTED`/`RUNNING`.
@@ -999,7 +1003,21 @@ active cancellation completed normally. A real worker SIGKILL with eight recorde
 failure, no replay and no later steps, followed by a successful rebuild. Four untagged parallel rebuilds passed
 all readiness gates in 71s with the worker present; independent checks found two rows in every configured
 Avro/CDF/orders/Delta target and a caught-up Delta StarRocks target. The final project suite passed **918
-passed, 4 skipped, 2 deselected, 1 expected xfailed**, and the warm mutation group caught **8/8** mutations.
+passed, 4 skipped, 2 deselected, 1 expected xfailed**, and the warm/startup mutation group caught **11/11** mutations.
+
+A subsequent fresh-volume start verified the storage-initialization lock: the lean repository loaded, neither
+Dagster container hit the duplicate-head failure, and full recovery completed all five rebuilds plus serving
+checks in 58s (53s rebuild wrapper). Twenty focused warm/startup tests passed, including terminal-state
+bookkeeping; all 11 warm/startup mutations were caught.
+
+A full cold-start A/B with the warm worker disabled/enabled produced 87s/86s rebuild wrappers and 94s
+recovery in both modes, ruling out the idle worker as the rebuild regression. After a 157s cold start
+with 61s readiness and ~17s default launches, dangling-image/build-cache cleanup plus an OrbStack
+restart restored the same code to **105s total**: 43s readiness, 57s rebuild wrapper, 61s recovery, and
+1s final setup, with launches back to 4.5-4.7s. Delta's 51.3s body remained above its 46s record body,
+leaving the total 2s above the 103s record. All readiness gates passed; peak webserver memory was
+2.49 GiB with no OOM, memory-limit, or CPU throttling. These absolute timings remain sensitive to
+host/Docker condition and remote latency.
 
 Hive 4.2 exposed one configuration incompatibility: its entrypoint renders
 `/opt/hive/conf/core-site.xml`, which took precedence over the previous Hadoop config

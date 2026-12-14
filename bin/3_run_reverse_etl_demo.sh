@@ -119,7 +119,10 @@ log "=== Recovering demo state (everything the demo needs) ==="
 # Pass 'read' instead for the StarRocks/Flight read path only (fast, but the
 # serving-path checks stay broken until a full run). See the phase table at
 # the top of 2_recover_demo_state.sh.
-./bin/2_recover_demo_state.sh full
+if ! ./bin/2_recover_demo_state.sh full; then
+    echo "❌ Demo state recovery failed — startup is NOT ready. Fix the error above and retry." >&2
+    exit 1
+fi
 
 # CloudBeaver (SQL UI, :8978): finish its one-time setup over the
 # API (admin user + the three demo connections) if a fresh workspace needs

@@ -718,6 +718,14 @@ All factories take the config and return Dagster objects; all names come from it
   0.2.21 versus 40s/48s, 39s/43s and 38s/41s on 0.2.22 (Dagster/wrapper). The subsequent
   four-sync rebuild passed every readiness gate in 61s overall. Full-demo StarRocks init and
   the reusable target component's default ordering are unchanged.
+  A later full cold-start A/B with the warm worker disabled/enabled produced **87s/86s** rebuild
+  wrappers and **94s recovery in both modes**, ruling out the idle worker as the rebuild regression.
+  After a 157s cold start with 61s readiness and ~17s default launches, dangling-image/build-cache
+  cleanup plus an OrbStack restart restored the same code to **105s total**: 43s readiness, 57s
+  rebuild wrapper, 61s recovery, and 1s final setup, with launches back to **4.5-4.7s**. Delta's
+  51.3s body remained above its 46s record body, leaving the total 2s above the 103s record. All
+  readiness gates passed; peak webserver memory was 2.49 GiB with no OOM, memory-limit, or CPU
+  throttling. These absolute times remain sensitive to host/Docker condition and remote latency.
 - **Option B** (`reverse_etl_notebook_job.py`) — `reverse_etl_notebook_sync_job`
   finds the `reverse_etl_notebook_sync` Databricks job by name, optionally adds
   missing RisingWave columns first, runs it with the sync's label as a parameter,
@@ -825,14 +833,17 @@ gotcha in §11).
   gRPC fallback. Untagged, full-location, scheduled, scripted, recovery, and worker-unavailable launches call
   the inherited default launcher.
   `orchestration/reverse_etl_warm_worker.py` preloads the lean definitions and polls the existing run rows
-  FIFO (`accepted → claimed → active`). It executes one existing run at a time on its main thread by fully
+  FIFO (`accepted → claimed → active → succeeded|failed|canceled`). It executes one existing run at a time on its main thread by fully
   draining Dagster 1.13.33's `core_execute_run(..., inject_env_vars=True)` against the same persistent
   instance. There is no second run, submission broker, or direct asset invocation. A control thread publishes
   readiness and turns active `CANCELING` status into a main-thread interrupt; queued cancellation reports
   `CANCELED` without a `RUN_START`. Run `finally` cleanup clears the vended credential, resets both meters,
   and restores the post-preload environment. `DemoSyncHooks.run_start()` still resets its schema cache and
   meter normally.
-  The lean webserver entrypoint starts the worker in its own process group and supervises it as a pair with
+  Every Dagster entrypoint first initializes shared SQLite storage under a volume-backed `fcntl` lock, before
+  any code server, daemon, or warm worker can migrate concurrently and create duplicate Alembic heads. Demo
+  startup now exits on recovery failure instead of announcing success; an empty repository gets an explicit
+  code-location error. The lean webserver entrypoint starts the worker in its own process group and supervises it as a pair with
   the webserver. A worker exit kills the group before Docker restarts the pair, so Dagster step children cannot
   continue after recovery. Startup recovery dispatches only unclaimed `accepted + STARTING` work; claimed or
   active interrupted runs fail (or finish canceled) rather than replay external effects. The two HTML pages
@@ -841,7 +852,7 @@ gotcha in §11).
   `RUN_STARTING → RUN_START`, **0.355s versus 9.444s** to the first step, and **13.405s versus 25.156s**
   launch-to-terminal. Real browser-server adoption/history/cost, queued/active cancellation, SIGKILL
   non-replay recovery, and four default parallel rebuilds (71s, all readiness gates) passed. The final suite
-  passed **918 tests**, with **8/8 warm mutations caught**.
+  passed **918 tests**, with **11/11 warm-worker/startup mutations caught**.
   The worker starts automatically on a normal lean stop/start. `bin/1_up.sh` hashes `uv.lock`,
   `dagster.yaml`, and `docker-entrypoint-dagster.sh`, because the latter two are baked; use `1_up.sh --offline`
   on VPN to retain the current local image. Python worker/launcher edits require a Dagster container restart,

@@ -20,8 +20,11 @@ from dagster._core.events import DagsterEventType
 from orchestration.reverse_etl_run_launcher import (
     ACCEPTED,
     ACTIVE,
+    CANCELED,
     CLAIMED,
+    FAILED,
     INTERACTIVE_TAG,
+    SUCCEEDED,
     WARM_OWNER_TAG,
     WARM_PROTOCOL,
     WARM_PROTOCOL_TAG,
@@ -235,6 +238,7 @@ def test_fifo_execution_is_serial_and_cleans_between_runs(fake_worker):
     assert worker.run_next()
     assert worker.run_next()
     assert executing == ["first", "second"]
+    assert [instance.runs[run_id].tags[WARM_STATE_TAG] for run_id in executing] == [SUCCEEDED, SUCCEEDED]
     assert len(cleanup) == 4  # before and after each run
     assert worker._active_state() == (None, False)
 
@@ -246,6 +250,7 @@ def test_cancel_before_claim_never_executes(fake_worker):
     worker.executor = lambda run: pytest.fail("canceled queued run executed")
     worker.run_next()
     assert run.status == DagsterRunStatus.CANCELED
+    assert run.tags[WARM_STATE_TAG] == CANCELED
 
 
 def test_cancel_after_claim_never_executes(fake_worker):
@@ -260,6 +265,7 @@ def test_cancel_after_claim_never_executes(fake_worker):
     worker.executor = lambda run: pytest.fail("canceled claimed run executed")
     worker.run_one(run)
     assert run.status == DagsterRunStatus.CANCELED
+    assert run.tags[WARM_STATE_TAG] == CANCELED
     assert run.tags[WARM_OWNER_TAG] == "test-owner"
 
 
@@ -274,6 +280,7 @@ def test_active_interrupt_becomes_canceled(fake_worker):
     worker.executor = interrupt
     worker.run_one(run)
     assert run.status == DagsterRunStatus.CANCELED
+    assert run.tags[WARM_STATE_TAG] == CANCELED
 
 
 def test_control_thread_interrupts_main_only_for_active_cancellation(fake_worker):
@@ -297,11 +304,16 @@ def test_recovery_dispatches_only_unclaimed_work(fake_worker):
     claimed = instance.add("claimed", CLAIMED)
     active = instance.add("active", ACTIVE, DagsterRunStatus.STARTED)
     canceling = instance.add("canceling", CLAIMED, DagsterRunStatus.CANCELING)
+    canceled = instance.add("canceled", ACTIVE, DagsterRunStatus.CANCELED)
     worker.recover()
     assert accepted.status == DagsterRunStatus.STARTING
     assert claimed.status == DagsterRunStatus.FAILURE
+    assert claimed.tags[WARM_STATE_TAG] == FAILED
     assert active.status == DagsterRunStatus.FAILURE
+    assert active.tags[WARM_STATE_TAG] == FAILED
     assert canceling.status == DagsterRunStatus.CANCELED
+    assert canceling.tags[WARM_STATE_TAG] == CANCELED
+    assert canceled.tags[WARM_STATE_TAG] == CANCELED
     executed = []
     worker.executor = lambda run: executed.append(run.run_id)
     worker.run_next()
@@ -377,6 +389,8 @@ def test_real_core_execution_preserves_same_run_history(monkeypatch, tmp_path, f
         WarmWorker(instance, epoch="integration").run_one(run)
         stored = instance.get_run_by_id(run.run_id)
         assert stored.status == expected_status
+        expected_warm_state = SUCCEEDED if expected_status == DagsterRunStatus.SUCCESS else FAILED
+        assert stored.tags[WARM_STATE_TAG] == expected_warm_state
         events = [entry.dagster_event for entry in instance.all_logs(run.run_id) if entry.dagster_event]
         assert sum(event.event_type == DagsterEventType.RUN_START for event in events) == 1
         assert sum(event.event_type == DagsterEventType.ASSET_MATERIALIZATION for event in events) == expected_materializations

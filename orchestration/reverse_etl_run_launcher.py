@@ -20,6 +20,9 @@ WARM_PROTOCOL = "1"
 ACCEPTED = "accepted"
 CLAIMED = "claimed"
 ACTIVE = "active"
+SUCCEEDED = "succeeded"
+FAILED = "failed"
+CANCELED = "canceled"
 LEAN_LOCATION = "orchestration.reverse_etl_definitions"
 HEARTBEAT_MAX_AGE_SECONDS = 2.0
 

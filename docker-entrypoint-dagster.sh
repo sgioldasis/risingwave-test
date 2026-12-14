@@ -32,6 +32,24 @@ fi
 # Ensure dagster_storage directory exists
 mkdir -p /workspace/dagster_storage/logs
 
+# A fresh SQLite volume permits only one migrator. The webserver, its warm
+# worker, the code server, and the daemon otherwise race their initial
+# DagsterInstance construction and can stamp duplicate Alembic heads. Every
+# container takes the same volume-backed lock; later constructors only verify
+# the already-current schema. Keep this ahead of every requested command.
+/opt/dagster-venv/bin/python - <<'PY'
+import fcntl
+from pathlib import Path
+
+from dagster import DagsterInstance
+
+lock_path = Path("/workspace/dagster_storage/instance-init.lock")
+with lock_path.open("a+") as lock_file:
+    fcntl.flock(lock_file, fcntl.LOCK_EX)
+    with DagsterInstance.get():
+        pass
+PY
+
 # Resolve HOST_POSTGRES_URL for RisingWave JDBC sink
 # RisingWave's embedded connector doesn't read /etc/hosts, so host.docker.internal
 # won't resolve. We resolve the IP here and pass it as an env var for dbt.

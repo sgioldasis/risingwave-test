@@ -185,6 +185,12 @@ MUTATIONS = [
         "tests/test_reverse_etl_warm_worker.py",
     ),
     Mutation(
+        "warm", "terminal warm state not recorded", "orchestration/reverse_etl_warm_worker.py",
+        '            self._set_active(None)\n            try:\n                self._record_terminal(run_id)',
+        '            self._set_active(None)\n            try:\n                pass',
+        "tests/test_reverse_etl_warm_worker.py",
+    ),
+    Mutation(
         "warm", "vended credential retained", "orchestration/reverse_etl_warm_worker.py",
         'lambda: set_vended_credential(None)', 'lambda: None',
         "tests/test_reverse_etl_warm_worker.py",
@@ -197,6 +203,16 @@ MUTATIONS = [
     Mutation(
         "warm", "orphaned step process group survives", "docker-entrypoint-dagster.sh",
         'kill -KILL -- "-$worker_pid"', 'kill -KILL "$worker_pid"',
+        "tests/test_reverse_etl_definitions.py",
+    ),
+    Mutation(
+        "warm", "storage initialization lock removed", "docker-entrypoint-dagster.sh",
+        'fcntl.flock(lock_file, fcntl.LOCK_EX)', 'fcntl.flock(lock_file, fcntl.LOCK_UN)',
+        "tests/test_reverse_etl_definitions.py",
+    ),
+    Mutation(
+        "warm", "recovery failure reported as startup success", "bin/3_run_reverse_etl_demo.sh",
+        'if ! ./bin/2_recover_demo_state.sh full; then', './bin/2_recover_demo_state.sh full\nif false; then',
         "tests/test_reverse_etl_definitions.py",
     ),
     # --- the Delta reader ---
@@ -380,7 +396,8 @@ def main(groups: list[str]) -> int:
         shutil.copy(ROOT / "docker-entrypoint-dagster.sh", work / "docker-entrypoint-dagster.sh")
         shutil.copy(ROOT / "docker-compose.yml", work / "docker-compose.yml")
         (work / "bin").mkdir()
-        shutil.copy(ROOT / "bin" / "1_up.sh", work / "bin" / "1_up.sh")
+        for script in ("1_up.sh", "3_run_reverse_etl_demo.sh", "3_rebuild_reverse_etl.sh"):
+            shutil.copy(ROOT / "bin" / script, work / "bin" / script)
         # Without this a copy that cannot run its tests would make every mutation look caught.
         for target in sorted({m.tests for m in chosen}):
             if not run_tests(work, target):
