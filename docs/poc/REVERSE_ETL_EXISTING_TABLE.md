@@ -443,19 +443,18 @@ Databricks.
 
 ### Step 9 — Reset (start over)
 
-Jobs → `reverse_etl_demo_reset_job` → **Launch run**. It drops the state
-table, the Kafka topic and registry subjects, the connector and both target
-tables — allowed because every name matches the `reverse_etl_` prefix
-allowlist. The source table **stays**: an existing-table sync (no
-`source_columns`) has a source the setup cannot recreate, so since
-2026-11-05 the reset leaves it alone (dropping it bricked the sync until a
-manual CTAS brought it back). Then Step 4 again to start fresh (the state
-table is gone, so the first sync backfills from version 0).
+Run `reverse_etl_demo_rebuild_job` (or materialize `reverse_etl_demo_reset_all`
+for teardown only). Reset clears this sync's watermark, the Kafka topic and
+registry subjects, the connector and both target tables — allowed because every
+name matches the `reverse_etl_` prefix allowlist. The source and state tables
+**stay** for setup's compatibility validation. This existing-table sync has no
+`source_columns` and no seed asset, so its external source is never dropped or
+truncated; setup/rebuild force-snapshots its current rows after the reset.
 
 ## Safety notes
 
-- **The reset job refuses to run for this sync.** `_assert_reset_allowed`
-  requires every name it drops (including `source_table`) to start with the
+- **The reset guard refuses to run for this sync.** `_assert_reset_allowed`
+  requires every name it checks (including `source_table`) to start with the
   config's `reset_name_prefixes` (default `reverse_etl_`) and to live in
   `reset_schema`. A real table's name fails that check → `RuntimeError`, by
   design. Never widen the allowlist to include a real table.
@@ -504,18 +503,19 @@ high row. **The sync stalls silently until the new source accumulates more
 versions than the old watermark ever reached, and versions below it are never
 synced.**
 
-The reset job clears the watermark before it drops anything in Databricks (since
-2026-10-25), so a reset that fails on a Databricks error no longer leaves this trap behind. A
-hand-made table also needs `MANAGE` granted to the service principal, or the reset's drop is refused
-([REVERSE_ETL_VIEW_COPY.md](REVERSE_ETL_VIEW_COPY.md)). The state lives in the sync's own UC Delta
-table (since 2026-11-05 the demo default state backend is delta — one
-`reverse_etl_<label>_state` table per sync, written by delta-rs); the `DELETE`
-below is the current form. The library's Postgres backend (`reverse_etl_sync_state`) remains for
+Reset clears the watermark but never drops Databricks source/state tables. Setup reuses
+compatible tables and recreates only an incompatible **demo-owned** table; an external
+source fails validation untouched. Recreating a demo-owned table requires `MANAGE`
+([REVERSE_ETL_VIEW_COPY.md](REVERSE_ETL_VIEW_COPY.md)). This example's state lives in its
+own UC Delta table, written by delta-rs. The five main risingwave-test demo syncs instead
+select `state_backend: iceberg`: one `reverse_etl_<label>_state` UC Iceberg table per sync,
+read and written by pyiceberg over vended credentials. The `DELETE` below is the current
+manual-clear form. The library's Postgres backend (`reverse_etl_sync_state`) remains for
 other deployments — there the equivalent is
 `DELETE FROM reverse_etl_sync_state WHERE sync_name = '<sync_name>'`.
 
-Re-baseline by clearing the state (the next sync then backfills from v0 —
-safe, the targets upsert by key):
+Re-baseline manually by clearing the state (the next ordinary sync then backfills from v0 —
+safe, the targets upsert by key). Setup/rebuild instead forces a current-version snapshot:
 
 ```sql
 DELETE FROM de_dev.my_schema.reverse_etl_customers_state

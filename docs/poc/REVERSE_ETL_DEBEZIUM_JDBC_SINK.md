@@ -1105,8 +1105,9 @@ Notes and limits:
   definition is in `databricks/reverse_etl_notebook_sync.json`, but nothing creates the job automatically, and the
   service principal's Can Manage Run grant is a separate manual step. If the owner's access changes or the cluster
   is deleted it stops working until someone recreates it.
-- **Reset is destructive and total.** It drops the Databricks source table and its history, not only the
-  downstream copies; it is meant for the sandbox schema `sr_poc_external` only.
+- **Reset is destructive downstream.** It removes the topic, connector and target copies and clears the watermark;
+  Databricks source/state tables are preserved and validated for reuse by setup. Seeded demo sources are then
+  truncated and refilled, so it remains meant for the sandbox schema only.
 - **Table created by the sink.** `schema.evolution=basic` auto-creates the table; there is no explicit DDL or
   migration for it.
 - **Internal topics on local Redpanda.** The Connect worker depends on the local Redpanda; if its volume is
@@ -1319,10 +1320,11 @@ Checked with throwaway objects only (a `..._permtest` topic and a `rw-poc-permte
 real ones). The principal can create and delete topics and delete consumer groups on the staging cluster. Deletes
 are asynchronous: the topic stayed listed for about 6 seconds. The reset job (14.3) relies on this.
 
-### 14.3 Reset job (built, verified live)
+### 14.3 Reset and rebuild (current)
 
-`reverse_etl_cdf_reset_job` (`orchestration/assets/reverse_etl_reset.py`) is a Dagster op job, not assets,
-because it destroys state instead of materializing it. It runs these steps in order:
+`reverse_etl_cdf_reset_all` (`orchestration/assets/reverse_etl_reset.py`) is one asset that the
+`reverse_etl_cdf_rebuild_job` chains ahead of setup; materialize it alone for teardown without rebuilding. It runs
+these steps in order:
 
 1. Delete the connector from Kafka Connect.
 2. Drop the RisingWave table `reverse_etl_cdf_target`.
@@ -1331,21 +1333,17 @@ because it destroys state instead of materializing it. It runs these steps in or
    leaves it) and the topic `reverse_etl_cdf_topic`, then wait until the topic is gone from the
    metadata, since topic deletes are asynchronous.
 5. For an Avro sync, delete its two registry subjects (soft, then permanent).
-6. Drop the Databricks source and watermark tables (`reverse_etl_cdf_source`, `reverse_etl_cdf_state`).
+6. Clear this sync's watermark and the location cache, preserving both Databricks tables.
 
-The last step first clears this sync's watermark row in the shared Postgres state table and the location cache,
-and only then drops the Databricks tables (changed 2026-10-25). Before, a failed Databricks drop (for example a
-table the service principal does not own) left the old watermark behind, and the next sync after the source was
-recreated at version 0 silently loaded nothing.
+Setup validates their metadata and reuses compatible tables. Missing tables are created; an incompatible
+demo-owned table is dropped and recreated, while an incompatible external source fails untouched. Seeded demo
+sources then run `TRUNCATE` plus one final-row `INSERT`, and the sync emits a forced current-version snapshot
+rather than replaying old CDF or topic history. Every step tolerates a missing object, so a half-finished reset
+can be run again. A guard refuses names outside `reset_name_prefixes` and the configured reset schema.
 
-Dropping the Databricks tables, rather than only resetting the watermark, is what removes columns added during
-a demo: `reverse_etl_cdf_table_setup` recreates them with `CREATE TABLE IF NOT EXISTS` and the original
-columns. Every step tolerates a missing object, so a half-finished reset can be run again. A guard refuses to
-run unless every name it drops starts with `reverse_etl_` and the schema equals the sync's `schema_name` (`sr_poc_external`). Each sync has its own reset job, with op names prefixed by its `sync_name`.
-
-Verified live on 2026-10-03: reset, then setup (the first sync on the empty table succeeded), then seed and a
-sync produced matching rows in Postgres and RisingWave. After the reset, the connector list, topic, consumer
-group and both target tables were all absent, as expected.
+The rebuild finishes with `<sync>_initialized`: JDBC lag must be zero and every selected target must contain the
+snapshot row count (with StarRocks Routine Load caught up where selected). A materialization alone is therefore
+no longer mistaken for a fully initialized demo.
 
 ### 14.4 Discussed and not built, and the Dagster component (built)
 

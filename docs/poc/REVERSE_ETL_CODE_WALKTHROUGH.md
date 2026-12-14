@@ -1,6 +1,6 @@
 # Reverse-ETL sync: a code walkthrough (Dagster side)
 
-*Written 2026-10-16, against the code as of that date (OSS Delta extraction, Avro encoding, cost meter all in). Updated 2026-10-19 for the delta-rs reconstruction backend — the OSS-Spark and SQL-warehouse branches described in the original are gone ([`REVERSE_ETL_SPARK_FREE_FINDINGS.md`](REVERSE_ETL_SPARK_FREE_FINDINGS.md) has the why and the measurements). Updated 2026-11-05 for the delta state backend — every demo sync keeps its watermark in its own UC Delta table (see §3, §6, §8).*
+*Written 2026-10-16, against the code as of that date (OSS Delta extraction, Avro encoding, cost meter all in). Updated 2026-10-19 for the delta-rs reconstruction backend — the OSS-Spark and SQL-warehouse branches described in the original are gone ([`REVERSE_ETL_SPARK_FREE_FINDINGS.md`](REVERSE_ETL_SPARK_FREE_FINDINGS.md) has the why and the measurements). Updated 2026-11-05 for the then-new delta state backend, and again on 2026-12-14: all five demo syncs now explicitly select UC Iceberg state through PyIceberg with vended credentials; `delta` remains the reusable library's fallback. The vendored library is 0.2.19.*
 
 > **2026-11-09 — the sync engine moved to the vendored library.** The fork this
 > walkthrough describes (`orchestration/assets/reverse_etl_cdf_setup.py`, then
@@ -49,7 +49,7 @@ The other docs cover behaviour and evidence; this one covers structure:
 | `orchestration/assets/reverse_etl_defs.py` | The demo's builder (`build_demo_defs`): turns one config into assets, jobs, checks and schedules |
 | `orchestration/assets/reverse_etl_demo_assets.py` | The demo's own assets: table setup and seed — they create infrastructure, so they are not part of the reusable sync |
 | `orchestration/assets/reverse_etl_cdf_setup.py` | The heart: the sync asset, event building, Kafka production, the watermark state |
-| `orchestration/assets/reverse_etl_state.py` | The watermark's storage interface: a UC Delta table per sync (the demo default, the ported library's `DeltaSyncState`), Postgres, or a local DuckDB file, behind one small protocol |
+| `orchestration/assets/reverse_etl_state.py` | The watermark's storage interface: UC Iceberg (every demo sync, via PyIceberg with vended credentials), UC Delta (the library fallback), Postgres, or a local DuckDB file, behind one small protocol |
 | `orchestration/assets/reverse_etl_delta_reader.py` | The delta-rs backend: per-commit-version snapshot diffs reconstruct the change feed — no Spark, no CDF read, no Databricks compute |
 | `orchestration/assets/reverse_etl_change.py` | Demo changes (insert / update / delete / add column) |
 | `orchestration/assets/reverse_etl_risingwave_setup.py` | The RisingWave target table + schema evolution |
@@ -57,7 +57,8 @@ The other docs cover behaviour and evidence; this one covers structure:
 | `orchestration/assets/reverse_etl_debezium_sink.py` | The Kafka Connect Debezium JDBC sink (Postgres) |
 | `orchestration/assets/reverse_etl_duckdb_target.py` | The DuckDB file mirror: a stateless consumer that drains the topic and upserts the latest event per key |
 | `orchestration/assets/reverse_etl_health.py` | `sink_healthy` asset check + its 5-minute schedule |
-| `orchestration/assets/reverse_etl_reset.py` | The teardown (`reverse_etl_<sync>_reset_all`): drops everything, with a name allowlist — one asset the rebuild job chains ahead of the setup selection |
+| `orchestration/assets/reverse_etl_initialized.py` | Setup/rebuild readiness: consumer lag zero and the snapshot row count in every selected target |
+| `orchestration/assets/reverse_etl_reset.py` | The teardown (`reverse_etl_<sync>_reset_all`): clears downstream objects and the watermark while preserving Databricks tables for setup's compatibility checks |
 | `orchestration/assets/reverse_etl_notebook_job.py` | Option B: triggers the Databricks notebook job |
 | `orchestration/assets/databricks_optimize.py` | Shared Databricks plumbing: tokens, `_submit`/`_poll`, retry |
 | `orchestration/assets/databricks_cost_meter.py` | Per-run metering of Databricks compute |
@@ -72,8 +73,8 @@ consuming that topic independently.**
 
 ### The engine is a vendored wheel
 
-Since 2026-11-05 the engine (`DeltaSyncState`, `delta_state_ddl`, `azure_storage_options`,
-`SyncState`) does not live in this repo: it is the
+The engine and state implementations (`DeltaSyncState`, `IcebergSyncState`, `delta_state_ddl`,
+`iceberg_state_ddl`, `azure_storage_options`, `SyncState`) do not live in this repo: they are the
 `kaizen-dagster-reverse-etl` library from the dagster-workspace checkout
 (APR-302), vendored as a wheel in `vendor/` so clones, CI and image builds
 install it offline — no GitLab dependency. `pyproject.toml` points
@@ -126,13 +127,11 @@ class ReverseEtlSyncConfig:
     risingwave_table: str     # "reverse_etl_avro_target"
     ...
     encoding: str = "avro"          # or "json"
-    state_backend: str = "delta"    # the demo default (2026-11-05, every demo sync opted in
-                                    # via its defs.yaml): the watermark lives in this sync's own
-                                    # UC Delta table {catalog}.{schema}.{state_table}, read and
-                                    # written by delta-rs over ADLS — zero warehouse compute.
-                                    # "postgres" (the shared reverse_etl_sync_state table) and
-                                    # "duckdb" (a local file at state_path) remain for other
-                                    # deployments (reverse_etl_state.py, plan §12)
+    state_backend: str = "delta"    # library fallback; every demo sync explicitly selects "iceberg"
+                                    # in defs.yaml: a per-sync UC Iceberg table, read and written by
+                                    # PyIceberg over vended credentials. "delta" uses a UC Delta
+                                    # table through delta-rs; "postgres" uses the shared
+                                    # reverse_etl_sync_state table; "duckdb" uses a local file.
     targets: tuple = ("risingwave", "postgres")  # which target assets the demo builds;
                                     # "duckdb" adds a local file mirror (needs duckdb_target_path)
 ```
@@ -188,10 +187,14 @@ attributes:
     sync_name: reverse_etl_avro          # the watermark key + Debezium envelope prefix
     source_table: reverse_etl_avro_source
     state_table: reverse_etl_avro_state
+    state_schema: sr_poc_vented_test2
+    state_backend: iceberg     # every demo sync; library fallback is delta
+    read_engine: databricks_sql
     kafka_topic: reverse_etl_avro_topic
     encoding: avro             # Confluent wire format + staging registry
+    propagate_drops: true
     catalog: de_dev
-    schema_name: sr_poc_external
+    schema_name: sr_poc_vented_test2
     source_columns: ["id BIGINT NOT NULL", "value STRING", "updated_at TIMESTAMP"]
     seed_statements: [...]     # optional demo rows (MERGE/UPDATE/DELETE)
   # The downstream side of the seam: the target names and the selection.
@@ -232,8 +235,8 @@ asset — since 2026-10-19 there is one backend, the delta-rs reconstruction
 The asset skeleton:
 
 0. **Spark-free no-op pre-check**: before anything heavy, the sync reads the
-   source's current version with delta-rs (no JVM, service-principal auth) and
-   the watermark from the state backend (`precheck_versions`), and ends
+   source's current version — through UC metadata for the SQL engine, or delta-rs for the
+   delta-rs engine — and the watermark from the state backend (`precheck_versions`), and ends
    the run when they are equal: a schema change is always a commit, so an
    unchanged version cannot hide one. A no-op sync costs ~8s instead of ~17s,
    whose floor was the Spark session start. The token and the storage location
@@ -244,14 +247,13 @@ The asset skeleton:
    green no-op that silently skips everything; bit us live). The check is
    bounded by a 5s watchdog and fails open — any problem with it simply runs
    the full sync.
-1. **Read the watermark** from the state backend (`reverse_etl_state.py`: the
-   delta backend is the demo default (2026-11-05) — this sync's own UC Delta
-   table `cfg.state_fqn` (e.g. `de_dev.sr_poc_external.reverse_etl_avro_state`),
-   resolved to its storage location through the Unity Catalog lookup and read and
-   written by delta-rs directly over ADLS: zero warehouse compute, zero Postgres.
-   The library's Postgres backend (the shared `reverse_etl_sync_state` table) and
-   the local DuckDB file (`state_backend: duckdb`) remain for other deployments.
-   All backends keep one append-only row per run and read the freshest.
+1. **Read the watermark** from the state backend (`reverse_etl_state.py`). Every demo sync
+   selects `state_backend: iceberg`: its own UC Iceberg table `cfg.state_fqn` (for example
+   `de_dev.sr_poc_vented_test2.reverse_etl_avro_state`), read and written by PyIceberg through
+   the UC Iceberg REST catalog with vended credentials — no direct storage identity and no
+   steady-state warehouse statement. The library fallback is `delta` (a UC Delta table through
+   delta-rs); Postgres and local DuckDB are also supported. All backends keep one append-only
+   row per run and read the freshest.
    `last_commit_version` for this `sync_name`. `None` means first run. The state
    is **append-only**: every
    sync appends one row (a cheap single-commit insert — the read-modify-write
@@ -493,29 +495,16 @@ Function contract, mirroring the deleted Spark module:
   version so the read range matches the watermark exactly. Every `TIMESTAMP`
   column is rendered into a microsecond UTC string before comparison, so a
   datetime-vs-formatted-string mismatch can never read as a change.
-- `_read_state` (in `reverse_etl_cdf_setup.py`, not here) — the state read through the
-  `SyncState` backend
-  (`reverse_etl_state.py`: the delta backend is the demo default — the ported
-  library's `DeltaSyncState` at the sync's own UC Delta table `cfg.state_fqn`;
-  Postgres and a local DuckDB file remain for other deployments — plan §12; same
-  append-only rows, freshest wins),
-  watermark + `last_schema`, only the fail-open fallback when the delta-rs
-  pre-check could not run. The watermark WRITE goes through the same backend, a
-  small INSERT (`_write_state()` in `reverse_etl_cdf_setup.py`): the state moved
-  out of Databricks entirely
-  (2026-10-22 — it used to be a **plain Delta** table, option A in
-  [`REVERSE_ETL_DBU_COST_NOTES.md`](REVERSE_ETL_DBU_COST_NOTES.md) §5, with a
-  writer-protocol story: this Databricks runtime creates every warehouse-written
-  table with a v7 protocol whose writer-feature list (rowTracking,
-  domainMetadata) delta-rs 1.6 refuses to commit to, so a table could not have
-  both writers). Since the state is private bookkeeping nothing in Databricks
-  reads, it moved to Postgres — a sync now has **zero** Databricks warehouse
-  touches. (2026-11-05: the demo moved the watermark again, from Postgres back
-  to Delta — the same per-sync UC table the 2026-10-22 blocker concerned. The
-  blocker is gone because the table is now *created* with
-  `delta.enableDeletionVectors = false` and `delta.enableRowTracking = false`
-  — the two Databricks defaults delta-rs cannot read or write — so delta-rs is
-  both readers and writer, and the sync still has zero warehouse touches.)
+- `_read_state` (in the library's sync asset) — the state read through the `SyncState`
+  backend. Current demo: `IcebergSyncState` at the sync's own UC Iceberg table
+  `cfg.state_fqn`, through PyIceberg with vended credentials. The library fallback is
+  `DeltaSyncState`; Postgres and local DuckDB remain available. All four use append-only
+  rows, freshest wins. The pre-check reuses its state values; `_read_state` is the fallback
+  when that pre-check cannot run, and `_write_state()` appends through the same backend.
+  The earlier migrations — Delta to Postgres, back to Delta, then to Iceberg — were driven
+  first by writer-protocol constraints and finally by removing direct storage identity.
+  The demo's Iceberg tables are created and unlocked at setup, then need no warehouse for
+  steady-state reads or writes.
 - `get_current_version` / `get_earliest_available_version` — `DeltaTable
   .version()` for the latest; a bisection on `load_as_version()` for the
   earliest, where "loadable" means exactly what the reconstruction needs: a
@@ -565,7 +554,9 @@ result. `_rows_as_dicts` flattens a response into plain dicts.
 
 All factories take the config and return Dagster objects; all names come from it.
 
-- **`build_table_setup_asset`** (`reverse_etl_demo_assets.py`) — creates the source table if absent, with the
+- **`build_table_setup_asset`** (`reverse_etl_demo_assets.py`) — validates existing source/state metadata and
+  reuses compatible tables without warehouse DDL. It creates missing tables and recreates incompatible
+  demo-owned ones; an incompatible external source fails without being dropped. Created sources have the
   properties the whole design rests on: `delta.enableChangeDataFeed`, column
   mapping, deletion vectors off — plus the identity key — and the watermark state
   table. Since 2026-12-13 the source shape is **per sync**: the four UniForm
@@ -581,15 +572,18 @@ All factories take the config and return Dagster objects; all names come from it
   `delta.enableRowTracking` disabled, the Databricks defaults delta-rs cannot
   read or write — because a managed UC table cannot be created through the UC
   REST API from outside Databricks; delta-rs does everything after that. The
-  delta sync itself uses the **iceberg** state backend (a UC Iceberg table,
+  read or write — because a managed UC table cannot be created through the UC
+  REST API from outside Databricks; delta-rs does everything after that. **All five demo syncs**
+  use the **iceberg** state backend (a per-sync UC Iceberg table,
   `iceberg_state_ddl()` plus the unlock ALTER, read and written by pyiceberg over
   vended credentials; the demo patches the DDL with `IF NOT EXISTS` and tolerates
   the already-unlocked ALTER on re-runs). The Postgres state table
   (`reverse_etl_sync_state`, `get_postgres_connection`) is
-  still created for the postgres backend. Idempotent (`IF NOT EXISTS` everywhere).
+  still created for the postgres backend.
 - **`build_seed_asset`** — optional demo rows (the YAML's `seed_statements`,
-  `{source_table}` substituted), run as the *last* step of the setup job so the
-  rows wait in Databricks until the first sync.
+  `{source_table}` substituted). Seeded demo sources run `TRUNCATE` plus one final-row
+  `INSERT`; company has no seed asset and is never truncated. Setup/rebuild then forces
+  a current-version snapshot instead of reconstructing those commits or older history.
 - **`build_change_asset`** — one asset (in its own `define_asset_job`) applying a
   demo change: `insert`/`update`/`delete` target the row with max `id`; `add_column`
   `DESCRIBE`s first and only adds columns that don't exist, so re-clicking it is a
@@ -632,24 +626,51 @@ All factories take the config and return Dagster objects; all names come from it
   verified live 2026-10-19; findings doc §2.8).
 - **`build_debezium_sink_asset`** — PUTs the connector config to Kafka Connect
   (`reverse_etl_avro_sink`, Debezium JDBC sink, `tasks.max` from config), waits for
-  Connect, then for the connector to reach `RUNNING`. Postgres-side schema
+  Connect, then polls the connector every second until it reaches `RUNNING` (the old
+  three-second poll added a fixed delay to every rebuild). Postgres-side schema
   evolution is the sink's own feature.
 - **`build_sink_health_check` + `build_sink_health_job_and_schedule`** — an
   `@asset_check` on the sink asset: connector/task states via the Connect API and
-  consumer-group lag via Kafka admin, on a 5-minute schedule. Reads no Databricks
-  anything (verified in the cost audit, [`REVERSE_ETL_DBU_COST_NOTES.md`](REVERSE_ETL_DBU_COST_NOTES.md)).
-- **`build_reset_job`** — chained ops: delete connector, drop RisingWave table,
-  drop Postgres table, delete topic + consumer group, drop Databricks tables, clear
-  this sync's watermark rows. For the delta backend (the demo default) the rows
-  go from the sync's own UC Delta state table — cleared best-effort before the
-  drops: skipped with a log line when the table does not exist yet (a reset may
-  run before the first setup, or before the table is registered in UC); the
-  `DROP TABLE` of `cfg.state_fqn` below is then the teardown, and setup recreates
-  the table. For the SQL backends it is a `DELETE … WHERE sync_name = %s` on the
-  shared `reverse_etl_sync_state` — never a `DROP TABLE`, which would wipe every
-  other sync's watermark; bit us live when a delta reset erased the avro rows.
-  Every name must match the config's `reset_name_prefixes`/`reset_schema`
-  allowlist or the op raises before touching anything.
+  consumer-group lag via Kafka admin, on a 5-minute schedule. Setup/rebuild selections
+  exclude this duplicate check; the final readiness gate is stronger and the standalone
+  health job/schedule remain available. Reads no Databricks anything (verified in the
+  cost audit, [`REVERSE_ETL_DBU_COST_NOTES.md`](REVERSE_ETL_DBU_COST_NOTES.md)).
+- **`build_reset_asset`** — one `reset_all` asset the rebuild job chains ahead of setup:
+  delete connector, drop RisingWave and Postgres tables, delete topic + consumer group,
+  delete registry subjects, clear this sync's watermark, and clear the location cache.
+  Connector deletion stays first; the independent Kafka/RisingWave/Postgres/registry
+  cleanup branches then overlap in a four-worker thread pool. Standalone teardown clears
+  the watermark only after every branch succeeds. Rebuild defers that delete for compatible
+  sources: the forced snapshot writes a newer cursor after delivery. Table setup still clears
+  an existing state store when it recreates a source, whose Delta version can restart at zero.
+  Databricks source/state tables are deliberately preserved for setup's compatibility
+  validation. Every demo sync uses Iceberg state: the clear runs through PyIceberg and
+  tolerates a not-yet-created state table. For the SQL backends it is a
+  `DELETE … WHERE sync_name = %s` on the shared `reverse_etl_sync_state` — never a
+  `DROP TABLE`, which would wipe every other sync's watermark. Every name must match
+  `reset_name_prefixes`/`reset_schema` or the asset raises before touching anything.
+- **`build_initialized_asset`** — consumes the sync's returned snapshot event count and
+  completes only when JDBC lag is zero and every selected target has exactly that many
+  rows. The independent lag/count checks run concurrently in each polling round.
+  StarRocks additionally needs a running Routine Load at the latest source position.
+  This closes the old false-success window where startup ended with an empty
+  serving table. StarRocks progress is the last consumed offset, so it is caught up at
+  `Progress + 1 == LatestSourcePosition` (`OFFSET_ZERO` means no consumed offset). The
+  demo Kafka Connect worker sets `OFFSET_FLUSH_INTERVAL_MS=1000`; the 60s default made
+  otherwise-ready JDBC sinks hold this gate for about a minute. The reverse-ETL
+  StarRocks init also sets `routine_load_scheduler_interval_millisecond=1000` and
+  `routine_load_task_consume_second=1` (defaults 10000 and 15). Lowering the 12s
+  Kafka timeout did not improve startup and is not changed. The demo also moves the
+  JDBC, RisingWave and StarRocks targets upstream of the snapshot, so their consumers
+  ingest while the sync reads and produces. A just-created Postgres or RisingWave table
+  can briefly be absent from a fresh connection; readiness treats that as zero rows and
+  retries rather than failing the run. The measured four-sync rebuild fell from 53s to
+  45s, with Delta at 39.7s and readiness at about 2s. The subsequent full cold start
+  took 103s: 43s for containers/readiness and 59s for recovery, including all five
+  rebuilds in 56s. Cold Delta took 50.5s; its snapshot remained 16.3s, while cold
+  RisingWave setup/catch-up and the extra StarRocks target accounted for the increase.
+  Full-demo StarRocks init and the reusable target component's default ordering are
+  unchanged.
 - **Option B** (`reverse_etl_notebook_job.py`) — `reverse_etl_notebook_sync_job`
   finds the `reverse_etl_notebook_sync` Databricks job by name, optionally adds
   missing RisingWave columns first, runs it with the sync's label as a parameter,
@@ -669,11 +690,10 @@ A per-process accumulator. `_run_sql` records every warehouse statement's wall
 time; every instrumented asset/op calls `meter_reset()` at entry and emits
 `databricks_warehouse_seconds` / `databricks_statements` (+ `databricks_compute`,
 and `databricks_cluster_seconds` on the notebook path) as run metadata. The
-delta-rs sync emits `0.0` for reads **structurally** — it makes no compute calls.
-With the delta state backend (the demo default since 2026-11-05) the watermark
-write is delta-rs too, so every sync run meters `0.0` exactly; the only
-warehouse use in the demo loop is the one `CREATE TABLE IF NOT EXISTS` statement
-that setup runs to create the state table. The demo
+delta-rs sync emits `0.0` for source reads **structurally** — it makes no compute calls.
+The four SQL-engine syncs meter their warehouse reads instead. Iceberg watermark reads and
+writes use PyIceberg with vended credentials in every demo sync, so state adds no steady-state
+warehouse statement; setup's state-table DDL is the warehouse exception. The demo
 helper reads the metadata back through GraphQL and shows it as the "Databricks
 cost" chip; the semantics (seconds, not DBUs) are in
 [`REVERSE_ETL_DBU_COST_NOTES.md`](REVERSE_ETL_DBU_COST_NOTES.md). Every demo job now
@@ -686,12 +706,12 @@ gotcha in §11).
 | Step | Where |
 |---|---|
 | Demo change (e.g. `UPDATE`) commits → new source version | `reverse_etl_change.py` `make_change` |
-| Sync materializes: watermark + `last_schema` read | delta-rs `precheck_versions` (reused); `_read_state` through the state backend only as the fail-open fallback |
-| CDF rows read since `last_version + 1` | `reverse_etl_delta_reader.read_changes` (reconstructed: file sets per commit, new files only for appends) |
+| Sync materializes: watermark + `last_schema` read | `precheck_versions` through the configured state backend (PyIceberg + vended credentials in the demo), reused; `_read_state` only as the fail-open fallback |
+| CDF rows read since `last_version + 1` | `databricks_sql_reader.table_changes()` for the four SQL-engine syncs; `delta_reader.read_changes()` for the vended delta-rs sync |
 | Rows → Debezium envelopes | `_to_debezium_events` |
-| Source schema read (pinned to the chunk's top commit); RisingWave columns added | `get_row_fields(location, version=chunk_to)` (delta-rs) → `reverse_etl_risingwave_setup.add_missing_columns` |
+| Source schema read (pinned to the chunk's top commit); RisingWave columns added | `get_schema(location, version=chunk_to)` (delta-rs, cached per run) or one SQL `information_schema` read per chunk → `reverse_etl_risingwave_setup.add_missing_columns` (once per unchanged schema per run) |
 | Avro schemas registered; events produced, delivery verified | `_register_avro_schemas` → `_produce_to_kafka` |
-| Watermark + `last_schema` written to the state table | `_write_state` (a delta-rs append into the sync's UC Delta state table — the demo default; the Postgres backend writes a plain INSERT instead) |
+| Watermark + `last_schema` written to the state table | `_write_state` (a PyIceberg append into the sync's UC Iceberg state table with vended credentials — every demo sync; the Delta backend uses delta-rs and Postgres a plain INSERT) |
 | RisingWave applies the change (native Debezium + Avro) | RisingWave `reverse_etl_avro_target` |
 | Postgres upserts/deletes via the JDBC sink | `reverse_etl_debezium_sink` (created) → connector |
 | Health checked every 5 min | `reverse_etl_health.sink_healthy` |
@@ -739,6 +759,12 @@ gotcha in §11).
   (~15-27s on this VM) before doing ~1s of work; in-process cut a no-op sync
   from ~89s to ~26s. Which is also why the meter resets per asset entry, not
   per process.
+- **Lean code location**: reverse-ETL-only startup loads
+  `orchestration.reverse_etl_definitions`, which builds the five sync YAML components directly
+  without scanning the Jobotron folders or importing dbt/casino/dashboard definitions. The
+  notebook, consumer, and DRT comparison definitions are included. Five concurrent definition
+  imports measured 3.14s versus 12.54s for the monolithic location.
+  `--jobotron` retains the full location because the panel needs those jobs.
 - **Laptop runs**: the `dagster` CLI loads `<CWD>/.env` and overrides real env —
   run from a neutral CWD with `PYTHONPATH=<repo>` (see [`REVERSE_ETL_LIVE_DEMO.md`](REVERSE_ETL_LIVE_DEMO.md)).
 - **The notebook** cannot import this repo; its widget defaults must be kept equal
@@ -746,16 +772,27 @@ gotcha in §11).
 - **Watermark + inclusive `startingVersion`**: any new reader of the state table
   must resume at `last_version + 1`, or the last synced version is re-delivered
   (harmless for upserts, wrong for deletes' audit trail).
+- **Run-scoped metadata reuse (0.2.17).** SQL resolves the current schema once per
+  chunk and reuses it for change detection, envelopes and final state when the event
+  version is final. Avro serializers are cached by exact schema and shared with raw
+  previews. `get_schema()` reads Delta fields and column-mapping IDs through one
+  version-pinned handle, cached per version for the run; `read_changes()` also reuses
+  its current handle for fields and history. The demo hooks still fire per chunk but
+  inspect RisingWave/StarRocks only once per unchanged schema per run, resetting at
+  `run_start` and caching only successful checks. No cache crosses a run or a Delta version.
+- **Fresh-start snapshots (0.2.19).** Optional `force_snapshot` run config bypasses the idle
+  return and emits the pinned current table as inserts for either reader. Setup/rebuild uses
+  it after `TRUNCATE` + final seed rows, so no historical CDF deletes or topic messages are
+  replayed. The sync returns its emitted row count for the demo's readiness gate; ordinary
+  sync jobs leave the flag false.
 - **UniForm split** (updated 2026-12-13): the four SQL-engine sources stay
   UniForm (Iceberg readers); the delta source is deliberately **plain Delta** —
   its reader is the vended delta-rs engine (0.2.15's `storage_credential: vended`),
   which requires a non-catalogManaged protocol (delta-io/delta-rs#4549), and the
   trade is StarRocks cannot see the source (no Iceberg face) — SR serves the delta
-  *target* instead. The state
-  table must keep a delta-rs-compatible protocol — created plain Delta with
-  `delta.enableDeletionVectors` and `delta.enableRowTracking` disabled (the two
-  Databricks defaults delta-rs can neither read nor write; §8's setup statement
-  does this). Before the delta state backend (2026-11-05) the constraint was
-  dual-writer access, and the conversion script
-  `scripts/archive/convert_state_tables_plain_delta.py` was the workaround that migrated
-  the first two tables.
+  *target* instead. A Delta-backend state table must keep a delta-rs-compatible protocol
+  (deletion vectors and row tracking disabled). The demo instead uses UC Iceberg state:
+  setup runs `iceberg_state_ddl()` and drops `catalogManaged`, then PyIceberg reads and
+  writes with vended credentials. Before those backends, the constraint was dual-writer
+  access, and `scripts/archive/convert_state_tables_plain_delta.py` migrated the first
+  tables.

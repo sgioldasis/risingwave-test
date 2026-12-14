@@ -307,12 +307,9 @@ def build_risingwave_table_asset(cfg: RisingwaveTargetConfig):
     @asset(
         name=cfg.risingwave_asset,
         group_name=cfg.group_name,
-        # Ordered after the sync asset purely for job-run narrative (confirms
-        # messages exist by the time this materializes) -- not a functional
-        # requirement: scan.startup.mode='earliest' below reads from the
-        # topic's beginning regardless of creation order. The ordering is the
-        # config's `deps` (the demo bridge pins topic then sync; a team's YAML
-        # names its own).
+        # The reusable default follows the sync for job-run narrative; the demo
+        # overrides deps to topic + table setup so earliest-offset ingestion
+        # starts before the snapshot. A team's YAML names its own ordering.
         deps=[AssetKey(dep) for dep in cfg.deps],
         description=(
             f"Create a RisingWave table ingesting {cfg.kafka_topic} via "

@@ -3,6 +3,8 @@
 Run from the repo root:  .venv/bin/python -m pytest
 """
 
+import types
+
 import dagster as dg
 import pytest
 
@@ -33,6 +35,32 @@ def test_the_connector_config_is_put_and_awaited_until_running(calls, monkeypatc
     url = f"{sink_module.CONNECT_URL}/connectors/{cfg.connector_name}"
     assert calls.count(("http", f"PUT {url}/config")) == 1
     assert ("http", f"GET {url}/status") in calls
+
+
+def test_running_status_is_rechecked_after_one_second(monkeypatch):
+    cfg = postgres_target_config(make_config().targets_config())
+
+    class Http:
+        def __init__(self):
+            self.calls = 0
+
+        def get(self, url, timeout):
+            self.calls += 1
+            state = "STARTING" if self.calls == 1 else "RUNNING"
+            return types.SimpleNamespace(
+                ok=True,
+                json=lambda: {
+                    "connector": {"state": state},
+                    "tasks": [{"state": state}],
+                },
+            )
+
+    sleeps = []
+    monkeypatch.setattr(sink_module.time, "sleep", sleeps.append)
+    context = types.SimpleNamespace(log=types.SimpleNamespace(info=lambda message: None))
+    status = sink_module._wait_for_running(Http(), context, cfg)
+    assert status["connector"]["state"] == "RUNNING"
+    assert sleeps == [1]
 
 
 def test_a_failed_connector_fails_the_asset_with_its_trace(monkeypatch, resources):

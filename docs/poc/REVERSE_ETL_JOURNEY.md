@@ -124,7 +124,7 @@ inverness sync asset (libraries/kaizen-dagster-reverse-etl)          dagster-wor
   │  Debezium-style JSON envelopes, key = rid
   │  watermark: append-only rows in its own UC Delta state table
   │  (reverse_etl_delta_state; the Postgres and DuckDB backends remain for
-  │  other deployments)
+  │  other deployments; the risingwave-test demo separately selects Iceberg)
   ▼
 STG Kafka topic (reverse_etl_delta_topic, compacted)                 external infrastructure
   │
@@ -176,8 +176,9 @@ sync replayed safely.
   run; there is no continuous CDC. Big backfills re-read versions in chunks
   (bounded, but not free).
 - **Infrastructure prerequisites stay with the deployment** — the compacted
-  topic and the watermark state table (one DDL per deployment; the delta
-  backend default creates one UC Delta table per sync,
+  topic and the watermark state table (one DDL per deployment; the library's delta
+  backend creates one UC Delta table per sync, while the risingwave-test demo selects
+  UC Iceberg,
   `reverse_etl_<label>_state`) must exist before the first run. Deliberate,
   but it is setup someone must do.
 - **JSON payloads carry their schema in every message** — larger than

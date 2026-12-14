@@ -1,8 +1,7 @@
 # kaizen_dagster_reverse_etl — complete library source
 
-The vendored reverse-ETL library (the demo's wheel, version 0.2.16), every module, in
+The vendored reverse-ETL library (the demo's wheel, version 0.2.19), every module, in
 full. Each file is preceded by its path in the package. Python 3.14, Dagster-native.
-
 
 
 ---
@@ -13,12 +12,14 @@ full. Each file is preceded by its path in the package. Python 3.14, Dagster-nat
 """Batch reverse ETL for Kaizen teams: a Delta table's changes to Kafka, zero Databricks compute."""
 ```
 
+
 ---
 
 ## components/__init__.py
 
 ```python
 ```
+
 
 ---
 
@@ -27,6 +28,7 @@ full. Each file is preceded by its path in the package. Python 3.14, Dagster-nat
 ```python
 """The sync component: Delta change capture to Kafka, zero DBUs."""
 ```
+
 
 ---
 
@@ -169,6 +171,7 @@ class ReverseEtlCdfSync(dg.Component, dg.Model, dg.Resolvable):
             assets=[build_sync_asset(self.to_config(), deps=team_deps)]
         )
 ```
+
 
 ---
 
@@ -315,8 +318,7 @@ class CdfSyncConfig:
             )
         if self.storage_credential == "vended" and self.read_engine != "delta_rss":
             raise ValueError(
-                "storage_credential='vended' pairs with read_engine='delta_rss' only -- "
-                "the SQL engine never touches storage, so there is nothing to vend"
+                "storage_credential='vended' pairs with read_engine='delta_rss' only -- the SQL engine never touches storage, so there is nothing to vend"
             )
 
     @property
@@ -342,6 +344,7 @@ class CdfSyncConfig:
         # consumer recognise a Debezium event.
         return f"{self.sync_name}.{self.schema}.{self.source_table}"
 ```
+
 
 ---
 
@@ -408,6 +411,7 @@ def validate_asset_key_prefix(prefix: object) -> tuple[str, ...]:
     return tuple(segments)
 ```
 
+
 ---
 
 ## components/cdf_sync/sync.py
@@ -437,15 +441,15 @@ from typing import Protocol, cast
 
 from confluent_kafka import Producer
 from confluent_kafka.schema_registry import SchemaRegistryClient
-from dagster import AssetExecutionContext, AssetKey, MetadataValue, asset
+from dagster import AssetExecutionContext, AssetKey, Field, MetadataValue, asset
 
 from ...core import connections
 from ...core import databricks_sql_reader as sql_reader
 from ...core.delta_reader import (
-    get_column_ids,
+    DeltaReadSession,
     get_current_version,
     get_earliest_available_version,
-    get_row_fields,
+    get_schema,
     read_changes,
     set_vended_credential,
 )
@@ -456,6 +460,7 @@ from ...core.wire import (
     COMMIT_VERSION_COLUMN,
     DebeziumEvent,
     RowField,
+    WireAvroSerializer,
     avro_payloads,
     avro_serializers,
     build_avro_message,
@@ -467,6 +472,7 @@ from ...core.wire import (
 from .config import CdfSyncConfig
 
 type CdfRow = dict[str, object]
+type AvroSerializers = tuple[WireAvroSerializer, WireAvroSerializer]
 
 MESSAGE_PREVIEW_LIMIT = 50
 RAW_MESSAGE_LIMIT = 3
@@ -537,7 +543,11 @@ def _resolve_backfill_version() -> int | None:
 
 
 def precheck_versions(
-    state: SyncState, cfg: CdfSyncConfig, source_location: str
+    state: SyncState,
+    cfg: CdfSyncConfig,
+    source_location: str,
+    rows: list[tuple[int | None, str | None]] | None = None,
+    session: DeltaReadSession | None = None,
 ) -> tuple[int | None, int, str | None]:
     """(watermark, source's current version, the state row's last_schema) without
     any warehouse compute: the source's version via a delta-rs log read, the
@@ -553,8 +563,8 @@ def precheck_versions(
     of re-reading them. Raises on any problem; the caller fails open to the full
     sync. The deltalake import is module-level (in core.delta_reader):
     importing it lazily would add ~1.5s to every run's measured window."""
-    current_version = get_current_version(source_location)
-    rows = state.read(cfg.sync_name)
+    current_version = get_current_version(source_location, session)
+    rows = state.read(cfg.sync_name) if rows is None else rows
     if not rows:
         return None, current_version, None
     version, last_schema = rows[
@@ -563,12 +573,17 @@ def precheck_versions(
     return version, current_version, last_schema
 
 
-def _read_state(state: SyncState, cfg: CdfSyncConfig) -> tuple[int | None, str | None]:
+def _read_state(
+    state: SyncState,
+    cfg: CdfSyncConfig,
+    rows: list[tuple[int | None, str | None]] | None = None,
+) -> tuple[int | None, str | None]:
     """(watermark, last_schema) for this sync's state row. last_schema is the JSON
     list of source column names recorded at the previous sync — the evidence the
     drop-propagation pass needs (a column in last_schema but absent from the
-    current read is a drop, not a partial read)."""
-    rows = state.read(cfg.sync_name)
+    current read is a drop, not a partial read). The caller's startup rows are
+    reusable because no state write occurs until after the final Kafka flush."""
+    rows = state.read(cfg.sync_name) if rows is None else rows
     if not rows:
         return None, None
     version, last_schema = rows[0]
@@ -599,7 +614,12 @@ def _require_topic(kafka: connections.KafkaClients, topic: str) -> None:
         )
 
 
-def check_watermark_identity(state: SyncState, cfg: CdfSyncConfig, log: object) -> None:
+def check_watermark_identity(
+    state: SyncState,
+    cfg: CdfSyncConfig,
+    log: object,
+    rows: list[tuple[int | None, str | None]] | None = None,
+) -> None:
     """The watermark guard (the release design): a derived sync_name that lost its watermark must
     not silently restart the sync from the source's current version. When read() comes back
     empty, the run looks up rows for the same source_fqn:
@@ -613,7 +633,8 @@ def check_watermark_identity(state: SyncState, cfg: CdfSyncConfig, log: object) 
     - no prior rows -> genuinely fresh, proceed.
 
     Legacy rows (NULL source_fqn) match nothing and are repopulated by the next write."""
-    if state.read(cfg.sync_name):
+    rows = state.read(cfg.sync_name) if rows is None else rows
+    if rows:
         return  # this key has a watermark — genuinely continuing
     others = state.rows_for_source(cfg.source_fqn)
     if not others:
@@ -815,12 +836,13 @@ def _raw_messages(
     key_columns: list[str],
     row_fields: list[RowField],
     limit: int = RAW_MESSAGE_LIMIT,
+    serializers: AvroSerializers | None = None,
 ) -> list[dict[str, object]]:
     """The first `limit` messages exactly as sent to Kafka, embedded
     `schema` included (_message_previews shows payloads only). Avro messages are shown as hex: the
     Confluent wire format, a zero byte and the 4-byte schema id before the Avro payload."""
     raw: list[dict[str, object]] = []
-    serializers = (
+    serializers = serializers or (
         avro_serializers(cfg, key_columns, row_fields, registry_client)
         if cfg.encoding == "avro" and events
         else None
@@ -850,6 +872,7 @@ def _produce_to_kafka(
     key_columns: list[str],
     row_fields: list[RowField],
     flush: bool = True,
+    serializers: AvroSerializers | None = None,
 ) -> list[str]:
     """Serialize + enqueue the events. Returns the delivery-error strings collected
     while enqueueing (the callbacks fire during flush()). With flush=False the
@@ -861,7 +884,7 @@ def _produce_to_kafka(
     # skipping events that never reached the topic (broker blip, rotated SASL
     # credentials, recreated topic). Duplicate replays are harmless: consumers
     # upsert by key.
-    serializers = (
+    serializers = serializers or (
         avro_serializers(cfg, key_columns, row_fields, registry_client)
         if cfg.encoding == "avro"
         else None
@@ -948,6 +971,9 @@ def build_sync_asset(
         key_prefix=list(cfg.asset_key_prefix) or None,
         group_name=cfg.group_name,
         deps=list(deps) or None,
+        config_schema={
+            "force_snapshot": Field(bool, is_required=False, default_value=False)
+        },
         # No required_resource_keys (the env contract): the connections come from
         # the env-fed functions in core/connections.py, so the same defs.yaml deploys
         # to staging and production with nothing for a team to bind.
@@ -960,9 +986,15 @@ def build_sync_asset(
             "events."
         ),
     )
-    def cdf_to_kafka(context: AssetExecutionContext):
+    def cdf_to_kafka(context: AssetExecutionContext) -> int:
+        op_config = cast(
+            "dict[str, object]", context.op_execution_context.op_config or {}
+        )
+        force_snapshot = bool(op_config.get("force_snapshot", False))
         _reset_warehouse_meter()  # per-run usage: the SQL-engine reads meter themselves (core/warehouse_meter.py)
-        set_vended_credential(None)  # defensive: a run never inherits a previous run's credential
+        set_vended_credential(
+            None
+        )  # defensive: a run never inherits a previous run's credential
         databricks, kafka = (
             connections.databricks(_workspace_url()),
             connections.kafka(),
@@ -977,10 +1009,14 @@ def build_sync_asset(
         # which is local and appears on first run (D15).
         _require_topic(kafka, cfg.kafka_topic)
         state.require()
+        # One startup state read serves the identity guard, the no-op pre-check and
+        # the full sync. Nothing writes state until after the final Kafka flush, so
+        # later reads would repeat the same Iceberg/Postgres/Delta work.
+        startup_state_rows = state.read(cfg.sync_name)
         # The rename guard, before anything reads the source: an empty watermark for this
         # sync's key must not mean a silent fresh start when the source already has one
         # under another key (check_watermark_identity's decision table).
-        check_watermark_identity(state, cfg, context.log)
+        check_watermark_identity(state, cfg, context.log, startup_state_rows)
         hook_metadata: dict[str, object] = {}
         if hooks is not None:
             run_start = getattr(hooks, "run_start", None)
@@ -991,6 +1027,20 @@ def build_sync_asset(
                     cast("dict[str, object]", run_start(context, cfg)),
                 )
         registry_client = connections.registry().client(cfg.schema_registry_url)
+        # Serializers are immutable for one exact schema. Cache them for this run only:
+        # unchanged chunks stop repeating registry comparisons, and raw previews reuse
+        # the production serializers instead of constructing a second pair. Registry
+        # ids remain valid across runs, but a fresh run deliberately revalidates them.
+        serializer_cache: dict[tuple[RowField, ...], AvroSerializers] = {}
+
+        def serializers_for(fields: list[RowField]) -> AvroSerializers:
+            key = tuple(fields)
+            if key not in serializer_cache:
+                serializer_cache[key] = avro_serializers(
+                    cfg, key_columns, fields, registry_client
+                )
+            return serializer_cache[key]
+
         # The token is control-plane only here: it resolves the tables' storage
         # locations through the UC REST API. No SQL runs against a warehouse.
         # Both come from the disk cache when warm (see DatabricksApi.cached_token).
@@ -1026,6 +1076,28 @@ def build_sync_asset(
         else:
             source_location = databricks.table_location_cached(token, cfg.source_fqn)
 
+        # Delta handles and history are immutable at their pinned versions. Reuse
+        # them across the pre-check, every chunk, and the schema reads; SQL never
+        # constructs storage handles.
+        delta_session = None if sql_engine else DeltaReadSession(source_location)
+
+        # One schema/ID pair per exact Delta version for this run. Schema splitting,
+        # event envelopes and the final state write often revisit a version; they now
+        # share its pinned handle instead of reopening it for each consumer. Never
+        # carry a handle across versions: the version is the consistency boundary.
+        versioned_schemas: dict[int, tuple[list[RowField], dict[str, int]]] = {}
+
+        def schema_at(version: int) -> list[RowField]:
+            if version not in versioned_schemas:
+                versioned_schemas[version] = get_schema(
+                    source_location, version, delta_session
+                )
+            return versioned_schemas[version][0]
+
+        def column_ids_at(version: int) -> dict[str, int]:
+            _ = schema_at(version)
+            return versioned_schemas[version][1]
+
         # delta-rs no-op pre-check: read the source's current version and the
         # state table's watermark (no Spark, no warehouse) and end the run when
         # nothing moved — a schema change is always a commit, so an unchanged
@@ -1041,7 +1113,7 @@ def build_sync_asset(
             # question never touches the warehouse, and `table_changes` past the latest
             # version ERRORS rather than returning empty, so the pre-check must come
             # first). No delta-rs, no storage identity, no watchdog needed.
-            last_version, last_schema = _read_state(state, cfg)
+            last_version, last_schema = _read_state(state, cfg, startup_state_rows)
             current_version = sql_reader.get_current_version(
                 databricks, token, cfg.source_fqn
             )
@@ -1049,7 +1121,9 @@ def build_sync_asset(
 
         def _precheck() -> None:
             try:
-                precheck["result"] = precheck_versions(state, cfg, source_location)
+                precheck["result"] = precheck_versions(
+                    state, cfg, source_location, startup_state_rows, delta_session
+                )
             except Exception as error:  # noqa: BLE001 — fail-open is the design
                 precheck["error"] = error
 
@@ -1067,11 +1141,18 @@ def build_sync_asset(
             context.log.info(
                 "delta-rs pre-check did not return in 5s — starting the full sync"
             )
+            # The daemon precheck thread may still be using its session. Give the
+            # full sync an independent one rather than racing its lazy handle cache.
+            delta_session = DeltaReadSession(source_location)
         else:
             last_version_pre, current_version_pre, _ = cast(
                 "tuple[int | None, int, str | None]", precheck["result"]
             )
-            if last_version_pre is not None and current_version_pre == last_version_pre:
+            if (
+                not force_snapshot
+                and last_version_pre is not None
+                and current_version_pre == last_version_pre
+            ):
                 context.log.info(
                     f"No new commits since version {last_version_pre} for {cfg.sync_name} (version pre-check)"
                 )
@@ -1099,7 +1180,7 @@ def build_sync_asset(
                         ),
                     }
                 )
-                return
+                return 0
 
         if precheck.get("result") is not None:
             # The pre-check read the state row and the source version seconds
@@ -1110,12 +1191,25 @@ def build_sync_asset(
         else:
             # The pre-check failed (or hung): the state read is the only
             # fallback that does not repeat whatever broke the delta-rs read.
-            last_version, last_schema = _read_state(state, cfg)
+            last_version, last_schema = _read_state(state, cfg, startup_state_rows)
             current_version = None
         chunk_start: int | None = None
         first_run_snapshot = False
 
-        if last_version is None:
+        if force_snapshot:
+            if current_version is None:
+                current_version = (
+                    sql_reader.get_current_version(databricks, token, cfg.source_fqn)
+                    if sql_engine
+                    else get_current_version(source_location, delta_session)
+                )
+            context.log.info(
+                f"Forced fresh-start snapshot for {cfg.sync_name} -- reading {cfg.source_table} at version {current_version} as inserts; no historical CDF is replayed"
+            )
+            first_run_snapshot = True
+            producer = kafka.producer()
+            chunk_start = current_version
+        elif last_version is None:
             backfill_from = _resolve_backfill_version()
             if backfill_from is not None:
                 context.log.info(
@@ -1156,7 +1250,9 @@ def build_sync_asset(
                 producer = kafka.producer()
                 chunk_start = backfill_from
                 if current_version is None:
-                    current_version = get_current_version(source_location)
+                    current_version = get_current_version(
+                        source_location, delta_session
+                    )
         else:
             # The reconstruction reads every commit since the watermark, and
             # last_version was already fully processed -- +1 to resume from the
@@ -1166,7 +1262,7 @@ def build_sync_asset(
                 current_version = (
                     sql_reader.get_current_version(databricks, token, cfg.source_fqn)
                     if sql_engine
-                    else get_current_version(source_location)
+                    else get_current_version(source_location, delta_session)
                 )
             if next_version > current_version:
                 # No commits since the last run -- the common case for a daily
@@ -1235,7 +1331,7 @@ def build_sync_asset(
                 # schema disagrees with the current columns.
                 chunks = _split_at_schema_changes(
                     chunks,
-                    lambda version: get_row_fields(source_location, version=version),
+                    schema_at,
                 )
 
             # The streamed-snapshot production: the schema resolves once per chunk
@@ -1243,7 +1339,9 @@ def build_sync_asset(
             # for every batch) and the hooks fire with it, before the chunk's first
             # messages -- the same before-any-message contract the range path keeps
             # per chunk. Returns the events produced.
-            def emit_snapshot_batch(batch_rows: list[CdfRow], chunk_to: int) -> int:
+            def emit_snapshot_batch(
+                batch_rows: list[CdfRow], chunk_to: int, schema: list[RowField]
+            ) -> int:
                 nonlocal \
                     events_synced, \
                     event_row_fields, \
@@ -1255,9 +1353,7 @@ def build_sync_asset(
                 events = to_debezium_events(batch_rows, key_columns)
                 if events:
                     if not snapshot_schema_done:
-                        row_fields = sql_reader.get_row_fields(
-                            databricks, token, cfg.source_fqn
-                        )
+                        row_fields = schema
                         event_row_fields = row_fields
                         event_fields_version = chunk_to
                         if hooks is not None:
@@ -1278,6 +1374,11 @@ def build_sync_asset(
                             key_columns=key_columns,
                             row_fields=row_fields,
                             flush=False,
+                            serializers=(
+                                serializers_for(row_fields)
+                                if cfg.encoding == "avro"
+                                else None
+                            ),
                         )
                     )
                     produced = len(events)
@@ -1290,19 +1391,58 @@ def build_sync_asset(
                         )[: MESSAGE_PREVIEW_LIMIT - len(preview_events)]
                     if len(raw_preview_events) < RAW_MESSAGE_LIMIT:
                         raw_preview_events += _raw_messages(
-                            registry_client, cfg, events, key_columns, row_fields
+                            registry_client,
+                            cfg,
+                            events,
+                            key_columns,
+                            row_fields,
+                            serializers=(
+                                serializers_for(row_fields)
+                                if cfg.encoding == "avro"
+                                else None
+                            ),
                         )[: RAW_MESSAGE_LIMIT - len(raw_preview_events)]
                 return produced
 
+            # SQL's current schema serves every unchanged chunk, any snapshot/range
+            # envelope and (when the final event is at the run's pinned version) the
+            # state write. Each CDF result is checked against it below; a mismatch
+            # takes the snapshot rescue instead of reusing a stale envelope.
+            sql_row_fields = (
+                sql_reader.get_row_fields(databricks, token, cfg.source_fqn)
+                if sql_engine
+                else None
+            )
             for index, (chunk_from, chunk_to) in enumerate(chunks):
                 snapshot_stream: Iterator[CdfRow] | None = None
-                if sql_engine and first_run_snapshot:
-                    snapshot_stream = sql_reader.iter_snapshot_rows(
-                        cfg, databricks, token, cfg.source_fqn, current_version
+                chunk_row_fields = (
+                    sql_row_fields
+                    if sql_engine
+                    else schema_at(chunk_to)
+                    if first_run_snapshot
+                    else None
+                )
+                rows: list[CdfRow] | None = None
+                if first_run_snapshot:
+                    snapshot_stream = (
+                        sql_reader.iter_snapshot_rows(
+                            cfg, databricks, token, cfg.source_fqn, current_version
+                        )
+                        if sql_engine
+                        else iter(
+                            read_changes(
+                                cfg,
+                                source_location,
+                                chunk_to,
+                                chunk_to,
+                                delta_session,
+                                snapshot=True,
+                            )
+                        )
                     )
                 elif sql_engine and _schema_changed(
                     last_schema,
-                    sql_reader.get_row_fields(databricks, token, cfg.source_fqn),
+                    cast("list[RowField]", chunk_row_fields),
                 ):
                     # The window spans a schema change: the range read would fail
                     # outright on an incompatible span (a rename) or silently project
@@ -1322,6 +1462,28 @@ def build_sync_asset(
                     context.log.info(
                         f"Schema change inside the unsynced window — re-snapshotting {cfg.source_fqn} at version {chunk_to} instead of a range read Delta's CDF would refuse or misproject"
                     )
+                if snapshot_stream is None and sql_engine:
+                    rows = sql_reader.read_changes(
+                        cfg, databricks, token, cfg.source_fqn, chunk_from, chunk_to
+                    )
+                    if not sql_reader.rows_match_fields(
+                        rows, cast("list[RowField]", chunk_row_fields)
+                    ):
+                        # A schema changed and reverted inside the window can evade
+                        # the last-vs-current comparison. The result manifest exposes
+                        # it through the row keys; never envelope those rows under the
+                        # cached schema. Preserve the existing snapshot rescue.
+                        chunk_row_fields = sql_reader.get_row_fields(
+                            databricks, token, cfg.source_fqn
+                        )
+                        sql_row_fields = chunk_row_fields
+                        snapshot_stream = sql_reader.iter_snapshot_rows(
+                            cfg, databricks, token, cfg.source_fqn, chunk_to
+                        )
+                        rows = None
+                        context.log.info(
+                            f"CDF columns changed inside the unsynced window — re-snapshotting {cfg.source_fqn} at version {chunk_to}"
+                        )
                 if snapshot_stream is not None:
                     # The streamed snapshot: the rows are ALL inserts -- each row is
                     # its own create event (to_debezium_events pairs only update
@@ -1342,7 +1504,11 @@ def build_sync_asset(
                         snapshot_stream, _SNAPSHOT_BATCH_ROWS
                     ):
                         chunk_rows += len(batch_rows)
-                        chunk_events += emit_snapshot_batch(batch_rows, chunk_to)
+                        chunk_events += emit_snapshot_batch(
+                            batch_rows,
+                            chunk_to,
+                            cast("list[RowField]", chunk_row_fields),
+                        )
                         # Drain the producer queue every batch: flush=False lets
                         # librdkafka accumulate the produced messages (its default
                         # queue caps at ~1 GB), which on a streamed snapshot would
@@ -1374,11 +1540,11 @@ def build_sync_asset(
                     )
                     continue
                 if sql_engine:
-                    rows = sql_reader.read_changes(
-                        cfg, databricks, token, cfg.source_fqn, chunk_from, chunk_to
-                    )
+                    assert rows is not None  # read above, before the snapshot rescue
                 else:
-                    rows = read_changes(cfg, source_location, chunk_from, chunk_to)
+                    rows = read_changes(
+                        cfg, source_location, chunk_from, chunk_to, delta_session
+                    )
                 # The watermark advances for EVERY chunk -- including 0-row
                 # schema-only ones -- because it must reach the pinned top.
                 # Updating it only for row-bearing chunks stranded the
@@ -1422,9 +1588,9 @@ def build_sync_asset(
                     # is why chunks are split at schema changes
                     # (_split_at_schema_changes): one schema per chunk.
                     row_fields = (
-                        sql_reader.get_row_fields(databricks, token, cfg.source_fqn)
+                        cast("list[RowField]", chunk_row_fields)
                         if sql_engine
-                        else get_row_fields(source_location, version=chunk_to)
+                        else schema_at(chunk_to)
                     )
                     event_row_fields = row_fields
                     event_fields_version = chunk_to
@@ -1445,6 +1611,11 @@ def build_sync_asset(
                             key_columns=key_columns,
                             row_fields=row_fields,
                             flush=False,
+                            serializers=(
+                                serializers_for(row_fields)
+                                if cfg.encoding == "avro"
+                                else None
+                            ),
                         )
                     )
                     events_synced += len(events)
@@ -1460,7 +1631,16 @@ def build_sync_asset(
                         )[: MESSAGE_PREVIEW_LIMIT - len(preview_events)]
                     if len(raw_preview_events) < RAW_MESSAGE_LIMIT:
                         raw_preview_events += _raw_messages(
-                            registry_client, cfg, events, key_columns, row_fields
+                            registry_client,
+                            cfg,
+                            events,
+                            key_columns,
+                            row_fields,
+                            serializers=(
+                                serializers_for(row_fields)
+                                if cfg.encoding == "avro"
+                                else None
+                            ),
                         )[: RAW_MESSAGE_LIMIT - len(raw_preview_events)]
                 # Per-chunk heartbeat: the pipeline is bursty by design (read
                 # 100k -> build -> enqueue -> repeat), and without this line a
@@ -1491,7 +1671,7 @@ def build_sync_asset(
                 current_version = (
                     sql_reader.get_current_version(databricks, token, cfg.source_fqn)
                     if sql_engine
-                    else get_current_version(source_location)
+                    else get_current_version(source_location, delta_session)
                 )
             new_version = current_version
         elif not rows_seen:
@@ -1519,17 +1699,26 @@ def build_sync_asset(
             # one commit's names with another's ids (id=None), which would
             # turn the next sync's diff into a bogus drop.
             if sql_engine:
-                row_fields = sql_reader.get_row_fields(
-                    databricks, token, cfg.source_fqn
-                )
+                if (
+                    event_fields_version == current_version
+                    and event_row_fields is not None
+                ):
+                    # The last event chunk was pinned to the final version: its
+                    # schema IS the final schema, so do not query it again.
+                    row_fields = event_row_fields
+                else:
+                    row_fields = sql_reader.get_row_fields(
+                        databricks, token, cfg.source_fqn
+                    )
                 # Delta columnMapping ids are invisible on every SQL surface
                 # (information_schema, UC REST columns, table_changes) — recorded as
                 # None, which the guard already treats as "renames are drop + add"
                 # (the design doc's documented trade-off).
                 column_ids = {}
             else:
-                row_fields = get_row_fields(source_location, version=current_version)
-                column_ids = get_column_ids(source_location, version=current_version)
+                assert current_version is not None
+                row_fields = schema_at(current_version)
+                column_ids = column_ids_at(current_version)
             if hooks is not None:
                 # Here: AFTER the flush above succeeded, BEFORE the watermark
                 # write below -- a failing hook fails the run before the
@@ -1582,9 +1771,11 @@ def build_sync_asset(
                 ),
             }
         )
+        return events_synced
 
     return cdf_to_kafka
 ```
+
 
 ---
 
@@ -1592,6 +1783,7 @@ def build_sync_asset(
 
 ```python
 ```
+
 
 ---
 
@@ -1817,11 +2009,10 @@ class DatabricksApi:
         _control_plane_cache_write(cache)
         return token
 
-    def table_location(self, token: str, fqn: str) -> str:
-        """The table's abfss storage location, from the Unity Catalog REST API.
-
-        Control-plane call — no compute, no DBUs. Replaces the DESCRIBE DETAIL
-        the prototypes ran once on the warehouse."""
+    def table_metadata(self, token: str, fqn: str) -> dict[str, object]:
+        """The UC table metadata, including its properties and storage location.
+        Demo setup uses the properties to reuse compatible tables instead of
+        issuing drop/create DDL unconditionally. Control plane only, no compute."""
         response = _with_retry(
             lambda: requests.get(
                 f"{self._workspace_url}/api/2.1/unity-catalog/tables/{fqn}",
@@ -1833,7 +2024,14 @@ class DatabricksApi:
             raise RuntimeError(
                 f"UC REST lookup for {fqn} failed ({response.status_code}): {response.text[:300]}"
             )
-        payload = cast("dict[str, object]", response.json())
+        return cast("dict[str, object]", response.json())
+
+    def table_location(self, token: str, fqn: str) -> str:
+        """The table's abfss storage location, from the Unity Catalog REST API.
+
+        Control-plane call — no compute, no DBUs. Replaces the DESCRIBE DETAIL
+        the prototypes ran once on the warehouse."""
+        payload = self.table_metadata(token, fqn)
         location = str(payload.get("storage_location") or "")
         if not location:
             raise RuntimeError(f"UC REST returned no storage_location for {fqn}")
@@ -2118,6 +2316,7 @@ def kafka() -> KafkaClients:
 def registry() -> SchemaRegistry:
     return SchemaRegistry()
 ```
+
 
 ---
 
@@ -2558,6 +2757,20 @@ def iter_changes(
         )
 
 
+def rows_match_fields(rows: list[CdfRow], fields: list[RowField]) -> bool:
+    """Whether CDF rows carry exactly the data columns in the run's cached schema.
+    StatementExecution builds every row from the result manifest, so the first row
+    validates the whole result; empty results have no event envelope to validate."""
+    if not rows:
+        return True
+    metadata = {
+        CHANGE_TYPE_COLUMN,
+        COMMIT_VERSION_COLUMN,
+        COMMIT_TIMESTAMP_COLUMN,
+    }
+    return set(rows[0]) == {name for name, _type, _nullable in fields} | metadata
+
+
 def read_changes(
     cfg: CdfSyncConfig,
     databricks: DatabricksApi,
@@ -2611,6 +2824,7 @@ def snapshot_rows(
     iter_snapshot_rows when the caller can produce per chunk."""
     return list(iter_snapshot_rows(cfg, databricks, token, fqn, version))
 ```
+
 
 ---
 
@@ -2810,21 +3024,8 @@ def _open(location: str) -> DeltaTable:
     return DeltaTable(location, storage_options=_options(location))
 
 
-def get_row_fields(location: str, version: int | None = None) -> list[RowField]:
-    """The source table's columns via delta-rs -- (name, connect type, nullable)
-    per column, the same contract the information_schema read served.
-
-    `version=None` reads the current snapshot; a version pins the read to that
-    commit -- the sync pins it to the same version as the data it read, because
-    a commit landing between the data read and the schema read would name the
-    envelope's columns with the newer schema and silently null out every value
-    under a renamed column (coerce_row projects by row.get(name)).
-
-    Anything compound (struct/map/array) travels as a plain string, exactly as
-    the Spark variant mapped StructType."""
-    delta = (
-        _version_handle(location, version) if version is not None else _open(location)
-    )
+def _row_fields_from_delta(delta: DeltaTable, location: str) -> list[RowField]:
+    """Row fields from an already-open handle, so related reads share its snapshot."""
     fields = delta.schema().fields
     row_fields: list[RowField] = []
     for field in fields:
@@ -2843,9 +3044,27 @@ def get_row_fields(location: str, version: int | None = None) -> list[RowField]:
     return row_fields
 
 
-def get_current_version(location: str) -> int:
+def get_row_fields(location: str, version: int | None = None) -> list[RowField]:
+    """The source table's columns via delta-rs -- (name, connect type, nullable)
+    per column, the same contract the information_schema read served.
+
+    `version=None` reads the current snapshot; a version pins the read to that
+    commit -- the sync pins it to the same version as the data it read, because
+    a commit landing between the data read and the schema read would name the
+    envelope's columns with the newer schema and silently null out every value
+    under a renamed column (coerce_row projects by row.get(name)).
+
+    Anything compound (struct/map/array) travels as a plain string, exactly as
+    the Spark variant mapped StructType."""
+    delta = (
+        _version_handle(location, version) if version is not None else _open(location)
+    )
+    return _row_fields_from_delta(delta, location)
+
+
+def get_current_version(location: str, session: DeltaReadSession | None = None) -> int:
     """The table's latest committed version (DESCRIBE HISTORY LIMIT 1 equivalent)."""
-    return _open(location).version()
+    return (session.current() if session is not None else _open(location)).version()
 
 
 _VERSION_LOAD_FAILURE = re.compile(
@@ -2890,6 +3109,15 @@ def get_earliest_available_version(location: str) -> int:
     return lo
 
 
+def _column_ids_from_delta(delta: DeltaTable) -> dict[str, int]:
+    """Column-mapping ids from an already-open handle."""
+    ids: dict[str, int] = {}
+    for field in delta.schema().fields:
+        if field.metadata and "delta.columnMapping.id" in field.metadata:
+            ids[field.name] = int(cast("str", field.metadata["delta.columnMapping.id"]))
+    return ids
+
+
 def get_column_ids(location: str, version: int | None = None) -> dict[str, int]:
     """{column name: delta.columnMapping.id}, read via delta-rs.
 
@@ -2902,15 +3130,69 @@ def get_column_ids(location: str, version: int | None = None) -> dict[str, int]:
     JVM log-scan it replaced. Returns {} when the table has no column mapping;
     callers then treat renames as drop + add. The optional version pins the read
     to that commit, for the same reason get_row_fields pins."""
-    if version is None:
-        fields = _open(location).schema().fields
+    delta = (
+        _version_handle(location, version) if version is not None else _open(location)
+    )
+    return _column_ids_from_delta(delta)
+
+
+class DeltaReadSession:
+    """Run-scoped Delta metadata: one current handle, one handle per exact version,
+    and one history map. Version handles never cross versions; the current handle's
+    history is shared because delta-rs mislabels history on pinned handles."""
+
+    location: str
+
+    def __init__(self, location: str) -> None:
+        self.location = location
+        self._current_handle: DeltaTable | None = None
+        self._version_handles: dict[int, DeltaTable] = {}
+        self._commit_timestamps: dict[int, str] | None = None
+
+    def current(self) -> DeltaTable:
+        if self._current_handle is None:
+            self._current_handle = _open(self.location)
+        return self._current_handle
+
+    def at(self, version: int) -> DeltaTable:
+        if version not in self._version_handles:
+            self._version_handles[version] = _version_handle(self.location, version)
+        return self._version_handles[version]
+
+    def commit_timestamps(self) -> dict[int, str]:
+        if self._commit_timestamps is None:
+            self._commit_timestamps = {
+                int(cast("int", entry["version"])): _format_commit_timestamp(
+                    int(cast("int", entry["timestamp"]))
+                )
+                for entry in cast(
+                    "list[dict[str, object]]",
+                    cast("object", self.current().history()),
+                )
+            }
+        return self._commit_timestamps
+
+
+def get_schema(
+    location: str,
+    version: int | None = None,
+    session: DeltaReadSession | None = None,
+) -> tuple[list[RowField], dict[str, int]]:
+    """Row fields and column-mapping ids from ONE handle at the same pinned version.
+
+    The sync caches this pair per version for the run: schema splitting, envelope
+    construction and the final state read must agree, but must not reopen the same
+    snapshot once per consumer. A fresh handle is still constructed for every new
+    version -- version pinning remains the consistency boundary."""
+    if session is not None:
+        delta = session.at(version) if version is not None else session.current()
     else:
-        fields = _version_handle(location, version).schema().fields
-    ids: dict[str, int] = {}
-    for field in fields:
-        if field.metadata and "delta.columnMapping.id" in field.metadata:
-            ids[field.name] = int(cast("str", field.metadata["delta.columnMapping.id"]))
-    return ids
+        delta = (
+            _version_handle(location, version)
+            if version is not None
+            else _open(location)
+        )
+    return _row_fields_from_delta(delta, location), _column_ids_from_delta(delta)
 
 
 def _physical_rename_map(delta: DeltaTable) -> dict[str, str]:
@@ -2939,9 +3221,7 @@ def _version_handle(location: str, version: int) -> DeltaTable:
     on a version-pinned handle returns the full log with version fields offset
     by the pin -- per-version commit metadata must come from a current handle's
     history(), keyed by each entry's version field."""
-    return DeltaTable(
-        location, storage_options=_options(location), version=version
-    )
+    return DeltaTable(location, storage_options=_options(location), version=version)
 
 
 def _format_rows(
@@ -3171,6 +3451,8 @@ def read_changes(
     location: str,
     since_version: int,
     until_version: int | None = None,
+    session: DeltaReadSession | None = None,
+    snapshot: bool = False,
 ) -> list[CdfRow]:
     """Reconstructed CDF rows for the inclusive version range [since_version,
     until_version], ordered by `_commit_version`.
@@ -3224,11 +3506,16 @@ def read_changes(
     live in file paths, not in the files, so added-file reads would come back
     without them (partitioned DV tables read raw with the values injected --
     see the DV bullet)."""
-    end = until_version if until_version is not None else get_current_version(location)
+    session = session if session is not None else DeltaReadSession(location)
+    end = (
+        until_version
+        if until_version is not None
+        else get_current_version(location, session)
+    )
     if end < since_version:
         return []
 
-    delta = _open(location)
+    delta = session.current()
     features = (delta.protocol().writer_features or []) + (
         delta.protocol().reader_features or []
     )
@@ -3238,7 +3525,7 @@ def read_changes(
             f"{cfg.source_fqn} has deletion vectors enabled but the installed deltalake cannot read them (read support landed in deltalake 1.3, keep-mask padding in 1.6); upgrade deltalake"
         )
 
-    fields = get_row_fields(location)
+    fields = _row_fields_from_delta(delta, location)
     timestamp_columns = [
         name for name, connect_type, _ in fields if connect_type == ZONED_TIMESTAMP
     ]
@@ -3258,9 +3545,7 @@ def read_changes(
     if container and "@" in location:
         options = _options(location)
         if _vended_credential is not None:
-            azure = _VendedFileReader(
-                options["account_name"], options["sas_token"]
-            )
+            azure = _VendedFileReader(options["account_name"], options["sas_token"])
         else:
             azure = pafs.AzureFileSystem(
                 account_name=location.split("@")[1].split(".")[0],
@@ -3290,6 +3575,26 @@ def read_changes(
         root_path = root.split(".dfs.core.windows.net/", 1)[1].lstrip("/")
         log_dir = f"{container}/{root_path}/_delta_log"
 
+    if snapshot:
+        # Fresh-start initialization: emit the pinned CURRENT table contents as
+        # inserts, never reconstruct the TRUNCATE/overwrite commits that got it
+        # there. A previous million-row table therefore costs only its new rows
+        # on the wire, not a million CDC deletes. The caller still advances the
+        # watermark only after Kafka delivery succeeds.
+        commit_timestamp = session.commit_timestamps()[end]
+        snapshot_rows = _snapshot_rows(
+            session.at(end),
+            timestamp_columns,
+            key_columns,
+            azure,
+            container,
+            date_columns,
+        )
+        return [
+            _emit_row("insert", row, end, commit_timestamp)
+            for row in snapshot_rows.values()
+        ]
+
     # Deletion-vector keep-masks and typed partition values per version, fetched
     # lazily and cached: the post-image of version v and the pre-image of
     # version v+1 share one read.
@@ -3298,21 +3603,19 @@ def read_changes(
 
     def dv_masks_at(v: int) -> dict[str, list[bool]]:
         if v not in dv_cache:
-            dv_cache[v] = _dv_masks(_version_handle(location, v)) if v >= 0 else {}
+            dv_cache[v] = _dv_masks(session.at(v)) if v >= 0 else {}
         return dv_cache[v]
 
     def partition_values_at(v: int, paths: set[str]) -> dict[str, dict[str, object]]:
         if v not in pv_cache:
-            pv_cache[v] = (
-                _partition_values(_version_handle(location, v), root) if v >= 0 else {}
-            )
+            pv_cache[v] = _partition_values(session.at(v), root) if v >= 0 else {}
         all_values = pv_cache[v]
         wanted = {f"{root}/{path}" for path in paths}
         return {uri: values for uri, values in all_values.items() if uri in wanted}
 
     rows: list[CdfRow] = []
     if since_version > 0:
-        prev_files: set[str] = _file_paths(_version_handle(location, since_version - 1))
+        prev_files: set[str] = _file_paths(session.at(since_version - 1))
     else:
         prev_files = set()
     # Per-version commit timestamps from the log, read through a CURRENT (never
@@ -3323,15 +3626,7 @@ def read_changes(
     # pinned version's label -- so events from a multi-version read would all
     # carry one wrong timestamp instead of their own commit's. On the current
     # handle history() is correct, so the map is keyed by the real version.
-    commit_timestamps = {
-        int(cast("int", entry["version"])): _format_commit_timestamp(
-            int(cast("int", entry["timestamp"]))
-        )
-        # 1.7 stubs type history() as Iterator[dict[str, Any]]; object-bridge the cast
-        for entry in cast(
-            "list[dict[str, object]]", cast("object", _open(location).history())
-        )
-    }
+    commit_timestamps = session.commit_timestamps()
     # Full snapshots for the fallback diff (no Azure filesystem or partitioned
     # tables), materialized lazily: an append-only history never needs one, the
     # first rewrite scans its own v-1 once.
@@ -3339,7 +3634,7 @@ def read_changes(
 
     cur_files: set[str] = prev_files
     for version in range(since_version, end + 1):
-        delta = _version_handle(location, version)
+        delta = session.at(version)
         commit_timestamp = commit_timestamps[version]
 
         if dv_enabled and use_fast:
@@ -3468,7 +3763,7 @@ def read_changes(
         if prev_rows is None:
             prev_rows = (
                 _snapshot_rows(
-                    _version_handle(location, version - 1),
+                    session.at(version - 1),
                     timestamp_columns,
                     key_columns,
                     azure,
@@ -3501,6 +3796,7 @@ def read_changes(
 
     return rows
 ```
+
 
 ---
 
@@ -4216,6 +4512,7 @@ def build_sync_state(
     return PostgresSyncState(postgres, cfg.state_table)
 ```
 
+
 ---
 
 ## core/warehouse_meter.py
@@ -4264,6 +4561,7 @@ def snapshot() -> dict[str, float]:
             "statements": int(_STATE["statements"]),
         }
 ```
+
 
 ---
 
@@ -4950,6 +5248,3 @@ def build_avro_message(
         raise RuntimeError(f"Avro serialization returned None for {cfg.kafka_topic}")
     return key_bytes, value_bytes
 ```
-
----
-

@@ -730,6 +730,9 @@ services:
       - CONFIG_STORAGE_REPLICATION_FACTOR=1
       - OFFSET_STORAGE_REPLICATION_FACTOR=1
       - STATUS_STORAGE_REPLICATION_FACTOR=1
+      # Commit sink offsets promptly so rebuild readiness does not wait for the
+      # 60s default after the target rows have already arrived.
+      - OFFSET_FLUSH_INTERVAL_MS=1000
       - KAFKA_HEAP_OPTS=-Xms256m -Xmx640m
       # Lets a connector override its consumer's bootstrap/SASL settings.
       - CONNECT_CONNECTOR_CLIENT_CONFIG_OVERRIDE_POLICY=All
@@ -958,7 +961,7 @@ services:
   dagster-webserver:
     <<: *dagster-build
     entrypoint: ["/usr/local/bin/docker-entrypoint-dagster.sh"]
-    command: ["dagster-webserver", "-m", "orchestration.definitions", "--host", "0.0.0.0", "--port", "3000"]
+    command: ["dagster-webserver", "-m", "${DAGSTER_CODE_LOCATION:-orchestration.definitions}", "--host", "0.0.0.0", "--port", "3000"]
     ports:
       - "3000:3000"
     environment:
@@ -1051,7 +1054,7 @@ services:
   dagster-daemon:
     <<: *dagster-build
     entrypoint: ["/usr/local/bin/docker-entrypoint-dagster.sh"]
-    command: ["dagster-daemon", "run", "-m", "orchestration.definitions"]
+    command: ["dagster-daemon", "run", "-m", "${DAGSTER_CODE_LOCATION:-orchestration.definitions}"]
     environment:
       - DAGSTER_HOME=/workspace
       - PYTHONPATH=/workspace
@@ -1557,6 +1560,35 @@ services:
       - DATABRICKS_AZURE_TENANT_ID=${DATABRICKS_AZURE_TENANT_ID-}
       - DATABRICKS_AZURE_CLIENT_SECRET=${DATABRICKS_AZURE_CLIENT_SECRET-}
       - POSTGRES_PASSWORD=${POSTGRES_PASSWORD-}
+    volumes:
+      - "./starrocks/init_catalog.sh:/init_catalog.sh:ro"
+    command: sh /init_catalog.sh
+
+  # Reverse-ETL-only initialization: UC, RisingWave and Postgres catalogs, but
+  # no local Lakekeeper service/dependency (the sync state uses UC Iceberg REST).
+  # The full starrocks-init above remains unchanged for the casino/full demos.
+  starrocks-reverse-etl-init:
+    image: risingwave-test/starrocks-init:local
+    build:
+      context: .
+      dockerfile: Dockerfile.starrocks-init
+    container_name: starrocks-reverse-etl-init
+    restart: "no"
+    depends_on:
+      starrocks:
+        condition: service_healthy
+      starrocks-cn:
+        condition: service_healthy
+      minio-0:
+        condition: service_healthy
+    networks:
+      iceberg_net:
+    environment:
+      - DATABRICKS_AZURE_CLIENT_ID=27a78a40-69f4-40e0-9768-ba39d58a6a55
+      - DATABRICKS_AZURE_TENANT_ID=${DATABRICKS_AZURE_TENANT_ID-}
+      - DATABRICKS_AZURE_CLIENT_SECRET=${DATABRICKS_AZURE_CLIENT_SECRET-}
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD-}
+      - SKIP_LAKEKEEPER_CATALOG=1
     volumes:
       - "./starrocks/init_catalog.sh:/init_catalog.sh:ro"
     command: sh /init_catalog.sh

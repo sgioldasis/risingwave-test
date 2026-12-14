@@ -43,6 +43,18 @@ CREATE STORAGE VOLUME IF NOT EXISTS minio_default
 SET minio_default AS DEFAULT STORAGE VOLUME;
 SQL
 
+if [ "${SKIP_LAKEKEEPER_CATALOG:-0}" = "1" ]; then
+  echo "Tuning Routine Load scheduling for the reverse-ETL demo..."
+  # Defaults (10s scheduler + 15s consume) delayed Delta readiness. The 12s
+  # Kafka timeout was also tried and did not improve startup, so it stays at
+  # its default. Keep full-demo initialization unchanged; this branch runs
+  # only in starrocks-reverse-etl-init.
+  mysql -h starrocks -P 9030 -u root <<SQL
+ADMIN SET FRONTEND CONFIG ("routine_load_scheduler_interval_millisecond" = "1000");
+ADMIN SET FRONTEND CONFIG ("routine_load_task_consume_second" = "1");
+SQL
+fi
+
 echo "Creating external catalog databricks_uc..."
 # The heredoc is unquoted (<<SQL) so ${VAR} expands from the container environment.
 mysql -h starrocks -P 9030 -u root <<SQL
@@ -65,8 +77,9 @@ PROPERTIES (
 );
 SQL
 
-echo "Creating local Lakekeeper catalog (lakekeeper_local)..."
-mysql -h starrocks -P 9030 -u root <<SQL
+if [ "${SKIP_LAKEKEEPER_CATALOG:-0}" != "1" ]; then
+  echo "Creating local Lakekeeper catalog (lakekeeper_local)..."
+  mysql -h starrocks -P 9030 -u root <<SQL
 DROP CATALOG IF EXISTS lakekeeper_local;
 CREATE EXTERNAL CATALOG lakekeeper_local
 COMMENT "Local Lakekeeper REST catalog backed by MinIO"
@@ -82,6 +95,9 @@ PROPERTIES (
     "aws.s3.region"             = "us-east-1"
 );
 SQL
+else
+  echo "Skipping local Lakekeeper catalog (not used by reverse ETL)."
+fi
 
 echo "Creating RisingWave JDBC catalog (risingwave)..."
 mysql -h starrocks -P 9030 -u root <<SQL
@@ -164,5 +180,8 @@ echo "Raising planner optimize timeout for external-catalog queries..."
 mysql -h starrocks -P 9030 -u root -e "SET GLOBAL new_planner_optimize_timeout = 15000;"
 
 echo "Verifying catalogs..."
-mysql -h starrocks -P 9030 -u root -e "SHOW CATALOGS LIKE 'databricks_uc'; SHOW CATALOGS LIKE 'lakekeeper_local'; SHOW CATALOGS LIKE 'risingwave'; SHOW CATALOGS LIKE 'postgres_local';"
+mysql -h starrocks -P 9030 -u root -e "SHOW CATALOGS LIKE 'databricks_uc'; SHOW CATALOGS LIKE 'risingwave'; SHOW CATALOGS LIKE 'postgres_local';"
+if [ "${SKIP_LAKEKEEPER_CATALOG:-0}" != "1" ]; then
+  mysql -h starrocks -P 9030 -u root -e "SHOW CATALOGS LIKE 'lakekeeper_local';"
+fi
 echo "StarRocks init complete."

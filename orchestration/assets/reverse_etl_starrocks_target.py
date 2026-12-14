@@ -13,14 +13,14 @@ problem, and three lines do the work:
   timestamp logical type) and are cast to DATETIME with str_to_date — microseconds
   preserved, the source's `Z` offset fixed to UTC.
 
-The asset rebuilds rather than reconciles: the reset job cannot see StarRocks (it drops and
-recreates the Databricks source, the topic and the RisingWave/Postgres targets), so a target it
+The asset rebuilds rather than reconciles: reset recreates the topic and the
+RisingWave/Postgres targets but cannot see StarRocks, so a target it
 never touches would keep rows the source no longer has — a delete for them was consumed from the
 old topic and will never be re-emitted. Every materialization therefore drops the Routine Load
 and the table, recreates both, and starts the new load from the topic's beginning: replaying the
 topic through the PK table converges on the topic's full state, the same semantics as the
-RisingWave target (recreated with earliest-offset on every setup). The seed runs last in the
-setup job, so a fresh setup repopulates the table from the seed sync like every other target.
+RisingWave target (recreated with earliest-offset on every setup). In the demo the target
+runs BEFORE the snapshot sync, so the load's external Kafka setup overlaps snapshot production.
 """
 
 import json
@@ -382,11 +382,10 @@ def build_starrocks_target_asset(cfg: StarrocksTargetConfig):
                 if not partitions:
                     # No old job (a fresh start): pin offsets 0 for every partition of the
                     # topic, read live from Kafka. A fresh Routine Load without explicit
-                    # offsets starts at the topic's END — which pre-fold was harmless ("the
-                    # topic is empty at create time on the reset->setup shape"), but the
-                    # folded rebuild runs this step AFTER its sync has already produced the
-                    # seed events: starting at the end silently skipped them and the
-                    # serving table stayed empty forever (seen live 2026-12-13).
+                    # offsets starts at the topic's END, which can skip snapshot events
+                    # whether this target runs before or after the sync. Explicit zeroes
+                    # make the warm-start ordering safe: the load is waiting before the
+                    # sync produces, and its Kafka setup overlaps the snapshot read.
                     md = connections.kafka().admin_client().list_topics(timeout=15)
                     if cfg.kafka_topic in md.topics:
                         n = len(md.topics[cfg.kafka_topic].partitions)

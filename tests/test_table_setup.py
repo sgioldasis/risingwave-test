@@ -5,22 +5,34 @@ Runs through Dagster (materialize) with fake resources. Run from the repo root: 
 
 import dagster as dg
 
-from orchestration.assets import reverse_etl_connections as connections
 from orchestration.assets import reverse_etl_demo_assets as demo_assets
 from tests.fakes import bind_connections, error_text, make_config
 
 
-def run_setup(cfg, monkeypatch, resources, **options):
+def run_setup(cfg, monkeypatch, resources, run_config=None, **options):
     bind_connections(monkeypatch, resources(**options))
-    # the watermark baseline reads the source's schema through the vend path — stubbed
-    # here like the other tests stub it (test_drt, test_notebook_job): the schema read
-    # answers a fixed row-field list, and the library client's version probe (a real UC
-    # REST call otherwise) answers 7
-    from kaizen_dagster_reverse_etl.core.connections import DatabricksApi as LibraryDatabricks
+    return dg.materialize(
+        [demo_assets.build_table_setup_asset(cfg)],
+        run_config=run_config,
+        raise_on_error=False,
+    )
 
-    monkeypatch.setattr(connections, "source_schema", lambda databricks, token, cfg: ([("id", "int64", False)], {}))
-    monkeypatch.setattr(LibraryDatabricks, "table_version", lambda self, token, fqn: 7)
-    return dg.materialize([demo_assets.build_table_setup_asset(cfg)], raise_on_error=False)
+
+def source_metadata() -> dict:
+    return {"properties": {
+        "delta.enableChangeDataFeed": "true",
+        "delta.columnMapping.mode": "name",
+        "delta.enableDeletionVectors": "false",
+        "delta.enableIcebergCompatV2": "true",
+        "delta.universalFormat.enabledFormats": "iceberg",
+    }}
+
+
+def state_metadata() -> dict:
+    return {"properties": {
+        "delta.enableDeletionVectors": "false",
+        "delta.enableRowTracking": "false",
+    }}
 
 
 def creates(calls) -> list:
@@ -29,8 +41,8 @@ def creates(calls) -> list:
 
 def test_without_source_columns_an_existing_table_is_checked_not_created(calls, monkeypatch, resources):
     cfg = make_config(source_columns=())
-    assert run_setup(cfg, monkeypatch, resources).success
-    assert ("location", cfg.source_fqn) in calls
+    assert run_setup(cfg, monkeypatch, resources, metadata=source_metadata()).success
+    assert ("metadata", cfg.source_fqn) in calls
     assert not creates(calls)
 
 
@@ -56,3 +68,55 @@ def test_with_source_columns_the_table_is_created_if_absent(calls, monkeypatch, 
 def test_the_watermark_table_is_created_in_postgres(calls, monkeypatch, resources):
     assert run_setup(make_config(), monkeypatch, resources).success
     assert [c for c in calls if c[0] == "postgres" and "CREATE TABLE IF NOT EXISTS reverse_etl_sync_state" in c[1]]
+
+
+def test_rebuild_preserves_watermark_for_a_compatible_source(calls, monkeypatch, resources):
+    cfg = make_config()
+    run_config = {
+        "ops": {cfg.table_setup_asset: {"config": {"preserve_watermark": True}}}
+    }
+    assert run_setup(
+        cfg,
+        monkeypatch,
+        resources,
+        run_config=run_config,
+        metadata=source_metadata(),
+    ).success
+    assert not [
+        sql
+        for kind, sql in calls
+        if kind == "postgres" and "DELETE FROM reverse_etl_sync_state" in sql
+    ]
+
+
+def test_rebuild_clears_watermark_when_the_source_is_recreated(calls, monkeypatch, resources):
+    cfg = make_config(source_columns=("description STRING",))
+    run_config = {
+        "ops": {cfg.table_setup_asset: {"config": {"preserve_watermark": True}}}
+    }
+    assert run_setup(
+        cfg, monkeypatch, resources, run_config=run_config
+    ).success
+    assert [
+        sql
+        for kind, sql in calls
+        if kind == "postgres" and "DELETE FROM reverse_etl_sync_state" in sql
+    ]
+
+
+def test_compatible_source_and_iceberg_state_skip_all_warehouse_ddl(calls, monkeypatch, resources):
+    cfg = make_config(state_backend="iceberg")
+    metadata = {
+        cfg.source_fqn: source_metadata(),
+        cfg.state_fqn: state_metadata(),
+    }
+    assert run_setup(cfg, monkeypatch, resources, metadata_by_fqn=metadata).success
+    assert not [sql for kind, sql in calls if kind == "databricks"]
+
+
+def test_catalog_managed_blocks_a_delta_rs_source_but_not_its_state():
+    cfg = make_config(read_engine="delta_rss", uniform=False)
+    incompatible = source_metadata()
+    incompatible["properties"]["delta.feature.catalogManaged"] = "supported"
+    assert not demo_assets._source_matches(incompatible, cfg)
+    assert demo_assets._state_matches(state_metadata())

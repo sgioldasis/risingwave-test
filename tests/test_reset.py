@@ -1,11 +1,11 @@
-"""The reset teardown runs through Dagster (the reset_all asset) with fake resources. The watermark and the
-location cache are cleared BEFORE any Databricks call, so a failed drop cannot leave a stale watermark behind
-(the recreated source restarts at version 0).
+"""Reset clears downstream state and the watermark while preserving Databricks
+source/state tables for setup's compatibility validation.
 
 Run from the repo root:  .venv/bin/python -m pytest
 """
 
 import types
+from threading import Barrier
 
 import dagster as dg
 import psycopg2.errors
@@ -28,12 +28,27 @@ def watermark_delete_index(calls) -> int:
     return next(i for i, c in enumerate(calls) if c[0] == "postgres" and "DELETE FROM reverse_etl_sync_state" in c[1])
 
 
-def test_the_ops_run_in_dependency_order(calls, run_reset):
+def test_connector_precedes_cleanup_and_the_watermark_clear_is_last(calls, run_reset):
     assert run_reset(make_config()).success
-    # connector, RisingWave, Postgres table, Kafka, then the Databricks op (watermark delete first)
-    order = [kind for kind in kinds(calls) if kind in ("http", "risingwave", "postgres", "kafka", "databricks")]
-    assert order[0] == "http"
-    assert order.index("risingwave") < order.index("postgres") < order.index("kafka") < order.index("databricks")
+    watermark = watermark_delete_index(calls)
+    downstream = [
+        index
+        for index, (kind, _) in enumerate(calls[:watermark])
+        if kind in ("http", "risingwave", "postgres", "kafka")
+    ]
+    assert calls[0][0] == "http"
+    assert watermark > max(downstream)
+
+
+def test_independent_cleanup_branches_overlap(calls, run_reset, monkeypatch):
+    barrier = Barrier(2)
+
+    def wait_for_the_other_branch(cfg, log):
+        barrier.wait(timeout=2)
+
+    monkeypatch.setattr(reset_module, "_delete_kafka_topic_and_group", wait_for_the_other_branch)
+    monkeypatch.setattr(reset_module, "_drop_risingwave_table", wait_for_the_other_branch)
+    assert run_reset(make_config()).success
 
 
 def test_the_registry_subjects_are_not_deleted_for_json(calls, run_reset):
@@ -41,45 +56,80 @@ def test_the_registry_subjects_are_not_deleted_for_json(calls, run_reset):
     assert not [c for c in calls if c[0] == "http" and "/subjects/" in c[1]]
 
 
-def test_the_registry_subjects_are_deleted_for_avro_before_the_databricks_drops(calls, run_reset):
+def test_the_registry_subjects_are_deleted_for_avro_before_the_watermark_clear(calls, run_reset):
     cfg = make_config(encoding="avro", schema_registry_url="http://registry.invalid")
     assert run_reset(cfg).success
     subject_calls = [i for i, c in enumerate(calls) if c[0] == "http" and "/subjects/" in c[1]]
-    assert len(subject_calls) == 4  # key and value, soft then permanent
-    assert max(subject_calls) < kinds(calls).index("databricks")
+    assert len(subject_calls) == 4
+    assert max(subject_calls) < watermark_delete_index(calls)
 
 
-def test_watermark_and_cache_are_cleared_before_the_first_databricks_call(calls, run_reset):
+def test_watermark_is_cleared_before_the_location_cache(calls, run_reset):
     assert run_reset(make_config()).success
-    order = kinds(calls)
-    assert watermark_delete_index(calls) < order.index("databricks")
-    assert order.index("cache") < order.index("databricks")
+    assert watermark_delete_index(calls) < kinds(calls).index("cache")
 
 
-def test_both_databricks_tables_are_dropped_on_success(calls, run_reset):
+def test_rebuild_reset_defers_watermark_clear_but_clears_location_cache(
+    calls, resources, monkeypatch
+):
     cfg = make_config()
-    run_reset(cfg)
-    drops = [sql for kind, sql in calls if kind == "databricks"]
-    assert drops == [f"DROP TABLE IF EXISTS {cfg.source_fqn}", f"DROP TABLE IF EXISTS {cfg.state_fqn}"]
+    bind_connections(monkeypatch, resources())
+    result = dg.materialize(
+        [reset_module.build_reset_asset(cfg)],
+        run_config={
+            "ops": {
+                reset_module.reset_all_asset_name(cfg): {
+                    "config": {"preserve_watermark": True}
+                }
+            }
+        },
+        raise_on_error=False,
+    )
+    assert result.success
+    assert not [
+        sql
+        for kind, sql in calls
+        if kind == "postgres" and "DELETE FROM reverse_etl_sync_state" in sql
+    ]
+    assert "cache" in kinds(calls)
+
+
+def test_source_and_state_tables_are_never_dropped_by_reset(calls, run_reset):
+    cfg = make_config()
+    assert run_reset(cfg).success
+    assert not [sql for kind, sql in calls if kind == "databricks" and "DROP TABLE" in sql]
+
+
+def test_table_state_is_cleared_without_dropping_the_source(calls, run_reset, monkeypatch):
+    cfg = make_config(state_backend="iceberg")
+    cleared = []
+    monkeypatch.setattr(
+        reset_module,
+        "build_sync_state",
+        lambda *args: types.SimpleNamespace(clear=lambda sync: cleared.append(sync)),
+    )
+    assert run_reset(cfg).success
+    assert cleared == [cfg.sync_name]
+    assert not [sql for kind, sql in calls if kind == "databricks" and "DROP TABLE" in sql]
+
+
+def test_a_state_clear_failure_does_not_drop_the_source(calls, run_reset, monkeypatch):
+    cfg = make_config(state_backend="iceberg")
+    monkeypatch.setattr(
+        reset_module,
+        "build_sync_state",
+        lambda *args: types.SimpleNamespace(
+            clear=lambda sync: (_ for _ in ()).throw(RuntimeError("missing state"))
+        ),
+    )
+    assert run_reset(cfg).success
+    assert not [sql for kind, sql in calls if kind == "databricks"]
 
 
 def test_an_existing_table_sync_keeps_its_source(calls, run_reset):
-    """source_columns unset: the source was created outside the demo and its setup only
-    verifies it, so the reset drops just the state table — dropping the source would brick
-    the sync until a manual CTAS brings it back (bit us live with the company sync)."""
     cfg = make_config(source_columns=())
-    run_reset(cfg)
-    drops = [sql for kind, sql in calls if kind == "databricks"]
-    assert drops == [f"DROP TABLE IF EXISTS {cfg.state_fqn}"]
-
-
-def test_a_failed_drop_still_leaves_the_watermark_cleared_and_fails_the_run(calls, run_reset):
-    result = run_reset(make_config(), sql_error=RuntimeError("PERMISSION_DENIED: does not have MANAGE"))
-    assert not result.success
-    assert "MANAGE" in error_text(result)
-    watermark_delete_index(calls)  # raises StopIteration if the watermark was not cleared
-    assert "cache" in kinds(calls)
-    assert kinds(calls).count("databricks") == 1  # stopped at the first failing drop
+    assert run_reset(cfg).success
+    assert not [sql for kind, sql in calls if kind == "databricks"]
 
 
 def test_the_guard_refuses_a_name_outside_the_allowlist(calls, run_reset):
@@ -203,6 +253,31 @@ class TestTopic:
         assert run_with(cfg, kafka=FakeKafka(calls, admin=admin)).success
         assert admin.deleted == [cfg.kafka_topic] and admin.topics == {"another_topic"}
 
+    def test_topic_disappearance_is_rechecked_after_one_second(self, monkeypatch):
+        cfg = make_config()
+        admin = FakeAdmin(topics={cfg.kafka_topic}, topics_linger=True)
+        original_list_topics = admin.list_topics
+        list_calls = 0
+
+        def list_topics(timeout=0):
+            nonlocal list_calls
+            list_calls += 1
+            if list_calls == 3:
+                admin.topics = set()
+            return original_list_topics(timeout)
+
+        sleeps = []
+        monkeypatch.setattr(admin, "list_topics", list_topics)
+        monkeypatch.setattr(
+            reset_module.connections,
+            "kafka",
+            lambda: types.SimpleNamespace(admin_client=lambda: admin),
+        )
+        monkeypatch.setattr(reset_module.time, "sleep", sleeps.append)
+        log = types.SimpleNamespace(info=lambda message: None)
+        reset_module._delete_kafka_topic_and_group(cfg, log)
+        assert sleeps == [1]
+
     def test_a_topic_that_is_not_there_is_not_deleted(self, run_with, calls):
         admin = FakeAdmin(topics={"another_topic"})
         assert run_with(make_config(), kafka=FakeKafka(calls, admin=admin)).success
@@ -248,6 +323,7 @@ class TestWatermarkTable:
         assert any(s.startswith("DELETE FROM reverse_etl_sync_state WHERE sync_name") for s in database.statements)
         assert database.rollbacks == 0 and database.commits == 2  # the watermark delete, then the Postgres table drop
 
-    def test_the_databricks_drops_still_happen_after_a_missing_watermark_table(self, run_with, calls):
-        run_with(make_config(), postgres=WatermarkPostgres(watermark_table_exists=False))
-        assert kinds(calls).count("databricks") == 2
+    def test_a_missing_watermark_table_still_preserves_databricks_tables(self, run_with, calls):
+        assert run_with(make_config(), postgres=WatermarkPostgres(watermark_table_exists=False)).success
+        assert "databricks" not in kinds(calls)
+        assert "cache" in kinds(calls)

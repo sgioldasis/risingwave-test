@@ -13,9 +13,9 @@ reset_name_prefixes allowlist and reset_schema.
 """
 
 import time
+from concurrent.futures import ThreadPoolExecutor
 
-from .databricks_cost_meter import reset as meter_reset
-from dagster import AssetExecutionContext, AssetKey, asset
+from dagster import AssetExecutionContext, Field, asset
 
 from . import reverse_etl_connections as connections
 from .reverse_etl_config import ReverseEtlSyncConfig
@@ -45,9 +45,8 @@ def _assert_reset_allowed(cfg: ReverseEtlSyncConfig) -> None:
         )
 
 
-# The six teardown bodies, as plain functions: the op-based reset job (the UI's
-# Reset button) and the reset_all asset (the rebuild job's first step) share them
-# so the two shapes cannot drift. Each takes the config and a dagster logger.
+# Connector deletion stays first and watermark clearing last. The independent
+# cleanup branches between them can overlap. Each takes the config and a logger.
 
 
 def _reset_connector(cfg: ReverseEtlSyncConfig, log) -> None:
@@ -112,7 +111,7 @@ def _delete_kafka_topic_and_group(cfg: ReverseEtlSyncConfig, log) -> None:
     while topic in admin.list_topics(timeout=20).topics:
         if time.monotonic() > deadline:
             raise RuntimeError(f"Topic {topic} still listed after 90s")
-        time.sleep(3)
+        time.sleep(1)
     log.info(f"Topic {topic} is gone")
 
 
@@ -131,48 +130,24 @@ def _delete_registry_subjects(cfg: ReverseEtlSyncConfig, log) -> None:
                 raise RuntimeError(f"Deleting subject {subject} failed ({resp.status_code}): {resp.text[:500]}")
 
 
-def _drop_databricks_tables(cfg: ReverseEtlSyncConfig, log) -> None:
+def _reset_databricks_state(
+    cfg: ReverseEtlSyncConfig, log, clear_watermark: bool = True
+) -> None:
     postgres, databricks = connections.state_postgres(), connections.databricks()
-    # Cleared FIRST, before any Databricks call: the drops below can fail (for example a
-    # source table the service principal does not own), and a watermark left behind by a
-    # failed reset stalls the next sync silently once the source is recreated at version 0
-    # (docs/poc/REVERSE_ETL_EXISTING_TABLE.md, "The drop+recreate trap"). A watermark cleared
-    # while the source survives only makes the next sync backfill, which upserts by key.
-    # The state table lives in Postgres for the SQL backends (reverse_etl_sync_state);
-    # for the delta backend cfg.state_fqn IS the live UC state table (its DROP below is
-    # the teardown, and setup recreates it). For the SQL backends the DROP is legacy
-    # cleanup for state tables created before the move.
-    # The Postgres state table is SHARED by every sync (keyed by sync_name),
-    # so a reset must delete only this sync's rows — dropping the table
-    # would wipe every other sync's watermark too (bit us live: a delta
-    # reset erased the avro rows).
-    try:
-        log.info(build_sync_state(cfg, postgres, databricks).clear(cfg.sync_name))
-    except RuntimeError as error:
-        # A reset may run before the state table ever existed (first setup, or the delta
-        # backend's UC lookup failing on an unregistered table): nothing to clear is the
-        # expected outcome then, not a failure. The SQL backends' clear() already
-        # tolerate a missing store internally; only the delta lookup can raise here.
-        log.info(f"State clear skipped: {str(error).splitlines()[0]}")
-    # Dropping + recreating moves the managed tables to new storage locations,
-    # so any cached location now points at the DEAD tables — a sync right
-    # after this reset would pre-check "no new commits" against them (a green
-    # no-op that silently skips everything until the cache expires). The
-    # cache file lives in dagster_storage, shared with the sync's run workers.
+    # Source and state tables are preserved for setup's compatibility checks.
+    # Standalone teardown clears the cursor. Rebuild defers it: compatible
+    # sources keep the old cursor until delivery; recreated sources clear it in
+    # table_setup before their version reset can reach the sync.
+    if clear_watermark:
+        try:
+            log.info(build_sync_state(cfg, postgres, databricks).clear(cfg.sync_name))
+        except RuntimeError as error:
+            log.info(f"State clear skipped: {str(error).splitlines()[0]}")
+    else:
+        log.info("Watermark clear deferred to source compatibility validation")
+    # A later validator may recreate an incompatible table, moving its location.
     databricks.clear_location_cache()
-    log.info("Cleared the sync's location cache (the tables are about to move)")
-    databricks.require_env()
-    token = databricks.token()
-    meter_reset()
-    # An existing-table sync (source_columns unset) has a source the demo did not create
-    # and its setup only verifies — dropping it here would brick the sync until a manual
-    # CTAS brings it back (bit us live: the company reset dropped the source its setup
-    # cannot recreate). Such a reset tears down everything around the source and leaves
-    # the source itself.
-    tables = (cfg.source_fqn, cfg.state_fqn) if cfg.source_columns else (cfg.state_fqn,)
-    for table in tables:
-        databricks.run_sql(token, f"DROP TABLE IF EXISTS {table}")
-        log.info(f"Dropped {table} (if it existed)")
+    log.info("Cleared the sync's location cache before table validation")
 
 
 def reset_all_asset_name(cfg: ReverseEtlSyncConfig) -> str:
@@ -183,27 +158,40 @@ def reset_all_asset_name(cfg: ReverseEtlSyncConfig) -> str:
 
 def build_reset_asset(cfg: ReverseEtlSyncConfig):
     """The whole teardown as ONE asset: the rebuild job selects this ahead of the setup
-    selection, and table_setup's dep on it enforces the ordering in the graph. The
-    op-based reset job (the UI's Reset button) keeps its own shape — same functions,
-    separate run."""
+    selection, and table_setup's dep on it enforces the ordering in the graph. Materialize
+    it alone for teardown without rebuilding."""
 
     @asset(
         name=reset_all_asset_name(cfg),
         group_name=cfg.group_name,
+        config_schema={
+            "preserve_watermark": Field(bool, is_required=False, default_value=False)
+        },
         description=(
             f"Tear down {cfg.sync_name}'s connector, RisingWave/Postgres tables, Kafka topic "
-            "and group, registry subjects (Avro) and Databricks tables — the reset job's "
-            "sequence as one step, ahead of the setup chain in the rebuild job."
+            "and group, registry subjects (Avro) and watermark. Source/state tables are "
+            "validated by setup and preserved when compatible."
         ),
     )
     def reset_all(context: AssetExecutionContext) -> None:
         _assert_reset_allowed(cfg)
         _reset_connector(cfg, context.log)
-        _drop_risingwave_table(cfg, context.log)
-        _drop_postgres_table(cfg, context.log)
-        _delete_kafka_topic_and_group(cfg, context.log)
-        if cfg.encoding == "avro":
-            _delete_registry_subjects(cfg, context.log)
-        _drop_databricks_tables(cfg, context.log)
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            cleanups = [
+                pool.submit(_delete_kafka_topic_and_group, cfg, context.log),
+                pool.submit(_drop_risingwave_table, cfg, context.log),
+                pool.submit(_drop_postgres_table, cfg, context.log),
+            ]
+            if cfg.encoding == "avro":
+                cleanups.append(pool.submit(_delete_registry_subjects, cfg, context.log))
+            # Do not clear the watermark unless every downstream cleanup lands.
+            # A failed reset is then safe to retry without losing the old cursor.
+            for cleanup in cleanups:
+                cleanup.result()
+        op_config = context.op_execution_context.op_config or {}
+        preserve_watermark = bool(op_config.get("preserve_watermark", False))
+        _reset_databricks_state(
+            cfg, context.log, clear_watermark=not preserve_watermark
+        )
 
     return reset_all

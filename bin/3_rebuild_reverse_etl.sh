@@ -71,7 +71,7 @@ def run(job):
         )["runOrError"]
         if info["status"] in ("SUCCESS", "FAILURE", "CANCELED"):
             return info["status"], info["endTime"] - info["startTime"], run_id
-        time.sleep(2)
+        time.sleep(0.25)
 
 
 results = {}

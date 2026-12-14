@@ -28,9 +28,9 @@ jobs; that is the PoC's business, not the component's.
 - **Keeps the watermark** and the last-seen schema in the sync's state — one append-only row per
   run that moved. A failed run moves nothing, so the next run replays the same versions — upsert
   your targets by the key column and a replay is safe. The state lives behind a small backend
-  interface (`orchestration/assets/reverse_etl_state.py`): Delta by default (the demo's choice —
-  one UC-named Delta table per sync), or Postgres or a local DuckDB file for other deployments
-  (see The watermark state below).
+  interface (`orchestration/assets/reverse_etl_state.py`): Delta is the library fallback,
+  while the risingwave-test demo explicitly selects UC Iceberg over vended credentials.
+  Postgres and a local DuckDB file are also supported (see The watermark state below).
 
 ## What you provide
 
@@ -39,11 +39,11 @@ jobs; that is the PoC's business, not the component's.
 | A Delta table in Unity Catalog | must exist. The component never creates or alters it |
 | A key column | identifies a row downstream. One column — see Limits |
 | A Kafka topic | must exist before the first sync. The sync checks and fails fast otherwise; it never creates one |
-| The watermark state | with the default `state_backend: delta`: the sync's own UC Delta table `{catalog}.{schema}.reverse_etl_<name>_state` — created once by one Databricks warehouse statement (DDL below), then read and written by delta-rs over ADLS with zero warehouse compute; a registered-but-empty table fails the first sync with the fix in the error. With `postgres` or `duckdb`: the shared Postgres table (DDL below) or a local file created on first run |
+| The watermark state | with the library's fallback `state_backend: delta`: the sync's own UC Delta table `{catalog}.{schema}.reverse_etl_<name>_state` — created once by one Databricks warehouse statement (DDL below), then read and written by delta-rs over ADLS with zero warehouse compute; a registered-but-empty table fails the first sync with the fix in the error. `iceberg` instead uses a UC Iceberg table through PyIceberg with vended credentials (the risingwave-test demo's choice); `postgres` and `duckdb` use the shared Postgres table or a local file |
 | A schema registry | only for `encoding: avro` |
 | The environment | no Dagster resources — the components declare none. Connections come from env-fed functions (`reverse_etl_connections.py`), read at call time; see **The env contract** below and the full table in that module's docstring |
 
-The delta backend's table — the demo default. The setup asset runs this as one Databricks warehouse
+The delta backend's table — the library fallback. The setup asset runs this as one Databricks warehouse
 statement (managed UC tables cannot be created from outside); both TBLPROPERTIES switch off Databricks
 defaults that delta-rs can neither read nor write:
 
@@ -97,16 +97,16 @@ Optional (each has a derivation — see the naming policy in **Releasing to a te
 | `group_name` | `reverse_etl_<name>` | the asset's Dagster group |
 | `sync_asset` | `reverse_etl_<name>_to_kafka` | the asset's name |
 | `deps` | none | upstream asset keys, so the sync can be ordered after your own pipeline's assets |
-| `state_table` | `reverse_etl_<name>_state` (delta) / `reverse_etl_sync_state` (postgres) | the state table's name. delta: the sync's own UC table — `state_catalog`/`state_schema` inherit the source's when unset. postgres: the shared table; one per sync is possible, each must exist |
+| `state_table` | `reverse_etl_<name>_state` (delta/iceberg) / `reverse_etl_sync_state` (postgres) | the state table's name. delta: the sync's own UC Delta table; iceberg: its UC Iceberg table — `state_catalog`/`state_schema` inherit the source's when unset. postgres: the shared table; one per sync is possible, each must exist |
 | `state_path` | — | DuckDB backend only: the state file's path, required |
 
 ## The watermark state
 
-All three backends keep the same thing — one append-only row per run that moved the
+All four backends keep the same thing — one append-only row per run that moved the
 watermark, freshest row wins, a failed run writes nothing — so replay semantics
 are identical; only the storage differs.
 
-- **`delta`** (default; the demo's choice since 2026-11-05): the sync's own UC
+- **`delta`** (library fallback): the sync's own UC
   Delta table `{catalog}.{schema}.reverse_etl_<name>_state` (override `state_table`,
   `state_catalog`, `state_schema`). Setup creates it with one Databricks warehouse
   statement — the sync's own path never touches compute: delta-rs resolves the UC
@@ -114,6 +114,11 @@ are identical; only the storage differs.
   scans. The two default-on table features are disabled (DDL under What you
   provide) because delta-rs cannot read or write them; every run checks the table
   before it starts.
+- **`iceberg`** (the risingwave-test demo's explicit selection for all five syncs): a UC
+  Iceberg table at the same per-sync name. PyIceberg reads and writes it through the UC
+  Iceberg REST catalog with short-lived vended credentials, so no direct storage identity
+  is presented. Setup creates it with warehouse statements and drops `catalogManaged` to
+  permit external writes.
 - **`postgres`**: the shared table `reverse_etl_sync_state`, keyed by
   `sync_name`, DDL under What you provide. Set `state_table` to give a sync its
   own table.
@@ -143,7 +148,7 @@ attributes:
   schema_name: my_schema
   source_table: dim_company
   key_column: company_id
-  state_backend: delta
+  state_backend: delta             # the library fallback; the risingwave-test demo selects iceberg
   kafka_topic: company_changes_cdc   # a topic your platform owns: override + create_topic: false
   create_topic: false
 ```
@@ -188,11 +193,15 @@ attributes:
     sync_name: reverse_etl_company
     source_table: reverse_etl_company_source
     state_table: reverse_etl_company_state
+    state_schema: sr_poc_vented_test2
+    state_backend: iceberg
+    read_engine: databricks_sql
     kafka_topic: reverse_etl_company_topic
     catalog: de_dev
-    schema_name: sr_poc_external
+    schema_name: sr_poc_vented_test2
     key_column: Company_ID
-    encoding: avro
+    encoding: json
+    propagate_drops: false
   targets:
     connector_name: reverse_etl_company_sink
     postgres_table: reverse_etl_company_target
@@ -249,8 +258,8 @@ attributes:
   schema_name: their_schema
   source_table: dim_company        # must already exist; never created by the component
   key_column: Company_ID           # required, no default outside the demo
-  state_backend: delta             # or postgres or duckdb — required: the author's decision, not a default
-                                   # (the demo default is delta since 2026-11-05)
+  state_backend: delta             # or iceberg, postgres or duckdb — the library fallback is delta
+                                   # (the risingwave-test demo explicitly selects iceberg)
 ```
 
 Each target is its own component, so a team takes only what it wants — the presence of a

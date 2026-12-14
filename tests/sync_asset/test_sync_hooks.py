@@ -12,6 +12,7 @@ import pytest
 
 from kaizen_dagster_reverse_etl.components.cdf_sync import sync as cdf_setup
 from orchestration.assets.reverse_etl_demo_hooks import DemoSyncHooks
+from orchestration.assets import reverse_etl_demo_hooks as demo_hooks
 import json
 
 import dagster as dg
@@ -120,6 +121,55 @@ class TestOrdering:
         assert len(hooks.after_schemas) == 1
 
 
+class TestTargetMetadataCaching:
+    @pytest.mark.usefixtures("one_version_per_chunk")
+    def test_unchanged_chunks_inspect_a_target_once_per_run(self, sync, source, calls):
+        source.create(row(1, "a"))
+        sync()
+        source.insert(row(2, "b"))
+        source.insert(row(3, "c"))
+        hooks = DemoSyncHooks()
+        start = len(calls)
+        result, _, _ = sync(hooks=hooks)
+        assert result.success
+        queries = [
+            detail for kind, detail in calls[start:]
+            if kind == "risingwave" and detail.startswith("SELECT column_name, data_type FROM information_schema.columns")
+        ]
+        assert len(queries) == 1  # two event-bearing chunks, one unchanged target check
+
+        # The same hooks object can serve another run in-process: its first chunk
+        # must inspect again because the target may have changed between runs.
+        source.insert(row(4, "d"))
+        start = len(calls)
+        result, _, _ = sync(hooks=hooks)
+        assert result.success
+        queries = [
+            detail for kind, detail in calls[start:]
+            if kind == "risingwave" and detail.startswith("SELECT column_name, data_type FROM information_schema.columns")
+        ]
+        assert len(queries) == 1
+
+    @pytest.mark.usefixtures("one_version_per_chunk")
+    def test_a_new_schema_invalidates_the_target_check_before_its_messages(self, sync, source, calls):
+        source.create(row(1, "a"))
+        sync()
+        source.insert(row(2, "b"))
+        source.insert_with_new_column(
+            "email", {"id": 3, "name": "c", "born": None, "email": "c@example.com"}
+        )
+        start = len(calls)
+        result, _, _ = sync(hooks=DemoSyncHooks())
+        assert result.success
+        later = calls[start:]
+        queries = [
+            detail for kind, detail in later
+            if kind == "risingwave" and detail.startswith("SELECT column_name, data_type FROM information_schema.columns")
+        ]
+        assert len(queries) == 2  # old schema, then the chunk carrying email
+        assert any(kind == "risingwave" and "ADD COLUMN" in detail and "email" in detail for kind, detail in later)
+
+
 class TestWhatHooksReceive:
     def test_after_delivery_gets_the_final_schema_the_previous_state_and_the_event_era_schema(
         self, sync, source, calls
@@ -134,6 +184,21 @@ class TestWhatHooksReceive:
         assert [field[0] for field in schema["event_row_fields"]] == ["id", "name", "born"]
         assert schema["event_fields_version"] is not None
         assert schema["source_location"] == source.location
+
+
+    def test_matching_event_and_final_schemas_skip_the_extra_delta_id_read(
+        self, sync, source, monkeypatch
+    ):
+        source.create(row(1, "a"))
+        monkeypatch.setattr(
+            demo_hooks,
+            "get_column_ids",
+            lambda *args, **kwargs: (_ for _ in ()).throw(
+                AssertionError("an unchanged schema must not reopen the Delta table")
+            ),
+        )
+        result, _, _ = sync(hooks=DemoSyncHooks())
+        assert result.success
 
 
 class TestWhatHooksReturn:

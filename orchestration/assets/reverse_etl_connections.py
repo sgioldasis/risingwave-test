@@ -165,6 +165,9 @@ class DatabricksApi:
 
         return _run_sql(token, statement)
 
+    def table_metadata(self, token: str, cfg, fqn: str) -> dict:
+        return self._api().table_metadata(token, fqn)
+
     def table_location(self, token: str, cfg, fqn: str) -> str:
         return self._api().table_location(token, fqn)
 
@@ -233,7 +236,9 @@ def databricks() -> DatabricksApi:
     return DatabricksApi()
 
 
-def source_schema(databricks: DatabricksApi, token: str, cfg) -> tuple:
+def source_schema(
+    databricks: DatabricksApi, token: str, cfg, include_column_ids: bool = True
+) -> tuple:
     """The source's (name, connect type, nullable) fields AND their columnMapping ids, read
     the way the sync reads them: on `databricks_sql` the warehouse's information_schema
     serves the schema (the SP has no blob access on the vendable UC storage — a delta-rs
@@ -259,15 +264,19 @@ def source_schema(databricks: DatabricksApi, token: str, cfg) -> tuple:
     )
     try:
         fields = delta_reader.get_row_fields(credential["location"])
-        ids = delta_reader.get_column_ids(credential["location"])
+        ids = (
+            delta_reader.get_column_ids(credential["location"])
+            if include_column_ids
+            else {}
+        )
         return fields, ids
     finally:
         delta_reader.set_vended_credential(None)   # the SAS must not leak into later reads
 
 
 def source_row_fields(databricks: DatabricksApi, token: str, cfg) -> list:
-    """The source's fields (see source_schema, which also returns the columnMapping ids)."""
-    fields, _ = source_schema(databricks, token, cfg)
+    """The source's fields without the second Delta read for columnMapping IDs."""
+    fields, _ = source_schema(databricks, token, cfg, include_column_ids=False)
     return fields
 
 

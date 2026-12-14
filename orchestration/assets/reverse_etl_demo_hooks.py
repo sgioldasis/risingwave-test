@@ -153,19 +153,35 @@ class DemoSyncHooks(SyncHooks):
     propagation to both targets, the sink restart that goes with it, and the Databricks cost
     meter (reset at run start, surfaced as run metadata after delivery)."""
 
+    def __init__(self):
+        # Latest source schema successfully checked against each target IN THIS RUN.
+        # before_produce still fires for every event-bearing chunk; unchanged chunks
+        # just skip another connection + information_schema round-trip. run_start
+        # resets the cache, so a rebuilt/externally altered target is always checked
+        # on the next run's first chunk.
+        self._target_schema_cache: dict[str, tuple[RowField, ...]] = {}
+
     def run_start(self, context: AssetExecutionContext, cfg: ReverseEtlSyncConfig) -> dict:
+        self._target_schema_cache.clear()
         meter_reset()
         return {}
 
     def before_produce(self, context: AssetExecutionContext, cfg: ReverseEtlSyncConfig, row_fields: list[RowField]) -> dict:
         result: dict = {"risingwave_columns_added": [], "starrocks_columns_added": []}
+        schema_key = tuple(row_fields)
         if "risingwave" in cfg.targets:
-            added = add_missing_columns(
-                connections.risingwave(),
-                connections.registry(),
-                risingwave_target_config(cfg.targets_config(), source_fqn=cfg.source_fqn),
-                row_fields,
-            )
+            if self._target_schema_cache.get("risingwave") == schema_key:
+                added = []
+            else:
+                added = add_missing_columns(
+                    connections.risingwave(),
+                    connections.registry(),
+                    risingwave_target_config(cfg.targets_config(), source_fqn=cfg.source_fqn),
+                    row_fields,
+                )
+                # Cache only after a successful check: a failed ALTER/registration
+                # must be retried by the replay, never hidden by a remembered schema.
+                self._target_schema_cache["risingwave"] = schema_key
             if added:
                 context.log.info(f"Added column(s) to the RisingWave table: {added}")
             result["risingwave_columns_added"] = added
@@ -174,11 +190,15 @@ class DemoSyncHooks(SyncHooks):
             # the load's mapping must know it) before the first message that uses it. The
             # rebuilt load replays the topic's beginning, so events consumed before the field
             # was known land after all.
-            added = add_missing_columns_to_starrocks(
-                connections.starrocks(),
-                starrocks_target_config(cfg.targets_config(), source_fqn=cfg.source_fqn),
-                row_fields,
-            )
+            if self._target_schema_cache.get("starrocks") == schema_key:
+                added = []
+            else:
+                added = add_missing_columns_to_starrocks(
+                    connections.starrocks(),
+                    starrocks_target_config(cfg.targets_config(), source_fqn=cfg.source_fqn),
+                    row_fields,
+                )
+                self._target_schema_cache["starrocks"] = schema_key
             if added:
                 context.log.info(f"Added column(s) to the StarRocks table: {added}")
             result["starrocks_columns_added"] = added
@@ -218,7 +238,12 @@ class DemoSyncHooks(SyncHooks):
         )
         columns_dropped = schema_changes["dropped"]
         columns_renamed = schema_changes["renamed"]
-        if schema["event_row_fields"] is not None:
+        if (
+            schema["event_row_fields"] is not None
+            and schema["event_row_fields"] != schema["row_fields"]
+        ):
+            # Equal event/final schemas make this whole pass a no-op. Skip its
+            # Delta ID lookup: it reopens the table on every ordinary sync.
             # The targets were fed events under the EVENT-era schema. Anything changing between that
             # schema and the final one -- a RENAME or DROP landing inside the unsynced window, after
             # the last data event -- is invisible to the last_schema diff (the state predates those

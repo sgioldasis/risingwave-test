@@ -216,14 +216,21 @@ MUTATIONS = [
     Mutation("component", "make_change built without source columns", f"{ASSETS}/reverse_etl_defs.py", "build_change_asset(cfg) if cfg.source_columns else None", "build_change_asset(cfg)", "tests/components"),
     # --- the core signature: no resources (the env contract), the demo wires its deps in ---
     # --- the target selection (plan section 12, option A): each gate is pinned by a selection's exact asset set ---
-    Mutation("targets", "the RisingWave target is built anyway", f"{ASSETS}/reverse_etl_defs.py", '*([build_risingwave_table_asset(risingwave_target_config(cfg, source_fqn))] if "risingwave" in cfg.targets else []),', "*([build_risingwave_table_asset(risingwave_target_config(cfg, source_fqn))]),", "tests/components"),
+    Mutation("targets", "the RisingWave target is built anyway", f"{ASSETS}/reverse_etl_defs.py", '*([build_risingwave_table_asset(risingwave_cfg)] if risingwave_cfg is not None else []),', '*([build_risingwave_table_asset(risingwave_cfg)]),', "tests/components"),
+    Mutation("targets", "RisingWave ingestion waits for the snapshot", f"{ASSETS}/reverse_etl_defs.py", '            risingwave_deps=(cfg.topic_asset, cfg.table_setup_asset),', '            risingwave_deps=None,', "tests/components/cdf_demo/test_cdf_demo_defs.py"),
+    Mutation("targets", "the snapshot no longer waits for RisingWave CREATE", f"{ASSETS}/reverse_etl_defs.py", '+ ([AssetKey(cfg.risingwave_asset)] if "risingwave" in cfg.targets else [])', '+ ([AssetKey(cfg.risingwave_asset)] if False else [])', "tests/components/cdf_demo/test_cdf_demo_defs.py"),
+    Mutation("targets", "JDBC ingestion waits for the snapshot", f"{ASSETS}/reverse_etl_defs.py", '            postgres_deps=(cfg.topic_asset, cfg.table_setup_asset),', '            postgres_deps=None,', "tests/components/cdf_demo/test_cdf_demo_defs.py"),
+    Mutation("targets", "the snapshot no longer waits for JDBC setup", f"{ASSETS}/reverse_etl_defs.py", '+ ([AssetKey(cfg.sink_asset)] if "postgres" in cfg.targets else [])', '+ ([AssetKey(cfg.sink_asset)] if False else [])', "tests/components/cdf_demo/test_cdf_demo_defs.py"),
     Mutation("targets", "the JDBC sink is built anyway", f"{ASSETS}/reverse_etl_defs.py", '*([build_debezium_sink_asset(postgres_cfg)] if has_postgres_target else []),', "*([build_debezium_sink_asset(postgres_cfg)]),", "tests/components"),
     Mutation("targets", "the DuckDB mirror is built anyway", f"{ASSETS}/reverse_etl_defs.py", '*([build_duckdb_target_asset(duckdb_target_config(cfg))] if "duckdb" in cfg.targets else []),', "*([build_duckdb_target_asset(duckdb_target_config(cfg))]),", "tests/components"),
     Mutation("targets", "the RisingWave target joins the setup job anyway", f"{ASSETS}/reverse_etl_defs.py", '*([cfg.risingwave_asset] if "risingwave" in cfg.targets else []),', "*([cfg.risingwave_asset]),", "tests/components"),
     Mutation("targets", "the DuckDB mirror joins the setup job anyway", f"{ASSETS}/reverse_etl_defs.py", '*([f"{cfg.sync_name}_duckdb_target"] if "duckdb" in cfg.targets else []),', "*([f\"{cfg.sync_name}_duckdb_target\"]),", "tests/components"),
     Mutation("targets", "the health check follows no target", f"{ASSETS}/reverse_etl_defs.py", 'has_postgres_target = "postgres" in cfg.targets', "has_postgres_target = True", "tests/components"),
+    Mutation("targets", "setup reruns the redundant health check", f"{ASSETS}/reverse_etl_defs.py", "    selection = AssetSelection.assets(*[AssetKey(name) for name in job_assets]).without_checks()", "    selection = AssetSelection.assets(*[AssetKey(name) for name in job_assets])", "tests/components/cdf_demo/test_cdf_demo_defs.py"),
     Mutation("targets", "before_produce feeds an unselected RisingWave", f"{ASSETS}/reverse_etl_demo_hooks.py", 'if "risingwave" in cfg.targets:', "if False:", "tests/sync_asset"),
     Mutation("targets", "after_delivery touches targets it was not given", f"{ASSETS}/reverse_etl_demo_hooks.py", 'if "risingwave" not in cfg.targets and "postgres" not in cfg.targets and "starrocks" not in cfg.targets:', "if False:", "tests/sync_asset"),
+    Mutation("targets", "unchanged schemas reopen the Delta table", f"{ASSETS}/reverse_etl_demo_hooks.py", 'and schema["event_row_fields"] != schema["row_fields"]', "and True", "tests/sync_asset/test_sync_hooks.py"),
+    Mutation("targets", "field-only reads reopen Delta column IDs", f"{ASSETS}/reverse_etl_connections.py", "            if include_column_ids\n            else {}", "            if True\n            else {}", "tests/test_risingwave_setup.py"),
     Mutation("targets", "propagate_drops accepts a half selection", f"{ASSETS}/reverse_etl_demo_hooks.py", 'if cfg.propagate_drops and not {"risingwave", "postgres"} <= set(cfg.targets):', "if False:", "tests/sync_asset"),
     Mutation("targets", "tombstones keep the key", f"{ASSETS}/reverse_etl_duckdb_target.py", 'if envelope["op"] == "d":', "if False:", "tests/test_duckdb_target.py"),
     Mutation("targets", "unknown targets pass the config", f"{ASSETS}/reverse_etl_config.py", 'unknown = set(targets) - {"risingwave", "postgres", "duckdb", "starrocks"}', "unknown = set()", "tests/components"),
@@ -242,6 +249,7 @@ MUTATIONS = [
     # --- the connector's coordinates (release design step 6): env only, password untouched ---
     Mutation("connector-coords", "the schema qualifier is dropped", f"{ASSETS}/reverse_etl_debezium_sink.py", '        "collection.name.format": cfg.postgres_table,', '        "collection.name.format": cfg.postgres_table.rsplit(".", 1)[-1],', "tests/test_types.py"),
     Mutation("connector-coords", "the password is interpolated", f"{ASSETS}/reverse_etl_debezium_sink.py", '        "connection.password": "${env:POSTGRES_PASSWORD}",', '        "connection.password": os.environ.get("POSTGRES_PASSWORD", "${env:POSTGRES_PASSWORD}"),', "tests/test_types.py"),
+    Mutation("connector-coords", "the running poll waits three seconds", f"{ASSETS}/reverse_etl_debezium_sink.py", '            raise RuntimeError(f"{name} not RUNNING after {timeout_s}s: {states}")\n        time.sleep(1)', '            raise RuntimeError(f"{name} not RUNNING after {timeout_s}s: {states}")\n        time.sleep(3)', "tests/test_sink.py"),
     # --- the env contract (release design step 7): connections from the environment, meter optional ---
     Mutation("env-connections", "the state Postgres host is defaulted", f"{ASSETS}/reverse_etl_connections.py", '    host = os.environ.get("POSTGRES_HOST", "")\n    if not host:', '    host = os.environ.get("POSTGRES_HOST", "host.docker.internal")\n    if not host:', "tests/test_postgres_setup.py"),
     # --- hygiene and compatibility (release design step 8): the scan must flag what it forbids ---
@@ -252,8 +260,16 @@ MUTATIONS = [
     Mutation("preconditions", "require skips the guard columns", f"{ASSETS}/reverse_etl_state.py", "missing = sorted(set(GUARD_COLUMNS) - columns)", "missing = []", "tests/sync_asset"),
     Mutation("preconditions", "create skips the migration", f"{ASSETS}/reverse_etl_state.py", "                cur.execute(state_table_migration_ddl(self.table))", "                pass", "tests/sync_asset/test_state_backends.py"),
     # --- the sync's hooks (the demo's extension points) ---
+    # --- the readiness gate ---
+    Mutation("readiness", "target readiness checks are serialized", f"{ASSETS}/reverse_etl_initialized.py", "ThreadPoolExecutor(max_workers=4)", "ThreadPoolExecutor(max_workers=1)", "tests/test_initialized.py"),
+    Mutation("readiness", "a pending Postgres table aborts initialization", f"{ASSETS}/reverse_etl_initialized.py", "except psycopg2.errors.UndefinedTable:\n                # Debezium", "except psycopg2.errors.UndefinedColumn:\n                # Debezium", "tests/test_initialized.py"),
+    Mutation("readiness", "a pending RisingWave table aborts initialization", f"{ASSETS}/reverse_etl_initialized.py", "except psycopg2.errors.UndefinedTable:\n            # CREATE", "except psycopg2.errors.UndefinedColumn:\n            # CREATE", "tests/test_initialized.py"),
     # --- the reset job ---
     Mutation("reset", "a missing group is retried", f"{ASSETS}/reverse_etl_reset.py", "GROUP_ID_NOT_FOUND", "NEVER_MATCHES", "tests/test_reset.py"),
+    Mutation("reset", "independent cleanup is serialized", f"{ASSETS}/reverse_etl_reset.py", "ThreadPoolExecutor(max_workers=4)", "ThreadPoolExecutor(max_workers=1)", "tests/test_reset.py"),
+    Mutation("reset", "every reset clears the watermark again", f"{ASSETS}/reverse_etl_reset.py", "clear_watermark=not preserve_watermark", "clear_watermark=False", "tests/test_reset.py"),
+    Mutation("reset", "a recreated source revives the old high watermark", f"{ASSETS}/reverse_etl_demo_assets.py", "            and cfg.source_columns\n            and not source_valid\n", "            and cfg.source_columns\n            and False\n", "tests/test_table_setup.py"),
+    Mutation("reset", "topic deletion is polled every three seconds", f"{ASSETS}/reverse_etl_reset.py", '            raise RuntimeError(f"Topic {topic} still listed after 90s")\n        time.sleep(1)', '            raise RuntimeError(f"Topic {topic} still listed after 90s")\n        time.sleep(3)', "tests/test_reset.py"),
     # --- the sync asset ---
     # --- the Jobotron partition-sync host piece (the wheel's registration contract) ---
     Mutation(

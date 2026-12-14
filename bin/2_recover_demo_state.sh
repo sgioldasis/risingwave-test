@@ -359,7 +359,6 @@ if [ "$MODE" != "full" ]; then
     echo ""
     echo "✅ Read-path recovery complete."
     echo "   Total recovery time: $((SECONDS - START))s"
-    echo "   Demo UI: http://localhost:4002/?sync=delta"
     exit 0
 fi
 # Re-probe the serving side here: the startup snapshot predates phase C, and the
@@ -572,11 +571,10 @@ else
     exit 1
 fi
 else
-    echo "ℹ️  E. Jobotron warm-up skipped by default (set JOBOTRON_WARMUP=1 or tick 'Start Jobotron too') — the panel's cycle runs from the UI on demand"
+    echo "ℹ️  E. Jobotron warm-up skipped; its jobs are not loaded in lean mode — restart with 'Start Jobotron too' to use the panel"
 fi
 
 echo ""
 echo "✅ Recovery complete."
 echo "   Total recovery time: $((SECONDS - START))s"
 $MYSQL -D reverse_etl --execute "SELECT COUNT(*) AS serving_rows FROM reverse_etl_delta_target" 2>/dev/null || true
-echo "   Demo UI: http://localhost:4002/?sync=delta"

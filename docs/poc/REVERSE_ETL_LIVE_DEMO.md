@@ -72,8 +72,13 @@ survive any reload; a reset clears them with the cost total).
 To run the steps from the page, start `./bin/3_run_reverse_etl_demo.sh` and open `http://localhost:4002/?sync=avro`.
 The script starts exactly the containers the demo touches — the Dagster stack, the local Redpanda (only the
 Kafka-connect worker's internal topics; the connector's consumer reads the staging cluster), and the StarRocks
-serving stack (FE + CN, one-shot catalog init, CloudBeaver) — and waits for Dagster and StarRocks **in parallel**
-before serving, so every button works from the first click.
+serving stack (FE + CN, a reverse-ETL-only catalog init that skips Lakekeeper, CloudBeaver) — and waits for Dagster
+and StarRocks **in parallel** before serving, so every button works from the first click. The unused dedicated
+Iceberg compactor is skipped too. The script ends with a green **Total startup time** line.
+By default Dagster loads the lean `orchestration.reverse_etl_definitions` location, keeping dbt,
+Jobotron, casino, and dashboard imports out of every run worker. **Start Jobotron too** instead loads
+the full `orchestration.definitions` location and runs the Jobotron warm-up; Jobotron jobs are not
+available in lean mode until the demo is restarted with that option.
 If buttons fail with "Dagster's code server is unreachable" (typical after the Mac slept with the stack up —
 the code server kills itself when heartbeats stop), run `docker compose restart dagster-webserver dagster-daemon`
 and click again.
@@ -87,11 +92,14 @@ separately, on the named `reverse_etl_<sync>_sync_job` (in-process: no per-step 
 4× faster than the old default; it runs the topic asset first, so a topic deleted on the staging cluster
 self-heals on the next sync — missing source/state tables still need a reset-and-set-up) — and steps 6 and 7
 only check Kafka Connect, RisingWave and Postgres. The Reset and set up button at the top launches **one** run,
-the `reverse_etl_<sync>_rebuild_job` (in-process): teardown → Databricks tables (the watermark **baselined at
-the fresh table's current version before the seed commits** — the state row the sync needs to read exactly the
-seed, since its first-run contract otherwise baselines at the table's *current* version and would skip the
-seeds silently) → topic → seed rows → the sync that delivers them → the targets. After it, you are at a fully
-synced steady state — no separate first-sync launch anymore.
+the `reverse_etl_<sync>_rebuild_job` (in-process): teardown → validate/reuse the Databricks tables → topic →
+target setup and `TRUNCATE` + final seed rows where the sync owns seed data → a forced current-version snapshot →
+a readiness gate that waits for consumer lag zero and the snapshot row count in every target. Old topic history and
+old CDF commits are never replayed, so rebuilding after a million-row demo still delivers only the two seed rows.
+The JDBC connector, RisingWave table and Delta's offset-0 StarRocks load all start before the snapshot, so their
+background Kafka ingestion overlaps snapshot production. After it, you are at a fully synced steady state — no
+separate first-sync launch anymore. A full cold start on 2026-12-14 took **103s**: 43s for containers/readiness,
+59s for recovery (including the five parallel rebuilds in 56s), and 1s for CloudBeaver setup.
 The Postgres check needs a devbox
 shell (`POSTGRES_PASSWORD`). Opened as a plain file, the page is the animation only.
 
@@ -117,12 +125,12 @@ registry (the schemas, dotted arrow).
 The health check (`sink_healthy`) is in the Dagster box; its dotted arrows go to Kafka Connect (connector state) and to
 the Kaizen STG box (consumer group lag).
 
-### Databricks (DEV workspace, `de_dev.sr_poc_external`)
+### Databricks (DEV workspace, `de_dev.sr_poc_vented_test2`)
 
 | Object | What it is |
 |---|---|
 | `reverse_etl_avro_source` | The Databricks table you change in the demo. It is also a UniForm table, so Iceberg readers can query it (see section 6). Change Data Feed is on, and `id` is the key everywhere downstream (the demo retired its surrogate `rid` identity column on 2026-12-12). |
-| `reverse_etl_avro_state` | The watermark table — a UC Delta table per sync (the `delta` state backend, the demo default since 2026-11-05). Append-only watermark rows, freshest row wins, with the last table version already synced; the next run reads from the version after it. delta-rs reads and writes it over ADLS, so a sync run touches no warehouse — the one `CREATE TABLE` at setup is the only warehouse use. |
+| `reverse_etl_avro_state` | The watermark table — one UC Iceberg table per sync (`state_backend: iceberg`, explicitly selected by every demo sync). Append-only watermark rows, freshest row wins, with the last table version already synced; the next run reads from the version after it. PyIceberg reads and writes it over short-lived vended credentials, so the sync presents no direct storage identity. Setup creates and unlocks the table with warehouse statements; the steady-state watermark path needs no warehouse. The reusable library's fallback remains `delta`, not the demo's selection. |
 | Notebook `reverse_etl_cdf_to_kafka` | The sync as a PySpark notebook, one notebook for every label (the `label` and `encoding` widgets choose the sync and the format). |
 | Databricks job `reverse_etl_notebook_sync` | Runs that notebook, with `label` and `encoding` as job parameters. It runs on the author's cluster and exists only in the DEV workspace. |
 
@@ -130,16 +138,17 @@ the Kaizen STG box (consumer group lag).
 
 | Object | Kind | What it does |
 |---|---|---|
-| `reverse_etl_avro_table_setup` | asset | Creates the source and watermark tables if they do not exist. |
+| `reverse_etl_avro_table_setup` | asset | Validates source/state table options, reuses compatible tables, and creates only missing or incompatible ones. |
 | `reverse_etl_avro_topic_setup` | asset | Creates the Kafka topic if it does not exist. |
-| `reverse_etl_avro_to_kafka` | asset | **The sync.** Reads the change feed since the watermark, makes the Debezium-style events, registers the schemas, produces Avro messages, moves the watermark, and adds new columns to the RisingWave table first. Run this after every change. |
+| `reverse_etl_avro_to_kafka` | asset | **The sync.** Reads the change feed since the watermark, makes the Debezium-style events, registers the schemas, produces Avro messages, moves the watermark, and adds new columns to the RisingWave table first. Setup/rebuild runs it with `force_snapshot: true`; ordinary sync jobs stay incremental. |
 | `reverse_etl_avro_risingwave_target` | asset | Creates the RisingWave table that reads the topic. |
 | `reverse_etl_avro_jdbc_sink` | asset | Registers the Kafka Connect connector and waits until it is RUNNING. |
-| `reverse_etl_avro_seed` | asset | Writes the three demo rows (insert, update, delete) to Databricks, as the last setup step. |
+| `reverse_etl_avro_seed` | asset | Truncates this demo-owned source and inserts its final two rows before the forced snapshot. |
+| `reverse_etl_avro_initialized` | asset | Fails setup/rebuild until JDBC lag is zero and every selected target contains exactly the snapshot row count. |
 | `sink_healthy` | asset check, on `reverse_etl_avro_jdbc_sink` | Reads the connector and task states from Connect and the sink's lag from Kafka (section 7). |
 | `reverse_etl_avro_setup_job` | job | Runs the assets above in order. Section 2. |
-| `reverse_etl_avro_rebuild_job` | job | **Reset and set up in one run** (the UI button): the `reset_all` teardown, tables and topic, the seed, the sync that delivers it, the targets. |
-| `reverse_etl_avro_reset_all` | asset | The teardown alone: connector, both target tables, topic and consumer group, the two registry subjects, the Databricks tables. Chained ahead of the setup selection in the rebuild job; materialize it alone for teardown without setup. Sections 1 and 8. |
+| `reverse_etl_avro_rebuild_job` | job | **Reset and set up in one run** (the UI button): teardown, compatible-table reuse, seed reset, forced snapshot, targets and readiness verification. |
+| `reverse_etl_avro_reset_all` | asset | The teardown alone: connector, both target tables, topic and consumer group, the two registry subjects, and this sync's watermark. Databricks source/state tables are preserved for setup to validate. Chained ahead of the setup selection in the rebuild job; materialize it alone for teardown without setup. Sections 1 and 8. |
 | `reverse_etl_avro_sink_health_job` | job | Runs only the `sink_healthy` check. |
 | `reverse_etl_avro_sink_health_schedule` | schedule | Runs the health job every 5 minutes. |
 | `reverse_etl_notebook_sync_job` | job (shared by all syncs) | Adds any missing RisingWave columns, then triggers the Databricks job for the label in its run config. Section 6. |
@@ -201,16 +210,18 @@ the Kaizen STG box (consumer group lag).
 
 ## 1. Start clean (skip the first time)
 
-Run the **`reverse_etl_avro_rebuild_job`** — one Dagster run that tears down (connector, both target tables,
-topic and consumer group, the two registry subjects, the Databricks source and watermark tables) and rebuilds
-with the seed delivered. The teardown clears this sync's watermark rows first (best-effort: skipped with a log
-line if the state table does not exist yet) and only touches objects named `reverse_etl_*` in the scratch
-schema. For teardown WITHOUT rebuilding, materialize the `reverse_etl_avro_reset_all` asset.
+Run the **`reverse_etl_avro_rebuild_job`** — one Dagster run that tears down the connector, both target tables,
+topic and consumer group, and the two registry subjects, then rebuilds with the final seed snapshot delivered.
+Compatible Databricks source/state tables are reused; only missing or incompatible ones are recreated. Rebuild
+preserves a compatible source's watermark until successful delivery instead of paying for an Iceberg delete.
+If setup recreates the source, it clears the old state because the new Delta version can restart at zero.
+For teardown WITHOUT rebuilding, materialize the `reverse_etl_avro_reset_all` asset; that path still clears the
+watermark best-effort after downstream cleanup succeeds.
 
-Reset and setup are opposites. Reset only removes things, and refuses to run if a name it would drop does not match
-the allowed prefix and schema. Setup only builds: its table creation is skipped when a table already exists, so it
-never changes an existing table. That is why a change to the table definition (for example the UniForm properties)
-needs reset first, then setup. Columns added during a demo do not survive a reset.
+Reset removes downstream history; setup validates the Databricks tables. An incompatible
+demo-owned table is dropped and recreated by setup, while an incompatible external source is left untouched and
+fails validation. Seeded sources are reset with `TRUNCATE` plus one final-row `INSERT`; the company source has no
+seed asset and is never truncated. The job succeeds only after all targets have caught up.
 
 To reset and set up all four syncs (`avro`, `cdf`, `orders`, `delta`) at once, run `./bin/3_rebuild_reverse_etl.sh`. The
 syncs run in parallel, about 70 seconds in total instead of about 4 minutes one after another. It needs the VPN
@@ -218,33 +229,30 @@ syncs run in parallel, about 70 seconds in total instead of about 4 minutes one 
 
 ## 2. Setup
 
-Run **`reverse_etl_avro_setup_job`**. It creates the Databricks source and watermark tables (Change Data Feed on,
-UniForm Iceberg reads on, keyed on `id`), the topic, the RisingWave table and the Debezium sink, and last
-seeds three rows into Databricks (an insert, an update and a delete). Run it on its own if nothing exists yet; run
-reset first if the objects are already there.
+Run **`reverse_etl_avro_setup_job`**. It validates or creates the Databricks source and watermark tables (Change
+Data Feed on, UniForm Iceberg reads on, keyed on `id`), the topic, the RisingWave table and the Debezium sink,
+resets the source to two final rows, force-snapshots them, and waits until both targets contain them. Run rebuild
+instead when downstream history or old topic contents must be discarded.
 
 Show:
 - The registry has the schema: `curl -s http://staging-schema-registry.kaizengaming.net/apis/ccompat/v7/subjects/reverse_etl_avro_topic-value/versions`
   returns `[1]`.
-- Both targets are empty: `select * from reverse_etl_avro_target;` in `pg` and in `rw`. The rows are waiting in
-  Databricks; nothing has been synced yet.
+- Both targets contain the two final rows: `select * from reverse_etl_avro_target;` in `pg` and in `rw`.
 
-## 3. First sync
+## 3. Sync behavior
 
-Materialize the asset **`reverse_etl_avro_to_kafka`**.
+Setup/rebuild has already delivered the first snapshot. After a later Databricks change, run
+**`reverse_etl_avro_sync_job`** (or materialize **`reverse_etl_avro_to_kafka`**) for an incremental sync.
 
-How it reads the changes: by reconstructing them from Delta storage alone — for each commit version since the
-watermark, the sync diffs the snapshot at v-1 against the snapshot at v (the library's
-`kaizen_dagster_reverse_etl.core.delta_reader` since the 2026-11-09 fork retirement — this was
-`orchestration/assets/reverse_etl_delta_reader.py`;
-delta-rs reads with the service principal, no Spark, no warehouse; see [`docs/poc/REVERSE_ETL_DBU_COST_NOTES.md`](REVERSE_ETL_DBU_COST_NOTES.md)).
-Before any of that, a no-op check reads the source's current version and the state table's watermark with delta-rs —
-when they are equal the run ends there. The check's token and storage locations come from a
-small disk cache, and the heavy imports sit at module level so they never land in the run's measured seconds.
-The state tables are plain Delta on purpose (no
-column mapping, deletion vectors off), because delta-rs rejects tables carrying those reader features — and since
-2026-11-05 they are where the watermark lives: each sync's own UC Delta table (the `delta` state backend,
-setup creates it with one warehouse statement), written as a delta-rs append with no Postgres in the path. The change
+How it reads the changes depends on the sync's configured engine. The avro, cdf, orders and company
+syncs use `read_engine: databricks_sql`: Statement Execution serves `table_changes()` from the
+warehouse. The delta sync uses `read_engine: delta_rss` with `storage_credential: vended`:
+`kaizen_dagster_reverse_etl.core.delta_reader` reconstructs each commit's changes directly from
+storage under a short-lived, table-scoped credential — no Spark, warehouse, or direct storage identity.
+Before any data read, a no-op check compares the source's current version with the watermark and ends
+when they are equal. Every demo sync stores that watermark in its own UC Iceberg state table, read and
+written by PyIceberg over vended credentials. The reusable library also supports Delta, Postgres and
+DuckDB state; its fallback is Delta, but the demo explicitly selects Iceberg everywhere. The change
 feed is read from the version after the watermark — one chunk at a time (10
 commits by default, tunable via `REVERSE_ETL_CDF_CHUNK_VERSIONS` in `.env`), so a
 backlog streams read → produce through the driver and memory stays bounded by
@@ -256,7 +264,11 @@ back to the append-only state table (the
 freshest row wins on the next read; one auditable row per sync). Each changed row comes back with its change
 type (`insert`, `delete`, `update_preimage`, `update_postimage`) and its
 commit version. The sync joins an update's old and new rows into one event with `before`, `after` and `op`
-(`c`, `u`, `d`). On the first run there is no watermark, so it starts at version 0 and reads the whole history.
+(`c`, `u`, `d`). On a first run the SQL engine reads the current snapshot as inserts; the delta-rs
+engine backfills intact history from version 0, or baselines at the first readable version when older
+commits have aged out. Setup/rebuild overrides that incremental decision with `force_snapshot`: it reads the
+current table directly as inserts after seeding, never its earlier CDF history, and the readiness asset checks
+that the emitted row count has arrived everywhere.
 
 Show:
 - `select * from reverse_etl_avro_target order by id;` in `pg` and in `rw`: two rows, the updated one and the
@@ -276,7 +288,7 @@ which is why a clicked change lands in seconds.
 In the Databricks SQL editor:
 
 ```sql
-UPDATE de_dev.sr_poc_external.reverse_etl_avro_source
+UPDATE de_dev.sr_poc_vented_test2.reverse_etl_avro_source
 SET value = 'changed', updated_at = current_timestamp() WHERE id = 1;
 ```
 
@@ -291,8 +303,8 @@ the sync relayed that verbatim; see the deletion-vectors gotcha in
 ## 5. Add a column
 
 ```sql
-ALTER TABLE de_dev.sr_poc_external.reverse_etl_avro_source ADD COLUMN country STRING;
-UPDATE de_dev.sr_poc_external.reverse_etl_avro_source
+ALTER TABLE de_dev.sr_poc_vented_test2.reverse_etl_avro_source ADD COLUMN country STRING;
+UPDATE de_dev.sr_poc_vented_test2.reverse_etl_avro_source
 SET country = 'GR', updated_at = current_timestamp() WHERE id = 2;
 ```
 
@@ -307,7 +319,7 @@ change* is still not propagated.
 The demo op for this is in the page's change dropdown ("drop a column"); by hand it is:
 
 ```sql
-ALTER TABLE de_dev.sr_poc_external.reverse_etl_avro_source DROP COLUMN country;
+ALTER TABLE de_dev.sr_poc_vented_test2.reverse_etl_avro_source DROP COLUMN country;
 ```
 
 Run the sync asset. The drop commit emits **no Change Data Feed rows**, so nothing is produced — but the sync
@@ -344,7 +356,7 @@ whole run.) Clicking *rename* or *drop* with no demo column on the table is a gr
 "Skipped — …" with the reason, not a failure. By hand, a configured column can be renamed too:
 
 ```sql
-ALTER TABLE de_dev.sr_poc_external.reverse_etl_avro_source RENAME COLUMN country TO destination;
+ALTER TABLE de_dev.sr_poc_vented_test2.reverse_etl_avro_source RENAME COLUMN country TO destination;
 ```
 
 **Renames propagate as renames,** with the target data preserved. Delta's `delta.columnMapping.id` survives a
@@ -379,9 +391,9 @@ a scalar subquery, so repeated loads append after the last bulk row and the op w
 per-commit ceiling is the point: with `REVERSE_ETL_CDF_CHUNK_VERSIONS=1` the sync reads one commit per chunk, and
 ~100k rows is the proven driver ceiling — a 1M-row *single commit* OOMs the run worker. The total is only bounded
 by the input cap (10,000,000). This is the load behind the stress numbers: a sync afterwards processes 1,000,000
-events in ~2 minutes (10 read chunks of 100k rows, single Kafka flush, both targets converging). The seed rows
-are delivered by the rebuild job's own sync (it baselines pre-seed), so a bulk insert after a reset-and-set-up
-lands as exactly the rows you asked for.
+events in ~2 minutes (10 read chunks of 100k rows, single Kafka flush, both targets converging). The rebuild's
+forced snapshot reads only the two post-seed rows, so a later rebuild does not replay the bulk load or turn its
+removal into a million CDC deletes.
 
 Two requirements are already wired: the commits need `REVERSE_ETL_CDF_CHUNK_VERSIONS=1` (set in `.env` — the
 default 10 would collect up to 1M rows in one read chunk and the sync would be OOM-killed; the op logs a warning
@@ -406,25 +418,20 @@ targets. The registry stays at its current version, because the notebook builds 
 
 ### Read the same table from outside Databricks (optional)
 
-Every demo source table is created as a UniForm table (since 2026-12-11): Delta with Iceberg
-metadata generated next to it, so the sync reads it exactly the same way while StarRocks sees it
-through Unity Catalog's Iceberg REST — no copy and no pipeline. StarRocks already has that catalog
-(`databricks_uc`), so in a SQL client on StarRocks:
+The avro, cdf, orders and company sources are UniForm tables: Delta with Iceberg metadata generated
+next to it, so StarRocks reads them through Unity Catalog's Iceberg REST — no copy and no pipeline.
+StarRocks already has that catalog (`databricks_uc`), so in a SQL client on StarRocks:
 
 ```sql
-SELECT * FROM databricks_uc.sr_poc_vented_test2.reverse_etl_delta_source;
+SELECT * FROM databricks_uc.sr_poc_vented_test2.reverse_etl_avro_source;
 ```
 
-(Before 2026-12-11 the `delta` source was deliberately plain Delta, read through an HMS-shim
-federation catalog — `delta_federation`, retired 2026-12-12. See [STARROCKS_SERVING_LAYER.md](STARROCKS_SERVING_LAYER.md).) The watermark (state) tables are plain Delta too — the `delta` state backend
-(2026-11-05): the notebook writes them with Spark, the asset with delta-rs, which rejects the default-on table
-features (see [`docs/poc/REVERSE_ETL_DBU_COST_NOTES.md`](REVERSE_ETL_DBU_COST_NOTES.md) §5). The UniForm tables can be read by another engine
-through Unity Catalog's Iceberg REST API, with no copy
-and no pipeline. StarRocks already has that catalog (`databricks_uc`), so in a SQL client on StarRocks:
-
-```sql
-SELECT * FROM databricks_uc.sr_poc_external.reverse_etl_avro_source;
-```
+The delta source is deliberately **plain Delta**, not UniForm: its vended delta-rs reader requires a
+non-`catalogManaged` protocol. It therefore does not appear in `databricks_uc`; StarRocks instead
+serves the delta *target* through Routine Load. The separate watermark tables are UC Iceberg for all
+five syncs, accessed by PyIceberg with vended credentials. Before the current catalog arrangement, an
+HMS-shim `delta_federation` catalog served federation; it was retired on 2026-12-12. See
+[STARROCKS_SERVING_LAYER.md](STARROCKS_SERVING_LAYER.md).
 
 Change a row in Databricks, wait a few seconds, and run it again. Rules to know:
 - The Iceberg side is read-only, and its metadata is written asynchronously, so a new change can take seconds to a
@@ -433,7 +440,9 @@ Change a row in Databricks, wait a few seconds, and run it again. Rules to know:
   `delta.enableIcebergCompatV2`, `delta.universalFormat.enabledFormats = iceberg`). The setup job sets them; a table
   created before this change has to go through reset and setup again, or Unity Catalog answers "not an Iceberg
   compatible table".
-- The reader needs `EXTERNAL USE SCHEMA` on `sr_poc_external` (the `databricks_uc` catalog already has it).
+- The reader needs `EXTERNAL USE SCHEMA` on `sr_poc_vented_test2` (the `databricks_uc` catalog already has it).
+  The four UniForm sources need the creation-time UniForm properties; the plain-Delta delta source is
+  intentionally excluded from this read path.
 - Not tested yet: a long run of syncs on a UniForm table. A short run (inserts, an update, a delete) was verified.
 
 ## 7. Show the sink health check (optional, about 5 minutes)

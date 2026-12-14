@@ -157,7 +157,6 @@ def main():
     else:
         return 1
 
-    cookies = None
     if data["serverConfig"]["configurationMode"]:
         print("   fresh workspace: creating admin user via configureServer")
         gql("query($c: ServerConfigInput!) { configureServer(configuration: $c) }",
@@ -188,7 +187,7 @@ def main():
         cfg = {**conn, "saveCredentials": True, "connectionId": s["id"]}
         gql("mutation($c: ConnectionConfig!) { updateConnection(config: $c) { id name } }", {"c": cfg})
         print(f"   credentials saved: {conn['name']}")
-    print("✅ CloudBeaver ready (http://localhost:8978, admin / Sr_poc_admin_2026)")
+    print("✅ CloudBeaver ready")
     return 0
 
 

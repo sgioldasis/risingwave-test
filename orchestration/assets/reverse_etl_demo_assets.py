@@ -5,15 +5,13 @@ reusable sync component (decoupling plan step 4): a team pointing the sync at an
 existing table brings their own table and their own state, and gets neither asset.
 """
 
-import json
 import time
 
-from dagster import AssetExecutionContext, AssetKey, MetadataValue, asset
+from dagster import AssetExecutionContext, AssetKey, Field, MetadataValue, asset
 from deltalake import DeltaTable
 from kaizen_dagster_reverse_etl.core import delta_reader
 from kaizen_dagster_reverse_etl.core.connections import DatabricksApi as LibraryDatabricks
 from kaizen_dagster_reverse_etl.core.state import delta_state_ddl, iceberg_state_ddl
-from kaizen_dagster_reverse_etl.core.wire import last_schema_json
 
 from . import reverse_etl_connections as connections
 from .databricks_cost_meter import reset as meter_reset
@@ -22,10 +20,53 @@ from .reverse_etl_state import DuckDBSyncState, PostgresSyncState, build_sync_st
 from .reverse_etl_config import ReverseEtlSyncConfig
 
 
+def _metadata_or_none(databricks, token: str, cfg, fqn: str) -> dict | None:
+    try:
+        return databricks.table_metadata(token, cfg, fqn)
+    except RuntimeError as error:
+        if "404" in str(error) or "TABLE_DOES_NOT_EXIST" in str(error):
+            return None
+        raise
+
+
+def _properties(metadata: dict) -> dict[str, str]:
+    return {str(k): str(v).lower() for k, v in (metadata.get("properties") or {}).items()}
+
+
+def _source_matches(metadata: dict, cfg: ReverseEtlSyncConfig) -> bool:
+    props = _properties(metadata)
+    required = {
+        "delta.enableChangeDataFeed": "true",
+        "delta.columnMapping.mode": "name",
+        "delta.enableDeletionVectors": "false",
+    }
+    if cfg.uniform:
+        required.update({
+            "delta.enableIcebergCompatV2": "true",
+            "delta.universalFormat.enabledFormats": "iceberg",
+        })
+    if any(props.get(name) != value for name, value in required.items()):
+        return False
+    # delta-rs cannot honor UC's catalog max-version contract. SQL reads can.
+    return cfg.read_engine == "databricks_sql" or "delta.feature.catalogManaged" not in props
+
+
+def _state_matches(metadata: dict) -> bool:
+    props = _properties(metadata)
+    return (
+        "delta.feature.catalogManaged" not in props
+        and props.get("delta.enableDeletionVectors") == "false"
+        and props.get("delta.enableRowTracking") == "false"
+    )
+
+
 def build_table_setup_asset(cfg: ReverseEtlSyncConfig, reset_dep: "AssetKey | None" = None):
     @asset(
         name=cfg.table_setup_asset,
         group_name=cfg.group_name,
+        config_schema={
+            "preserve_watermark": Field(bool, is_required=False, default_value=False)
+        },
         # reset_dep (the rebuild job only): one Nothing-edge puts the teardown ahead of
         # the create in the graph. The setup job's selection does not include the reset
         # asset, so a plain setup runs unblocked — the dep only binds where both are
@@ -42,6 +83,16 @@ def build_table_setup_asset(cfg: ReverseEtlSyncConfig, reset_dep: "AssetKey | No
         databricks.require_env()
         token = databricks.token()
         meter_reset()
+        op_config = context.op_execution_context.op_config or {}
+        preserve_watermark = bool(op_config.get("preserve_watermark", False))
+        source_metadata = _metadata_or_none(databricks, token, cfg, cfg.source_fqn)
+        source_valid = source_metadata is not None and _source_matches(source_metadata, cfg)
+        if source_metadata is not None and not source_valid and cfg.source_columns:
+            # Incompatible demo-owned table: preserve is not safe. If rebuild
+            # deferred the watermark clear, the state check below clears it
+            # before this version-reset source can reach the sync.
+            databricks.run_sql(token, f"DROP TABLE IF EXISTS {cfg.source_fqn}")
+            source_metadata = None
 
         # The key column leads the DDL, NOT NULL, no IDENTITY: the identity variant
         # was the UniForm blocker (2026-11) and rid's retirement (2026-12-12) leaves
@@ -87,7 +138,7 @@ def build_table_setup_asset(cfg: ReverseEtlSyncConfig, reset_dep: "AssetKey | No
                 "            'delta.enableDeletionVectors' = 'false'"
             )
             ready = f"{cfg.source_fqn} ready (plain Delta: CDF + column mapping, no UniForm)"
-        if cfg.source_columns:
+        if cfg.source_columns and not source_valid:
             databricks.run_sql(
                 token,
                 f"""
@@ -147,11 +198,16 @@ def build_table_setup_asset(cfg: ReverseEtlSyncConfig, reset_dep: "AssetKey | No
                                 raise RuntimeError(f"{cfg.source_fqn}: the catalogManaged removal was not published to the Delta log within 120s ({type(exc).__name__})") from None
                             time.sleep(5)
             context.log.info(ready)
+        elif cfg.source_columns:
+            context.log.info(f"{cfg.source_fqn} schema/options already compatible; reusing it without DDL")
         else:
-            # No source_columns: an existing table. Never create it from the key alone;
-            # the UC lookup raises if it is missing (control plane, no warehouse).
-            databricks.table_location(token, cfg, cfg.source_fqn)
-            context.log.info(f"{cfg.source_fqn} exists; left untouched (no source_columns configured)")
+            # No source_columns: an externally managed table. Validate but never
+            # recreate it; a missing/incompatible source fails with its real reason.
+            if source_metadata is None:
+                databricks.table_location(token, cfg, cfg.source_fqn)  # raises the UC 404
+            elif not source_valid:
+                raise RuntimeError(f"{cfg.source_fqn} does not have the source options required by {cfg.sync_name}; the external table is left untouched")
+            context.log.info(f"{cfg.source_fqn} exists with compatible options; left untouched (no source_columns configured)")
 
         # The sync's watermark state lives outside the lakehouse (private bookkeeping
         # nothing in Databricks reads), in the backend the config chose: the shared
@@ -161,14 +217,22 @@ def build_table_setup_asset(cfg: ReverseEtlSyncConfig, reset_dep: "AssetKey | No
         # cannot be created through the UC REST API from outside Databricks — the
         # statement-execution path is the one that works, and it costs no dedicated
         # compute). Same columns and semantics either way: append-only, freshest-row-wins.
+        state_metadata = (
+            _metadata_or_none(databricks, token, cfg, cfg.state_fqn)
+            if cfg.state_backend in ("delta", "iceberg")
+            else None
+        )
+        state_valid = state_metadata is not None and _state_matches(state_metadata)
+        if state_metadata is not None and not state_valid:
+            databricks.run_sql(token, f"DROP TABLE IF EXISTS {cfg.state_fqn}")
+            state_metadata = None
         if cfg.state_backend == "duckdb":
             DuckDBSyncState(cfg.state_path).create()
             state_desc = f"{cfg.state_path} (DuckDB)"
         elif cfg.state_backend == "delta":
-            # IF NOT EXISTS keeps re-runs green; the library's DDL carries the TBLPROPERTIES
-            # that keep delta-rs able to read and write the table (deletionVectors and
-            # RowTracking off — both Databricks defaults break delta-rs).
-            databricks.run_sql(token, delta_state_ddl(cfg.state_fqn).replace("CREATE TABLE ", "CREATE TABLE IF NOT EXISTS ", 1))
+            if not state_valid:
+                # The DDL keeps delta-rs able to read/write (DVs and RowTracking off).
+                databricks.run_sql(token, delta_state_ddl(cfg.state_fqn).replace("CREATE TABLE ", "CREATE TABLE IF NOT EXISTS ", 1))
             state_desc = f"{cfg.state_fqn} (Delta, resolved through UC at run time)"
         elif cfg.state_backend == "iceberg":
             # The vendable-storage path: the state table is an Iceberg table created by
@@ -179,50 +243,42 @@ def build_table_setup_asset(cfg: ReverseEtlSyncConfig, reset_dep: "AssetKey | No
             # (a bare CREATE TABLE); the demo patches it for re-runs: IF NOT EXISTS on
             # the create, and the unlock ALTER tolerated when the feature is already
             # absent (DROP FEATURE has no IF EXISTS) — together those keep re-runs green.
-            state_ddl = iceberg_state_ddl(cfg.state_fqn).replace(
-                f"CREATE TABLE {cfg.state_fqn} (",
-                f"CREATE TABLE IF NOT EXISTS {cfg.state_fqn} (",
-                1,
-            )
-            for statement in state_ddl.split(";\n"):
-                try:
-                    databricks.run_sql(token, statement)
-                except Exception as exc:
-                    if "DROP FEATURE" in statement:
-                        context.log.info(f"{cfg.state_fqn}: catalogManaged already absent; unlock ALTER skipped ({type(exc).__name__})")
-                    else:
-                        raise
+            if not state_valid:
+                state_ddl = iceberg_state_ddl(cfg.state_fqn).replace(
+                    f"CREATE TABLE {cfg.state_fqn} (",
+                    f"CREATE TABLE IF NOT EXISTS {cfg.state_fqn} (",
+                    1,
+                )
+                for statement in state_ddl.split(";\n"):
+                    try:
+                        databricks.run_sql(token, statement)
+                    except Exception as exc:
+                        if "DROP FEATURE" in statement:
+                            context.log.info(f"{cfg.state_fqn}: catalogManaged already absent; unlock ALTER skipped ({type(exc).__name__})")
+                        else:
+                            raise
             state_desc = f"{cfg.state_fqn} (Iceberg, read and written by pyiceberg over vended credentials)"
         else:
             PostgresSyncState(postgres, cfg.state_table).create()
             state_desc = f"{cfg.state_table} (Postgres)"
         context.log.info(f"{state_desc} ready (watermark + last_schema per sync)")
 
-        # The watermark baseline (replaces the old baseline sync, 2026-12-13): record the
-        # table's current version + schema BEFORE the seed commits. The sync's first-run
-        # contract baselines at the table's CURRENT version when the state is empty — with
-        # the seed already committed by then, that silently skips the seeds (tried and
-        # reverted the same day). Writing the pre-seed version here makes the ONE sync
-        # after the seed read exactly the seed's versions, so the rebuild/setup job leaves
-        # the demo fully synced and the recovery's separate first-sync round is gone.
-        # last_schema is the wire's own format (name + columnMapping id, None where the
-        # engine can't see ids) — the state row must be byte-compatible with what a sync
-        # writes, or the drop/rename guard misreads the next run. The version probe lives
-        # on the module-global LibraryDatabricks (the demo wrapper delegates the control
-        # plane to it) — the uncached variant: the tables may just have moved. No local
-        # import here: the plain-Delta branch above already uses the module global, and a
-        # function-level import would make the name local and blow up that earlier use.
-        fields, column_ids = connections.source_schema(databricks, token, cfg)
-        version = LibraryDatabricks(databricks.workspace_url).table_version(token, cfg.source_fqn)
-        if version is None:
-            raise RuntimeError(f"{cfg.source_fqn}: no table version readable — cannot baseline the watermark")
-        build_sync_state(cfg, postgres, databricks).write(
-            cfg.sync_name, version, last_schema_json(fields, column_ids),
-            source_fqn=cfg.source_fqn, label=cfg.label,
-        )
-        context.log.info(
-            f"Watermark baselined at version {version} ({len(fields)} columns) — the seed's commits are the next sync's reads"
-        )
+        # A reused source keeps advancing its Delta version, so the deferred
+        # rebuild clear is unnecessary: the forced snapshot writes the newest
+        # cursor after delivery. A recreated source can restart at version zero;
+        # clear an existing compatible store so an older high cursor cannot win.
+        if (
+            preserve_watermark
+            and cfg.source_columns
+            and not source_valid
+            and (cfg.state_backend not in ("delta", "iceberg") or state_valid)
+        ):
+            context.log.info(
+                build_sync_state(cfg, postgres, databricks).clear(cfg.sync_name)
+            )
+
+        # No pre-seed watermark write: setup/rebuild jobs force a current-version
+        # snapshot after seeding, and the sync writes state only after Kafka delivery.
 
         context.add_output_metadata({
             "source_table": MetadataValue.text(cfg.source_fqn),
@@ -237,13 +293,13 @@ def build_seed_asset(cfg: ReverseEtlSyncConfig):
     @asset(
         name=cfg.seed_asset,
         group_name=cfg.group_name,
-        # After the tables exist (and the watermark is baselined), BEFORE the sync:
-        # the setup/rebuild job's single sync then reads exactly the seed's commits and
-        # lands them on the targets — the demo is fully synced when the job ends.
+        # After table validation and BEFORE the forced snapshot sync. Seeded demo
+        # sources are truncated and refilled by these statements; company has no
+        # seed asset, so its external source is never truncated.
         deps=[AssetKey(cfg.table_setup_asset)],
         description=(
-            f"Run the demo seed statements against {cfg.source_fqn} (insert, update, delete). "
-            f"Delivered to the targets by {cfg.sync_asset}, which runs right after this."
+            f"Reset the demo seed rows in {cfg.source_fqn}. "
+            f"Delivered as a fresh snapshot by {cfg.sync_asset}, which runs right after this."
         ),
     )
     def seed(context: AssetExecutionContext):

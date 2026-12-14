@@ -4,10 +4,9 @@
 # (launch each step's Dagster run, check the targets).
 # Open http://localhost:4002/?sync=delta or http://localhost:4002/jobotron.
 # First starts the containers the demo needs — Dagster, RisingWave and
-# kafka-connect — plus the StarRocks serving stack by default (FE + CN,
-# one-shot catalog init, and Lakekeeper, which the init's CREATE EXTERNAL
-# CATALOG lakekeeper_local loads at create time); compose's depends_on pulls
-# MinIO in automatically (via meta-node). The demo's Kafka seam is the STAGING
+# kafka-connect — plus the StarRocks serving stack by default (FE + CN and a
+# one-shot catalog init without Lakekeeper); compose's depends_on pulls MinIO
+# in automatically (via meta-node). The demo's Kafka seam is the STAGING
 # cluster (KAFKA_OUTPUT_*), so local Redpanda runs only as the kafka-connect
 # worker's cluster (its internal topics — the connector's consumer overrides
 # its bootstrap to staging). redpanda-init (casino topics) and the console
@@ -23,14 +22,15 @@
 # `docker compose down` covers every container of the project.
 
 PORT=${PORT:-4002}
+SECONDS=0
 # every milestone stamped with the script's own elapsed seconds — the startup
 # breakdown is visible in the log instead of guessed at
 log() { echo "[$((SECONDS))s] $*"; }
 
-# --jobotron: run the recovery's Jobotron warm-up (phase E) — by default it is
-# SKIPPED for a faster start, and the Jobotron panel comes up red until a cycle
-# runs from the UI itself. The runner's "Start Jobotron too" checkbox passes
-# this flag.
+# --jobotron: load the full Dagster definitions and run the recovery's Jobotron
+# warm-up (phase E). The default lean location omits Jobotron's jobs, so using
+# its panel requires restarting with this flag. The runner's "Start Jobotron
+# too" checkbox passes it.
 JOBOTRON_WARMUP=0
 for _arg in "$@"; do
     case "$_arg" in
@@ -39,14 +39,23 @@ for _arg in "$@"; do
 done
 export JOBOTRON_WARMUP
 
+# Jobotron needs the monolithic location. Without it, avoid loading dbt,
+# Jobotron, casino, and dashboard definitions into every rebuild run worker.
+if [ "$JOBOTRON_WARMUP" = "1" ]; then
+    export DAGSTER_CODE_LOCATION=orchestration.definitions
+else
+    export DAGSTER_CODE_LOCATION=orchestration.reverse_etl_definitions
+fi
+
 log "=== Starting the demo's containers + the StarRocks serving stack ==="
+log "Dagster code location: $DAGSTER_CODE_LOCATION"
 # Redpanda is here as the KAFKA CONNECT WORKER's cluster (its internal
 # offset/config topics; the connector's consumer overrides its bootstrap to the
 # STAGING cluster via KAFKA_OUTPUT_*, which is the demo's data-path Kafka).
 # redpanda-init (casino topics) and the console stay out. Lakekeeper and hms
 # are also intentionally not started — the sync demo never touches them.
-DEMO_SERVICES="redpanda kafka-connect meta-node-0 compute-node-0 frontend-node-0 compactor-0 compactor-1 dagster-webserver dagster-daemon starrocks starrocks-cn starrocks-init cloudbeaver"
-if ! docker compose up -d $DEMO_SERVICES; then
+DEMO_SERVICES="redpanda kafka-connect meta-node-0 compute-node-0 frontend-node-0 compactor-0 dagster-webserver dagster-daemon starrocks starrocks-cn starrocks-reverse-etl-init cloudbeaver"
+if ! ENABLE_LAKEKEEPER=0 docker compose up -d $DEMO_SERVICES; then
     echo "❌ Container start failed — are the images built? Run ./bin/1_up.sh once" \
          "on a working network (VPN off) to build/pull them, then retry." >&2
     exit 1
@@ -70,25 +79,25 @@ wait_dagster() {
     done
 }
 wait_starrocks() {
-    # starrocks-init gates on both FE and CN healthchecks, so its exit code is the
+    # starrocks-reverse-etl-init gates on both FE and CN healthchecks, so its exit code is the
     # single "fully ready" signal. On a re-start the container is already exited 0
     # (compose does not re-run a completed one-shot) and this loop returns at once.
     for i in $(seq 1 150); do
-        state=$(docker inspect -f '{{.State.Status}} {{.State.ExitCode}}' starrocks-init 2>/dev/null || echo missing)
+        state=$(docker inspect -f '{{.State.Status}} {{.State.ExitCode}}' starrocks-reverse-etl-init 2>/dev/null || echo missing)
         case "$state" in
             "exited 0")
                 log "✅ StarRocks is ready."
                 return 0
                 ;;
             exited*)
-                log "❌ starrocks-init failed: $state" >&2
-                docker logs --tail 80 starrocks-init >&2 || true
+                log "❌ starrocks-reverse-etl-init failed: $state" >&2
+                docker logs --tail 80 starrocks-reverse-etl-init >&2 || true
                 return 1
                 ;;
         esac
         if [ "$i" -eq 150 ]; then
-            log "❌ starrocks-init did not complete after 5 minutes:" >&2
-            docker compose ps starrocks starrocks-cn starrocks-init >&2
+            log "❌ starrocks-reverse-etl-init did not complete after 5 minutes:" >&2
+            docker compose ps starrocks starrocks-cn starrocks-reverse-etl-init >&2
             return 1
         fi
         sleep 2
@@ -112,7 +121,7 @@ log "=== Recovering demo state (everything the demo needs) ==="
 # the top of 2_recover_demo_state.sh.
 ./bin/2_recover_demo_state.sh full
 
-# CloudBeaver (StarRocks web UI, :8978): finish its one-time setup over the
+# CloudBeaver (SQL UI, :8978): finish its one-time setup over the
 # API (admin user + the three demo connections) if a fresh workspace needs
 # it; seconds and a no-op otherwise. Non-fatal — the UI stays manually
 # usable if this fails.
@@ -120,14 +129,17 @@ log "=== Setting up CloudBeaver (admin + demo connections) ==="
 python3 scripts/setup_cloudbeaver.py \
     || echo "⚠️  CloudBeaver setup failed — open http://localhost:8978 and configure manually" >&2
 
-# the Jobotron panel is only announced when this start actually warmed it up
-# (--jobotron); the default start's output stays about the reverse-ETL demo
+# One URL per line after the timing, no duplicate server-start banner below.
+# The Jobotron panel is announced only when this start actually warmed it up.
+printf '\n\033[1;32m✅ Total startup time: %ds\033[0m\n\n' "$SECONDS"
+echo "Reverse-ETL demo: http://localhost:$PORT/?sync=delta"
 if [ "$JOBOTRON_WARMUP" = "1" ]; then
-    log "=== Demos on http://localhost:$PORT/?sync=delta and http://localhost:$PORT/jobotron ==="
-else
-    log "=== Demo on http://localhost:$PORT/?sync=delta ==="
+    echo "Jobotron demo: http://localhost:$PORT/jobotron"
 fi
-echo "    (StarRocks web UI: http://localhost:8978 — CloudBeaver, admin / Sr_poc_admin_2026)"
+echo "Dagster: http://localhost:3000"
+echo "CloudBeaver SQL UI: http://localhost:8978 — admin / Sr_poc_admin_2026"
+echo "StarRocks FE UI: http://localhost:8030 — root / blank password"
+printf '\n'
 set -a
 . "$(dirname "$0")/../.env"
 set +a

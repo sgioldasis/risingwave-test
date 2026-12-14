@@ -106,6 +106,10 @@ def build_duckdb_target_asset(cfg: DuckdbTargetConfig):
             for name in columns:
                 if name not in existing:
                     connection.execute(f'ALTER TABLE {table} ADD COLUMN "{name}" VARCHAR')
+            # A fresh/topic-reset run is a replacement, not an upsert into the old
+            # mirror: keys absent from the fresh topic must not survive from an
+            # earlier bulk demo. The source is already fully drained above.
+            connection.execute(f"DELETE FROM {table}")
             for key, after in events.items():
                 connection.execute(f"DELETE FROM {table} WHERE \"{cfg.key_column}\" = ?", [str(key)])
                 fields = [name for name in after if name != cfg.key_column]

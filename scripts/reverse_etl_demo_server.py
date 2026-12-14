@@ -1019,19 +1019,8 @@ class Handler(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
-    # the Jobotron panel mention only when this start actually warmed it up
-    # (JOBOTRON_WARMUP=1 — the start script's --jobotron flag); the reverse-ETL
-    # demo output stays about the reverse-ETL demo otherwise
-    panel = (
-        f" — Jobotron panel at http://localhost:{PORT}/jobotron"
-        if os.environ.get("JOBOTRON_WARMUP") == "1"
-        else ""
-    )
-    print(
-        f"Reverse-ETL demo at http://localhost:{PORT}/?sync=delta{panel} "
-        f"(Dagster: {DAGSTER_URL})",
-        flush=True,
-    )
+    # bin/3_run_reverse_etl_demo.sh prints the complete one-URL-per-line summary
+    # before starting this supervised server; do not duplicate its demo/Dagster links.
     class DualStackHTTPServer(ThreadingHTTPServer):
         """Listens on both IPv6 and IPv4 loopback: browsers resolve `localhost` to
         ::1 first on modern macOS, and the old IPv4-only bind refused them — Zen

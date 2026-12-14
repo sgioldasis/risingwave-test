@@ -64,6 +64,8 @@ BASE = {
     "reverse_etl_unittest_topic_setup",
     # the teardown asset the rebuild job chains ahead of the setup selection
     "reverse_etl_unittest_reset_all",
+    # setup/rebuild are not complete until every target has the snapshot
+    "reverse_etl_unittest_initialized",
 }
 
 
@@ -140,6 +142,29 @@ class TestJobs:
         assert len(defs.asset_checks) == 1
         assert len(defs.schedules) == 1
 
+    def test_setup_and_rebuild_force_a_snapshot_but_the_regular_sync_does_not(self, resources):
+        defs = with_fakes(build(), resources)
+        expected = {
+            "ops": {
+                "reverse_etl_unittest_to_kafka": {
+                    "config": {"force_snapshot": True}
+                }
+            }
+        }
+        assert defs.resolve_job_def("reverse_etl_unittest_setup_job").run_config == expected
+        assert defs.resolve_job_def("reverse_etl_unittest_rebuild_job").run_config == {
+            "ops": {
+                **expected["ops"],
+                "reverse_etl_unittest_reset_all": {
+                    "config": {"preserve_watermark": True}
+                },
+                "reverse_etl_unittest_table_setup": {
+                    "config": {"preserve_watermark": True}
+                },
+            }
+        }
+        assert not defs.resolve_job_def("reverse_etl_unittest_sync_job").run_config
+
 
 class TestSetupJobSelection:
     # the setup job's selection: everything the demo builds except the reset_all asset,
@@ -151,12 +176,31 @@ class TestSetupJobSelection:
         return {key.to_user_string() for key in resolved.asset_layer.executable_asset_keys}
 
     def test_the_sync_asset_depends_on_the_demo_setup_and_topic_assets(self):
-        """The bare core declares no deps; the demo wires its own assets in as upstream ones."""
+        """The demo wires its setup and warm-start target ahead of the snapshot."""
+        defs = build()
         sync = next(
-            asset for asset in build().assets if "reverse_etl_unittest_to_kafka" in {k.to_user_string() for k in asset.keys}
+            asset for asset in defs.assets if "reverse_etl_unittest_to_kafka" in {k.to_user_string() for k in asset.keys}
         )
         (spec,) = sync.specs
         assert {dep.asset_key.to_user_string() for dep in spec.deps} == {
+            "reverse_etl_unittest_table_setup",
+            "reverse_etl_unittest_topic_setup",
+            "reverse_etl_unittest_risingwave_target",
+            "reverse_etl_unittest_jdbc_sink",
+        }
+        risingwave = next(
+            asset for asset in defs.assets if "reverse_etl_unittest_risingwave_target" in {k.to_user_string() for k in asset.keys}
+        )
+        (target_spec,) = risingwave.specs
+        assert {dep.asset_key.to_user_string() for dep in target_spec.deps} == {
+            "reverse_etl_unittest_table_setup",
+            "reverse_etl_unittest_topic_setup",
+        }
+        sink = next(
+            asset for asset in defs.assets if "reverse_etl_unittest_jdbc_sink" in {k.to_user_string() for k in asset.keys}
+        )
+        (sink_spec,) = sink.specs
+        assert {dep.asset_key.to_user_string() for dep in sink_spec.deps} == {
             "reverse_etl_unittest_table_setup",
             "reverse_etl_unittest_topic_setup",
         }
@@ -164,6 +208,14 @@ class TestSetupJobSelection:
 
     def test_the_setup_job_runs_the_pipeline_assets_and_the_topic_asset(self, resources):
         assert self.selected(build(), resources, "reverse_etl_unittest_setup_job") == self.SETUP_SELECTION
+
+    def test_setup_and_rebuild_skip_the_duplicate_sink_health_check(self, resources):
+        for job_name in (
+            "reverse_etl_unittest_setup_job",
+            "reverse_etl_unittest_rebuild_job",
+        ):
+            resolved = with_fakes(build(), resources).resolve_job_def(job_name)
+            assert not set(resolved.asset_layer.asset_graph.asset_check_keys)
 
     def test_seed_runs_in_the_setup_job_too(self, resources):
         defs = build(sync__seed_statements=["SELECT 1"])
@@ -204,6 +256,35 @@ class TestTargets:
         (target_spec,) = duckdb_target.specs
         assert {dep.asset_key.to_user_string() for dep in target_spec.deps} == {"reverse_etl_unittest_to_kafka"}
         assert "reverse_etl_unittest_to_kafka" in {k.to_user_string() for k in resolved.asset_layer.executable_asset_keys}
+
+    def test_the_starrocks_load_starts_before_the_snapshot_sync(self, resources):
+        defs = build(
+            sync__encoding="avro",
+            sync__schema_registry_url="http://registry.invalid",
+            targets__targets=["starrocks"],
+            targets__starrocks_table="reverse_etl_unittest_target",
+        )
+        # Resolving the job also proves the reversed edges introduce no cycle.
+        with_fakes(defs, resources).resolve_job_def("reverse_etl_unittest_setup_job")
+
+        def dependencies(asset_name):
+            asset = next(
+                asset
+                for asset in defs.assets
+                if asset_name in {key.to_user_string() for key in asset.keys}
+            )
+            (spec,) = asset.specs
+            return {dep.asset_key.to_user_string() for dep in spec.deps}
+
+        assert dependencies("reverse_etl_unittest_starrocks_target") == {
+            "reverse_etl_unittest_topic_setup",
+            "reverse_etl_unittest_table_setup",
+        }
+        assert dependencies("reverse_etl_unittest_to_kafka") == {
+            "reverse_etl_unittest_topic_setup",
+            "reverse_etl_unittest_table_setup",
+            "reverse_etl_unittest_starrocks_target",
+        }
 
     def test_no_postgres_target_removes_the_health_check_job_and_schedule(self):
         defs = build(targets__targets=["risingwave"])

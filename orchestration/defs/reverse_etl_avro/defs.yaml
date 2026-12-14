@@ -51,26 +51,15 @@ attributes:
       - "id BIGINT NOT NULL"
       - "value STRING"
       - "updated_at TIMESTAMP"
-    # Demo seed, run BEFORE the setup/rebuild job's sync: table_setup baselines the
-    # watermark at the fresh table's current version BEFORE these statements commit,
-    # so the job's one sync reads exactly the seed's versions and lands the rows on
-    # the targets in the same run. {source_table}
-    # is substituted with the source table name. The MERGE keeps re-runs
-    # idempotent, and the trailing update + delete give every fresh setup its
-    # first update and delete events.
+    # Reset this demo-owned source to its final two rows before the forced
+    # current-version snapshot. TRUNCATE + one INSERT avoids replaying any older
+    # bulk-demo rows as CDC deletes. {source_table} names the source table.
     seed_statements:
+      - "TRUNCATE TABLE {source_table}"
       - |
-        MERGE INTO {source_table} AS target
-        USING (
-          SELECT 1 AS id, 'first' AS value, current_timestamp() AS updated_at
-          UNION ALL SELECT 2, 'second', current_timestamp()
-          UNION ALL SELECT 3, 'third', current_timestamp()
-        ) AS source
-        ON target.id = source.id
-        WHEN MATCHED THEN UPDATE SET target.value = source.value, target.updated_at = source.updated_at
-        WHEN NOT MATCHED THEN INSERT (id, value, updated_at) VALUES (source.id, source.value, source.updated_at)
-      - "UPDATE {source_table} SET value = 'second-updated', updated_at = current_timestamp() WHERE id = 2"
-      - "DELETE FROM {source_table} WHERE id = 3"
+        INSERT INTO {source_table} (id, value, updated_at)
+        SELECT 1, 'first', current_timestamp()
+        UNION ALL SELECT 2, 'second-updated', current_timestamp()
 
   # The downstream side of the seam: the target names and the selection. The targets are
   # consumers of the sync's topic; the sync itself knows nothing of them.

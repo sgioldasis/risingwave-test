@@ -24,7 +24,7 @@ refreshed.
 
 ## 2. Where the table goes, and the properties
 
-- **Schema:** `de_dev.sr_poc_external`, where the reverse-ETL source tables
+- **Schema:** `de_dev.sr_poc_vented_test2`, where the reverse-ETL source tables
   live (not `de_dev.sr_poc`).
 - **Name:** `reverse_etl_<name>_source`. The reset job only touches names with
   the `reverse_etl_` prefix in the configured schema, and with `name: company`
@@ -60,7 +60,7 @@ Result on 2026-10-25 (serverless starter warehouse): 32 / 32 / 0, so
 ### Step 1 — Create the source table (SQL editor or a serverless warehouse)
 
 ```sql
-CREATE TABLE de_dev.sr_poc_external.reverse_etl_company_source
+CREATE TABLE de_dev.sr_poc_vented_test2.reverse_etl_company_source
 AS SELECT * FROM de_dev.kaizen_wars.dim_company;
 ```
 
@@ -69,16 +69,27 @@ AS SELECT * FROM de_dev.kaizen_wars.dim_company;
 `orchestration/defs/reverse_etl_company/defs.yaml`:
 
 ```yaml
-type: orchestration.components.reverse_etl_cdf_sync.ReverseEtlCdfSync
+type: orchestration.components.reverse_etl_cdf_demo.ReverseEtlCdfDemo
 
 attributes:
   name: company
-  catalog: de_dev
-  schema_name: sr_poc_external
-  key_column: Company_ID
-  state_backend: delta
-  encoding: json
-  propagate_drops: false
+  sync:
+    sync_name: reverse_etl_company
+    source_table: reverse_etl_company_source
+    state_table: reverse_etl_company_state
+    state_schema: sr_poc_vented_test2
+    state_backend: iceberg
+    read_engine: databricks_sql
+    kafka_topic: reverse_etl_company_topic
+    catalog: de_dev
+    schema_name: sr_poc_vented_test2
+    key_column: Company_ID
+    encoding: json
+    propagate_drops: false
+  targets:
+    connector_name: reverse_etl_company_sink
+    postgres_table: reverse_etl_company_target
+    risingwave_table: reverse_etl_company_target
 ```
 
 `source_columns` is left unset. It is optional: it is only the column DDL for
@@ -100,10 +111,10 @@ Wait about 30 seconds for `localhost:3000`, then confirm the
 
 ### Step 4 — Run the setup job
 
-Dagster UI → Jobs → `reverse_etl_company_setup_job` → Launch run. It creates
-the state table, the Kafka topic and Avro subjects, and the RisingWave target,
-runs the first sync (a backfill, expected to emit 32 insert events), and
-creates the Debezium JDBC sink to Postgres.
+Dagster UI → Jobs → `reverse_etl_company_setup_job` → Launch run. It validates or creates
+the state table, the Kafka topic and Avro subjects, and the RisingWave target, runs a
+forced current-version snapshot (expected to emit 32 insert events), creates the Debezium
+JDBC sink to Postgres, and waits for both targets to contain 32 rows.
 
 ### Step 5 — Verify
 
@@ -129,16 +140,16 @@ Never `CREATE OR REPLACE` the state table.
 Add a cron automation to the `reverse_etl_company_to_kafka` asset (Dagster UI
 → Automation).
 
-### Permissions: let the reset job drop the copy
+### Permissions: only demo-owned table recreation needs MANAGE
 
-You created the copy by hand, so you own it, and the reset job runs as the service principal, which has
-`ALL PRIVILEGES` on the schema but not `MANAGE` on your table. Without `MANAGE` the job fails at
-`<name>_drop_databricks_tables` with `PERMISSION_DENIED ... does not have MANAGE on Table ...`. Grant it once,
-after creating the table (a recreated table starts with no grants). For service principals the grant takes
-the **application ID**, not the display name, and the principal name needs back quotes:
+Reset no longer drops Databricks source/state tables, and this existing-table configuration never recreates its
+external source. `MANAGE` is needed only for a demo-owned table (`source_columns` configured) whose incompatible
+options make setup drop and recreate it. In that case grant the service principal once, after creating the table
+(a recreated table starts with no grants). For service principals the grant takes the **application ID**, not the
+display name, and the principal name needs back quotes:
 
 ```sql
-GRANT MANAGE ON TABLE de_dev.sr_poc_external.reverse_etl_company_source
+GRANT MANAGE ON TABLE de_dev.sr_poc_vented_test2.reverse_etl_company_source
 TO `27a78a40-69f4-40e0-9768-ba39d58a6a55`;   -- sp-stkznneusrpoccdddevstd-contributor
 ```
 
@@ -146,17 +157,15 @@ Find the ID with `databricks service-principals list --profile personal`.
 
 ### If a reset fails halfway
 
-The reset clears this sync's watermark rows in its own UC Delta state table, `de_dev.sr_poc_external.reverse_etl_company_state`,
-**before** it touches Databricks (changed 2026-10-25; it used to clear it after the drops). The clear is best-effort:
-if the table does not exist yet (a reset before the first setup), the reset logs "State clear skipped" and carries
-on instead of failing. Earlier, a failed drop left the old watermark behind, and
-once the source was recreated at version 0 the next sync found nothing new and loaded nothing, silently:
-Dagster showed a green run with `events_synced` empty, and the targets stayed empty. If you ever see that,
-delete the sync's rows by hand and sync again — a warehouse `DELETE` in a Databricks SQL editor (delta-rs clears
-the table too):
+Reset clears this sync's watermark rows in its own UC Iceberg state table,
+`de_dev.sr_poc_vented_test2.reverse_etl_company_state`, then clears the location cache. It does not drop either
+Databricks table. The clear is best-effort: if the table does not exist yet (a reset before the first setup),
+reset logs "State clear skipped" and carries on. The following forced snapshot establishes the new watermark only
+after Kafka delivery. If you manually drop and recreate the source outside this flow, clear stale watermark rows
+first — a warehouse `DELETE` in a Databricks SQL editor (the asset uses PyIceberg over vended credentials):
 
 ```sql
-DELETE FROM de_dev.sr_poc_external.reverse_etl_company_state
+DELETE FROM de_dev.sr_poc_vented_test2.reverse_etl_company_state
 WHERE sync_name = 'reverse_etl_company';
 ```
 
@@ -170,7 +179,7 @@ source table and key:
 
 - `orchestration/defs/reverse_etl_company_drt/defs.yaml` (`ReverseEtlDrtSync`, `name: company`)
 - `orchestration/drt_demo/syncs/reverse_etl_company_drt.yml` (source `SELECT * FROM
-  de_dev.sr_poc_external.reverse_etl_company_source`, target `reverse_etl_company_drt_target`, `upsert_key:
+  de_dev.sr_poc_vented_test2.reverse_etl_company_source`, target `reverse_etl_company_drt_target`, `upsert_key:
   [Company_ID]`, mirror mode with the tracked strategy). The drt asset refuses to run if this file's names
   disagree with the sync config.
 

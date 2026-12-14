@@ -1,6 +1,6 @@
 # Reverse-ETL technical design — every decision and its reason
 
-Design record for **kaizen-dagster-reverse-etl 0.2.16** (the library) and the demo
+Design record for **kaizen-dagster-reverse-etl 0.2.19** (the library) and the demo
 deployment built on it in the `risingwave-test` repository. Companion file:
 `reverse_etl_library_code.md` — the complete library source, every module, which this
 document references by module name. Read the two together: this document says *why*;
@@ -294,6 +294,32 @@ lexicographically, which would corrupt the watermark.
   state row from pairing one commit's names with another's ids ("the leak wrote state
   rows pairing one commit's names with another's ids (id=None), which would turn the
   next sync's diff into a bogus drop").
+
+---
+
+### 4.8 Run-scoped metadata reuse (0.2.17)
+
+The sync avoids repeating control-plane work without weakening version pinning:
+
+- **SQL schema once per chunk:** the current `information_schema` answer serves the
+  schema-change check and the snapshot/range envelope. When the last event chunk's
+  version is the final version, that same answer also serves the state write; a later
+  schema-only commit still forces a fresh final read.
+- **Avro serializers by exact schema:** `serializers_for()` caches the key/value pair
+  by `tuple(row_fields)` for one run, shared by production and raw previews. A fresh
+  run constructs and revalidates against the registry, so no registry state leaks
+  across runs.
+- **Delta fields + IDs from one pinned handle:** `get_schema()` returns both from a
+  single `DeltaTable` at an exact version. The run caches that pair for schema
+  splitting, event envelopes and final state. `read_changes()` likewise uses its
+  current handle for fields and history instead of reopening it. Handles never cross
+  versions.
+- **Demo target inspection by source schema:** `DemoSyncHooks` still receives every
+  event-bearing chunk, but RisingWave/StarRocks `information_schema` checks happen
+  only once per unchanged schema per run. `run_start` clears the cache, a changed
+  `row_fields` invalidates it immediately, and only a successful target check is
+  cached. A rebuilt or externally altered target is therefore checked on the next
+  run's first chunk.
 
 ---
 
@@ -745,27 +771,60 @@ of the proven size. The reset flow clears the table when the demo is done.
   rebuild — exercised for real the same day, when staging deleted
   `reverse_etl_delta_topic` and both delta UC tables while the other four syncs'
   artifacts survived.
-- **The rebuild job folds everything into one launch** (2026-12-13): teardown
-  (`reset_all` asset) → tables (with the **pre-seed watermark baseline**) → topic →
-  seed → the sync that delivers the seeds → targets. The old three-run Reset-and-set-up
-  chain (reset job, setup job, first data sync) became one run — one run-worker import
-  instead of three, and no separate first-sync round (the recovery's C2 phase is gone;
-  a cold start went 223s → 137s of recovery). The op-based `reverse_etl_<sync>_reset_job`
-  was removed with it: teardown without rebuilding is the `reset_all` asset.
-- **The pre-seed watermark baseline is what makes one sync enough.** The sync's
-  first-run contract baselines at the table's CURRENT version when the state is empty —
-  with the seed already committed, that silently skips the seeds (tried as a pure
-  reorder and reverted the same day). `table_setup` instead writes the state row
-  explicitly: the fresh table's current version + `last_schema_json` (the wire's
-  name + columnMapping-id format, or the drop/rename guard misreads the next run).
-  The graph enforces the order: the seed's dep is table_setup, and the sync's deps
-  gained the seed — selecting the sync alone (the UI's Sync button) runs unblocked.
+- **The reverse-ETL-only startup uses a lean code location** (2026-12-14):
+  `orchestration.reverse_etl_definitions` builds the five sync YAML components directly, without
+  importing the monolithic location's dbt, Jobotron, casino, or dashboard definitions. The
+  notebook, consumer, and DRT comparison definitions are included. Five concurrent imports
+  measured 3.14s versus 12.54s. The `--jobotron` startup flag selects the full
+  location instead, since lean mode deliberately omits Jobotron's jobs.
+- **The rebuild job folds everything into one launch** (2026-12-13, optimized
+  2026-12-14): teardown (`reset_all` asset) → validate/reuse compatible Databricks
+  tables → topic → target setup and `TRUNCATE` + final seed rows for demo-owned sources →
+  forced current-version snapshot → readiness verification. The JDBC connector,
+  RisingWave table and Delta's offset-0 StarRocks Routine Load are upstream of the
+  snapshot: their consumers ingest while the sync reads and produces. This measured
+  45s for the four-sync rebuild versus 53s with post-snapshot JDBC/RisingWave setup.
+  A full cold start then measured 103s (43s containers/readiness, 59s recovery with
+  five rebuilds in 56s, and 1s CloudBeaver setup). Cold Delta took 50.5s: its snapshot
+  was still 16.3s, with the increase concentrated in cold RisingWave setup/catch-up
+  and Delta's additional StarRocks target.
+  The old three-run Reset-and-set-up chain became one run; the newer initialization
+  removes the drop/recreate DDL, pre-seed state write and historical CDF/topic replay
+  as well.
+  Teardown without rebuilding is the `reset_all` asset. Within reset, connector deletion
+  stays first while Kafka, RisingWave, Postgres, and registry cleanup overlap in a small
+  thread pool; standalone watermark clearing remains last and runs only after every branch
+  succeeds. Rebuild defers the clear for compatible sources, and table setup clears only
+  when recreating a source whose version can reset to zero.
+- **The forced snapshot is what makes a fresh start cheap and correct.** Standalone reset
+  clears the watermark; rebuild preserves it for compatible sources until successful delivery.
+  Setup/rebuild passes `force_snapshot: true` only to its sync step.
+  Both readers then emit the pinned CURRENT table contents as inserts, even when no
+  new commit exists, and bypass the idle no-op return. They never reconstruct the
+  `TRUNCATE` or a previous bulk load, so a million-row prior demo restarts with only
+  the two final seed rows. Ordinary sync jobs remain incremental. The graph enforces
+  seed-before-sync, and selecting the ordinary sync alone remains unblocked.
+- **A green run means initialized, not merely materialized.** The final
+  `<sync>_initialized` asset consumes the sync's returned event count and waits for
+  JDBC lag zero plus that exact row count in every selected target. For StarRocks it
+  also requires a running Routine Load whose last-consumed progress reaches the
+  next-write position (`Progress + 1`, with `OFFSET_ZERO` normalized). Independent
+  target checks run concurrently, and setup/rebuild omits the redundant sink health
+  check (its standalone job/schedule remains). A just-created Postgres or RisingWave
+  table may briefly be invisible to a fresh connection; that polls as zero rows rather
+  than aborting initialization. Kafka Connect's demo worker flushes
+  offsets every 1s instead of the 60s default, connector status and topic-deletion
+  polls also use 1s instead of 3s, so this correctness gate does not add avoidable delay. Reverse-ETL-only StarRocks init similarly
+  tunes the Routine Load scheduler and consume interval to 1s (defaults 10s and 15s;
+  lowering the 12s Kafka timeout was measured to have no startup benefit).
+  A wrong count or stuck consumer times out instead of letting the
+  startup script announce an empty demo.
 - **The StarRocks serving load pins offsets 0 on a fresh create** (2026-12-13): a
-  fresh Routine Load without explicit offsets starts at the topic END — harmless while
-  the serving step ran before anything produced, but the folded rebuild delivers the
-  seeds BEFORE its `starrocks_target` step, so the fresh load skipped them and the
-  serving table stayed empty. With no old job to learn partitions from, the asset
-  reads the partition list live from Kafka and pins `kafka_offsets = "0,0,…,0"`.
+  fresh Routine Load without explicit offsets starts at the topic END, which can skip
+  existing or future snapshot events depending on step order. With no old job to learn
+  partitions from, the asset reads the partition list live from Kafka and pins
+  `kafka_offsets = "0,0,…,0"`. The demo now puts this target BEFORE the sync, so the
+  consumer's one-time external Kafka setup overlaps snapshot production safely.
 - **The UI rail locks while anything runs** (2026-12-13): the inspect checks (readers,
   Postgres, Flight, DuckDB) joined the run/rebuild lock — and the lock's unlock had
   been silently throwing on the 3D page (an undeclared `helper` in a strict module),

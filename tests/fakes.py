@@ -133,7 +133,7 @@ class FakeStarrocks:
 class FakeDatabricks:
     def __init__(
         self, calls: list, sql_error=None, location_error=None, table_location="abfss://x", table_columns=(),
-        state_location=None, state_fqn=None,
+        state_location=None, state_fqn=None, metadata=None, metadata_by_fqn=None,
     ):
         self.calls, self.sql_error, self.location_error = calls, sql_error, location_error
         self.location = table_location
@@ -143,9 +143,11 @@ class FakeDatabricks:
         # state_fqn (the library sync's (token, fqn) calls, which pass no cfg).
         self.state_location = state_location
         self.state_fqn = state_fqn
+        self.metadata = metadata
+        self.metadata_by_fqn = metadata_by_fqn or {}
         self.table_columns = table_columns  # what DESCRIBE TABLE reports
-        # The table_setup watermark baseline reads the source's current version through
-        # the same client; tests that care pin it, the rest just see it recorded.
+        # Version lookups share this client; tests that care pin the value, the
+        # rest just see the call recorded.
         self.workspace_url = "https://fake-databricks"
         self.table_version_value = 7
 
@@ -171,6 +173,13 @@ class FakeDatabricks:
                 "result": {"data_array": [[name] for name in self.table_columns]},
             }
         return {}
+
+    def table_metadata(self, token, cfg=None, fqn=None, **_):
+        if self.location_error:
+            raise self.location_error
+        fqn = fqn if fqn is not None else cfg
+        self.calls.append(("metadata", fqn))
+        return self.metadata_by_fqn.get(fqn, self.metadata)
 
     def table_location(self, token, cfg=None, fqn=None, **_):
         if self.location_error:

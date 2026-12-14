@@ -113,7 +113,7 @@ def _wait_for_running(
             return status
         if time.monotonic() > deadline:
             raise RuntimeError(f"{name} not RUNNING after {timeout_s}s: {states}")
-        time.sleep(3)
+        time.sleep(1)
 
 
 def build_debezium_sink_asset(cfg: PostgresTargetConfig):

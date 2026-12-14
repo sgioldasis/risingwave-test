@@ -8,6 +8,7 @@ Run from the repo root:  .venv/bin/python -m pytest
 """
 
 import re
+import types
 
 import dagster as dg
 import pytest
@@ -392,3 +393,29 @@ class TestTableAsset:
 
         result = self.materialize(Failing(), "json", [], monkeypatch)
         assert not result.success and "frontend unreachable" in error_text(result)
+
+
+def test_field_only_schema_reads_skip_the_delta_column_id_lookup(monkeypatch):
+    from kaizen_dagster_reverse_etl.core import delta_reader
+    from kaizen_dagster_reverse_etl.core.connections import DatabricksApi
+
+    credential = {
+        "account_name": "invalid",
+        "sas_token": "fake",
+        "location": "abfss://invalid/source",
+    }
+    monkeypatch.setattr(
+        DatabricksApi,
+        "vended_read_credential",
+        lambda self, token, fqn: credential,
+    )
+    monkeypatch.setattr(delta_reader, "set_vended_credential", lambda credential: None)
+    monkeypatch.setattr(delta_reader, "get_row_fields", lambda location: FIELDS)
+
+    def unexpected_ids(location):
+        raise AssertionError("field-only read requested column IDs")
+
+    monkeypatch.setattr(delta_reader, "get_column_ids", unexpected_ids)
+    databricks = types.SimpleNamespace(workspace_url="https://workspace.invalid")
+    cfg = make_config(read_engine="delta_rss")
+    assert connections.source_row_fields(databricks, "token", cfg) == FIELDS
