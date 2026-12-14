@@ -177,19 +177,20 @@ The real port-4002 launch path then measured **0.285s launch acknowledgment** an
 `RUN_STARTING → RUN_START`**. Queued and active cancellation both finished as `CANCELED` (the queued run had
 zero steps), and a real worker SIGKILL caused conservative failure without replay or further steps; the next
 rebuild succeeded. Four untagged parallel rebuilds retained their readiness gates in **71s** with the warm
-worker present. The final offline suite passed **918 tests**, and all **11 warm-worker/startup mutations** were caught.
+worker present. The final offline suite passed **919 tests**, and all **12 warm-worker/startup mutations** were caught.
 `NOT_STARTED`/`QUEUED`/`STARTING` cards and components are deliberately dimmed and static in both HTML pages;
 active animation starts only on `STARTED`/`RUNNING`.
 
 This survives a normal container or demo **stop/start**. `dagster.yaml` and the supervised entrypoint are baked
 into `risingwave-test/dagster:local`; the launcher and worker Python modules are bind-mounted from the repo.
 The lean webserver starts one worker automatically whenever `REVERSE_ETL_WARM_ENABLED=1` (the Compose default),
-and daemon/full mode retain their normal entrypoint. `bin/1_up.sh` includes `uv.lock`, `dagster.yaml`, and
-`docker-entrypoint-dagster.sh` in its rebuild hash, so pulling a change to a baked file triggers a normal image
-build. While Docker Hub is unreachable on VPN, use `./bin/1_up.sh --offline` to reuse the already-built local
-image. Restart both Dagster containers after editing worker/launcher Python because long-lived imports do not
-follow bind-mount edits automatically. Set `REVERSE_ETL_WARM_ENABLED=0` and recreate the Dagster containers to
-disable warm routing.
+and daemon/full mode retain their normal entrypoint. `bin/1_up.sh` includes `uv.lock`, `Dockerfile.dagster`,
+`dagster.yaml`, and `docker-entrypoint-dagster.sh` in its rebuild hash, so pulling a change to a baked file
+triggers a normal image build. While Docker Hub is unreachable on VPN, use `./bin/1_up.sh --offline` to reuse
+the already-built local image. The Dockerfile precompiles site-packages after `uv sync`, preventing each cold
+run worker from recompiling the root-owned venv. Restart both Dagster containers after editing worker/launcher
+Python because long-lived imports do not follow bind-mount edits automatically. Set `REVERSE_ETL_WARM_ENABLED=0`
+and recreate the Dagster containers to disable warm routing.
 
 Fresh Dagster storage is initialized once under a shared volume-backed lock before the webserver, code server,
 warm worker, or daemon can run its own migration. This prevents concurrent constructors from stamping duplicate
@@ -204,9 +205,26 @@ and **94s recovery in both modes**, so the idle worker did not explain the slowe
 cold start with 61s readiness and ~17s default launches, dangling-image/build-cache cleanup plus an
 OrbStack restart restored the same code to **105s total**: **43s** readiness, **57s** rebuild wrapper,
 **61s** recovery, and **1s** final setup, with launches back to **4.5-4.7s**. Delta's **51.3s** body
-remained above its 46s record body, leaving the total 2s above the 103s record. All readiness gates
+was then above the previous 46s best body, leaving the total 2s above the then-record 103s. All readiness gates
 passed; peak webserver memory was 2.49 GiB with no OOM, memory-limit, or CPU throttling. Cold-start
 timings remain sensitive to host/Docker condition and remote latency.
+
+The launch regression also had a concrete image cause: the root-owned venv contained zero Dagster `.pyc` files,
+so every cold default worker recompiled its imports. `Dockerfile.dagster` now precompiles site-packages after
+`uv sync` (18,071 caches). This cut the isolated five-launch probe from 14.65-15.15s to 8.07-8.30s. The real
+image completed four standard rebuilds in 51s with 5.15-5.34s launches; a five-rebuild cold start produced
+5.99-6.44s launches (previously 11.2-11.6s) and reduced the rebuild wrapper from 82s to 74s. Total startup still
+rose from 134s to 141s because readiness rose from 45s to 58s and remote work stayed slow. Warm `SELECT 1`
+measured 0.89-1.14s, with a 5.77s post-idle statement, so warehouse/API latency remains separate.
+
+A one-time `OPTIMIZE` of the five Iceberg watermark tables preserved every row, reduced each table to one file,
+and cut concurrent state reads from 4.990s to 2.766s. That maintenance took about 38s and should run only
+occasionally outside startup, not on every cold start.
+
+A subsequent normal cold start set the **91s best total**: **43s** readiness, **45s** rebuild wrapper, **48s**
+recovery, and **1s** final setup, with all five rebuilds and readiness gates passing. Dagster launches were
+**1.542-1.620s** and bodies ranged from **31.379s to 41.920s** (Delta **41.920s**). This is 12s below the
+previous 103s record and 14s below the earlier 105s result.
 
 While a sync runs (2026-10-19): the diagram walks the sync's steps and, on success, continues through the
 downstream ones — the watermark move, the two readers, Postgres — before the green badges land; a failure

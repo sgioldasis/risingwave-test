@@ -809,8 +809,8 @@ of the proven size. The reset flow clears the table when the demo is done.
   unclaimed accepted work; claimed/active interruption fails conservatively (or completes cancellation), never
   blindly replaying external effects. Pending UI cards/nodes are dimmed and static until `STARTED`/`RUNNING`.
   A normal stop/start works because the launcher config and entrypoint are baked into the local image and the
-  Python modules are bind-mounted. `bin/1_up.sh` now hashes those baked files along with `uv.lock`, so a pulled
-  launcher/entrypoint change triggers a rebuild. `--offline` reuses the current image on VPN. The Compose
+  Python modules are bind-mounted. `bin/1_up.sh` hashes `uv.lock`, `Dockerfile.dagster`, and those baked files,
+  so a pulled build/launcher/entrypoint change triggers a rebuild. `--offline` reuses the current image on VPN. The Compose
   default is `REVERSE_ETL_WARM_ENABLED=1`; zero disables warm routing after container recreation.
 - **The rebuild job folds everything into one launch** (2026-12-13, optimized
   2026-12-14): teardown (`reset_all` asset) → validate/reuse compatible Databricks
@@ -1002,22 +1002,39 @@ mid-run adoption and exactly-once terminal cost/history reconciliation. Queued c
 active cancellation completed normally. A real worker SIGKILL with eight recorded steps produced a conservative
 failure, no replay and no later steps, followed by a successful rebuild. Four untagged parallel rebuilds passed
 all readiness gates in 71s with the worker present; independent checks found two rows in every configured
-Avro/CDF/orders/Delta target and a caught-up Delta StarRocks target. The final project suite passed **918
-passed, 4 skipped, 2 deselected, 1 expected xfailed**, and the warm/startup mutation group caught **11/11** mutations.
+Avro/CDF/orders/Delta target and a caught-up Delta StarRocks target. The final project suite passed **919
+passed, 4 skipped, 2 deselected, 1 expected xfailed**, and the warm/startup mutation group caught **12/12** mutations.
 
 A subsequent fresh-volume start verified the storage-initialization lock: the lean repository loaded, neither
 Dagster container hit the duplicate-head failure, and full recovery completed all five rebuilds plus serving
-checks in 58s (53s rebuild wrapper). Twenty focused warm/startup tests passed, including terminal-state
-bookkeeping; all 11 warm/startup mutations were caught.
+checks in 58s (53s rebuild wrapper). Twenty-one focused warm/startup tests passed, including terminal-state
+bookkeeping and the bytecode guard; all 12 warm/startup mutations were caught.
 
 A full cold-start A/B with the warm worker disabled/enabled produced 87s/86s rebuild wrappers and 94s
 recovery in both modes, ruling out the idle worker as the rebuild regression. After a 157s cold start
 with 61s readiness and ~17s default launches, dangling-image/build-cache cleanup plus an OrbStack
 restart restored the same code to **105s total**: 43s readiness, 57s rebuild wrapper, 61s recovery, and
-1s final setup, with launches back to 4.5-4.7s. Delta's 51.3s body remained above its 46s record body,
-leaving the total 2s above the 103s record. All readiness gates passed; peak webserver memory was
+1s final setup, with launches back to 4.5-4.7s. Delta's 51.3s body was then above the previous 46s best body,
+leaving the total 2s above the then-record 103s. All readiness gates passed; peak webserver memory was
 2.49 GiB with no OOM, memory-limit, or CPU throttling. These absolute timings remain sensitive to
 host/Docker condition and remote latency.
+
+The launch regression had a concrete image cause as well: the root-owned venv contained zero Dagster `.pyc`
+files, so each cold default worker recompiled its imports. `Dockerfile.dagster` now precompiles site-packages
+after `uv sync` (18,071 caches). The isolated five-launch probe improved from 14.65-15.15s to 8.07-8.30s; the
+real image completed four standard rebuilds in 51s with 5.15-5.34s launches. A five-rebuild cold start produced
+5.99-6.44s launches (previously 11.2-11.6s) and reduced the rebuild wrapper from 82s to 74s, while total startup
+rose from 134s to 141s because readiness rose from 45s to 58s and remote work stayed slow. Warm `SELECT 1`
+measured 0.89-1.14s and a post-idle statement 5.77s, so warehouse/API latency remains a separate constraint.
+
+One-time `OPTIMIZE` compaction preserved every watermark row, reduced each of the five Iceberg state tables to
+one file, and cut concurrent state reads from 4.990s to 2.766s. The maintenance pass took about 38s and belongs
+outside the startup critical path.
+
+A subsequent normal cold start set the **91s best total**: 43s readiness, 45s rebuild wrapper, 48s recovery,
+and 1s final setup, with all five rebuilds and readiness gates successful. Dagster launches were **1.542-1.620s**
+and bodies ranged from 31.379s to 41.920s (Delta 41.920s). This is 12s below the previous 103s record and 14s
+below the earlier 105s result.
 
 Hive 4.2 exposed one configuration incompatibility: its entrypoint renders
 `/opt/hive/conf/core-site.xml`, which took precedence over the previous Hadoop config

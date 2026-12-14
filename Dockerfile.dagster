@@ -91,6 +91,11 @@ RUN --mount=type=cache,target=/root/.cache/uv \
     UV_LINK_MODE=copy \
     uv sync --frozen --no-install-project --no-dev
 
+# Cold run workers cannot write bytecode into this root-owned venv. Precompile
+# it here so five parallel workers do not each recompile the same dependencies.
+RUN /opt/dagster-venv/bin/python -m compileall -q -j 4 \
+    /opt/dagster-venv/lib/python3.14/site-packages
+
 # (The Spark Ivy pre-warm and its compile check were removed with delta-spark
 # on 2026-10-21 -- they served the deleted reverse_etl_spark_reader.py. The
 # Iceberg compaction job stages its jars at /opt/iceberg-jars above and needs

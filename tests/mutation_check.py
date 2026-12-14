@@ -211,6 +211,12 @@ MUTATIONS = [
         "tests/test_reverse_etl_definitions.py",
     ),
     Mutation(
+        "warm", "run workers recompile installed dependencies", "Dockerfile.dagster",
+        'RUN /opt/dagster-venv/bin/python -m compileall -q -j 4 \\\n    /opt/dagster-venv/lib/python3.14/site-packages',
+        'RUN true',
+        "tests/test_reverse_etl_definitions.py",
+    ),
+    Mutation(
         "warm", "recovery failure reported as startup success", "bin/3_run_reverse_etl_demo.sh",
         'if ! ./bin/2_recover_demo_state.sh full; then', './bin/2_recover_demo_state.sh full\nif false; then',
         "tests/test_reverse_etl_definitions.py",
@@ -394,6 +400,7 @@ def main(groups: list[str]) -> int:
             shutil.copytree(ROOT / folder, work / folder, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
         shutil.copy(ROOT / "pyproject.toml", work / "pyproject.toml")
         shutil.copy(ROOT / "docker-entrypoint-dagster.sh", work / "docker-entrypoint-dagster.sh")
+        shutil.copy(ROOT / "Dockerfile.dagster", work / "Dockerfile.dagster")
         shutil.copy(ROOT / "docker-compose.yml", work / "docker-compose.yml")
         (work / "bin").mkdir()
         for script in ("1_up.sh", "3_run_reverse_etl_demo.sh", "3_rebuild_reverse_etl.sh"):

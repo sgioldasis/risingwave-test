@@ -74,10 +74,10 @@ run_sync_cmd() {
 SYNC_DONE=0
 DAGSTER_BUILD_HASH_FILE=".dagster_build_hash"
 
-# Use git's built-in object hashing — available wherever git is. The two
-# baked Dagster runtime files can change without any dependency update.
+# Use git's built-in object hashing — available wherever git is. The Dockerfile
+# and baked runtime files can change without any dependency update.
 hash_image_inputs() {
-    git hash-object uv.lock dagster.yaml docker-entrypoint-dagster.sh | git hash-object --stdin
+    git hash-object uv.lock Dockerfile.dagster dagster.yaml docker-entrypoint-dagster.sh | git hash-object --stdin
 }
 
 if command -v uv >/dev/null 2>&1; then

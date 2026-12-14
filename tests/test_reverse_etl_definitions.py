@@ -63,9 +63,17 @@ def test_lean_entrypoint_supervises_the_warm_worker_process_group():
     assert compose.count("- REVERSE_ETL_WARM_ENABLED=${REVERSE_ETL_WARM_ENABLED:-1}") == 2
 
 
-def test_dagster_image_hash_covers_baked_warm_worker_configuration():
+def test_dagster_image_hash_covers_baked_runtime_configuration():
     script = (Path(__file__).parent.parent / "bin" / "1_up.sh").read_text()
-    assert "git hash-object uv.lock dagster.yaml docker-entrypoint-dagster.sh" in script
+    assert "git hash-object uv.lock Dockerfile.dagster dagster.yaml docker-entrypoint-dagster.sh" in script
+
+
+def test_dagster_image_precompiles_run_worker_bytecode():
+    dockerfile = (Path(__file__).parent.parent / "Dockerfile.dagster").read_text()
+    compile_command = "/opt/dagster-venv/bin/python -m compileall -q -j 4"
+    assert compile_command in dockerfile
+    assert "/opt/dagster-venv/lib/python3.14/site-packages" in dockerfile
+    assert dockerfile.index("uv sync --frozen") < dockerfile.index(compile_command) < dockerfile.index("USER dagster")
 
 
 def test_seeded_sources_use_one_scripted_truncate_and_insert_request():

@@ -723,7 +723,7 @@ All factories take the config and return Dagster objects; all names come from it
   After a 157s cold start with 61s readiness and ~17s default launches, dangling-image/build-cache
   cleanup plus an OrbStack restart restored the same code to **105s total**: 43s readiness, 57s
   rebuild wrapper, 61s recovery, and 1s final setup, with launches back to **4.5-4.7s**. Delta's
-  51.3s body remained above its 46s record body, leaving the total 2s above the 103s record. All
+  51.3s body was then above the previous 46s best body, leaving the total 2s above the then-record 103s. All
   readiness gates passed; peak webserver memory was 2.49 GiB with no OOM, memory-limit, or CPU
   throttling. These absolute times remain sensitive to host/Docker condition and remote latency.
 - **Option B** (`reverse_etl_notebook_job.py`) — `reverse_etl_notebook_sync_job`
@@ -852,11 +852,25 @@ gotcha in §11).
   `RUN_STARTING → RUN_START`, **0.355s versus 9.444s** to the first step, and **13.405s versus 25.156s**
   launch-to-terminal. Real browser-server adoption/history/cost, queued/active cancellation, SIGKILL
   non-replay recovery, and four default parallel rebuilds (71s, all readiness gates) passed. The final suite
-  passed **918 tests**, with **11/11 warm-worker/startup mutations caught**.
+  passed **919 tests**, with **12/12 warm-worker/startup mutations caught**.
   The worker starts automatically on a normal lean stop/start. `bin/1_up.sh` hashes `uv.lock`,
-  `dagster.yaml`, and `docker-entrypoint-dagster.sh`, because the latter two are baked; use `1_up.sh --offline`
-  on VPN to retain the current local image. Python worker/launcher edits require a Dagster container restart,
-  while the demo server retains its existing supervised-restart rule.
+  `Dockerfile.dagster`, `dagster.yaml`, and `docker-entrypoint-dagster.sh`, because the latter three are baked;
+  use `1_up.sh --offline` on VPN to retain the current local image. Python worker/launcher edits require a
+  Dagster container restart, while the demo server retains its existing supervised-restart rule.
+  The Dockerfile now precompiles site-packages immediately after `uv sync`: the root-owned venv previously had
+  zero Dagster `.pyc` files, so every cold default worker recompiled its imports. Precompiling 18,071 caches cut
+  the isolated five-launch probe from 14.65-15.15s to 8.07-8.30s. On the real image, four standard rebuilds
+  passed in 51s with 5.15-5.34s launches. A five-rebuild cold start produced 5.99-6.44s launches (previously
+  11.2-11.6s) and an 82s → 74s rebuild wrapper, but total startup moved from 134s to 141s because readiness
+  rose from 45s to 58s and remote work stayed slow; this is not an end-to-end record claim. Warm `SELECT 1`
+  measured 0.89-1.14s and a post-idle statement 5.77s, so warehouse/API latency remains a separate constraint.
+  One-time `OPTIMIZE` compaction also reduced each of the five Iceberg watermark tables to one file with every
+  row unchanged and cut concurrent state reads from 4.990s to 2.766s. The 38s maintenance pass belongs outside
+  startup, not in the cold-start critical path.
+  A subsequent normal cold start set the **91s best total**: 43s readiness, 45s rebuild wrapper, 48s recovery,
+  and 1s final setup, with every rebuild and readiness gate successful. Dagster launches were **1.542-1.620s**
+  and bodies ranged from 31.379s to 41.920s (Delta 41.920s). This is 12s below the previous 103s record and
+  14s below the earlier 105s result.
 - **Laptop runs**: the `dagster` CLI loads `<CWD>/.env` and overrides real env —
   run from a neutral CWD with `PYTHONPATH=<repo>` (see [`REVERSE_ETL_LIVE_DEMO.md`](REVERSE_ETL_LIVE_DEMO.md)).
 - **The notebook** cannot import this repo; its widget defaults must be kept equal
