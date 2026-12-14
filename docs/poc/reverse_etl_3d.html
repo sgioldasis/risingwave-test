@@ -30,6 +30,7 @@
   .nlabel .th { font-size: 15px; font-weight: 650; letter-spacing: .02em; text-shadow: 0 1px 6px #000c, 0 0 2px #000; }
   .nlabel .ts { font-size: 11px; color: var(--muted); text-shadow: 0 1px 4px #000c; }
   .nlabel.dim { opacity: .68; transition: opacity .35s; }
+  .nlabel.pending { opacity: .45; transition: opacity .35s; }
   .nlabel.lit .th { color: var(--active); }
 
   .badge { transform: translate(-50%, -130%); font-size: 12px; font-weight: 600;
@@ -40,6 +41,7 @@
     border-radius: 50%; animation: spin .8s linear infinite; }
   .badge.ok .arc { display: none; }
   .badge.fail .arc { display: none; }
+  .badge.pending { color: var(--muted); }
   .badge.fading { opacity: 0; }
   @keyframes spin { to { transform: rotate(360deg); } }
   .badge .mark-ok { color: var(--ok); } .badge .mark-fail { color: var(--fail); }
@@ -99,7 +101,8 @@
     border: 1px solid rgba(255, 255, 255, 0.12); border-radius: 16px;
     box-shadow: 0 8px 26px rgba(0, 0, 0, 0.4);
     padding: 10px 13px; }
-  #live-run { margin-bottom: 4px; }
+  #live-run { margin-bottom: 4px; transition: opacity .2s; }
+  #live-run.pending { opacity: .35; }
   /* the live card breathes while its run is in flight; the class drops the
      moment the status turns terminal (render toggles it off) */
   #live-run.pulsing { animation: cardpulse 2.2s ease-in-out infinite; }
@@ -122,6 +125,7 @@
   .lr-card .lr-head b { font-size: 13px; }
   .lr-card .lr-status { font-size: 11.5px; font-weight: 650; letter-spacing: .04em; }
   .lr-card .lr-status.run { color: var(--active); }
+  .lr-card .lr-status.pending { color: var(--muted); }
   .lr-card .lr-status.ok { color: var(--ok); }
   .lr-card .lr-status.fail { color: var(--fail); }
   .lr-card .lr-meta { color: var(--muted); font-size: 11.5px; margin-top: 4px; }
@@ -787,7 +791,11 @@ function stagesRun(names, state) {
   for (const name of names) {
     const n = nodes[name]; if (!n) continue;
     const el = n.badgeEl;
-    if (state === "running") {
+    n.labelEl.classList.toggle("pending", state === "pending");
+    if (state === "pending") {
+      el.className = "badge pending";
+      el.innerHTML = '<span>starting</span>';
+    } else if (state === "running") {
       el.className = "badge";
       el.innerHTML = '<span class="arc"></span><span>working</span>';
     } else if (state === "done") {
@@ -801,7 +809,10 @@ function stagesRun(names, state) {
   }
 }
 function stagesClear() {
-  for (const n of Object.values(nodes)) n.badgeEl.style.opacity = "0";
+  for (const n of Object.values(nodes)) {
+    n.badgeEl.style.opacity = "0";
+    n.labelEl.classList.remove("pending");
+  }
 }
 function stagesFade() {
   for (const n of Object.values(nodes)) n.badgeEl.classList.add("fading");
@@ -885,7 +896,7 @@ const live = {
     this.render();
   },
   cls(status) {
-    return status === "SUCCESS" ? "ok" : ["FAILURE", "CANCELED", "POLLING FAILED"].includes(status) ? "fail" : "run";
+    return status === "SUCCESS" ? "ok" : ["FAILURE", "CANCELED", "POLLING FAILED"].includes(status) ? "fail" : ["NOT_STARTED", "QUEUED", "STARTING"].includes(status) ? "pending" : "run";
   },
   update(status, seconds, subs) {
     this.lastStatus = status; this.lastSeconds = seconds;
@@ -900,6 +911,7 @@ const live = {
     const card = $("live-run");
     card.style.display = "block";
     card.classList.toggle("pulsing", cls === "run");
+    card.classList.toggle("pending", cls === "pending");
     const hasMono = (this.subs || []).some((s) => s.mono);
     card.classList.toggle("expandable", hasMono);
     card.classList.toggle("expanded", this.expanded && hasMono);
@@ -1075,6 +1087,7 @@ function run(label, body, plan, btn, adopt = null) {
   for (const t of downTimers) clearTimeout(t);
   downTimers = [];
   stagesClear();
+  stagesRun(plan?.phases?.[0]?.nodes || [], "pending");
   if (btn) btn.classList.add("running");
   const phases = plan ? plan.phases : null;
   let idx = -1;
@@ -1106,7 +1119,11 @@ function run(label, body, plan, btn, adopt = null) {
     showStep(ph.card);   // the cycle's card always matches the lit phase
     live.note("phase " + (idx + 1) + "/" + phases.length);
   };
-  if (phases) { advance(); if (phases.length > 1) phaseTimer = setInterval(advance, 4000); }
+  const startPhases = () => {
+    if (!phases || realPhase || idx >= 0) return;
+    advance();
+    if (phases.length > 1) phaseTimer = setInterval(advance, 4000);
+  };
   live.begin(label, "");
   let started;
   (async () => {
@@ -1145,6 +1162,7 @@ function run(label, body, plan, btn, adopt = null) {
       }
       renderSession(st.session_cost);
       const done = ["SUCCESS", "FAILURE", "CANCELED"].includes(st.status);
+      if (!done && ["STARTED", "RUNNING"].includes(st.status)) startPhases();
       const subs = [];
       if (done) {
         subs.push(costSub(st.cost));

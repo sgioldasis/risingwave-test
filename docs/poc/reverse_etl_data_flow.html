@@ -44,6 +44,7 @@
   .teal rect { fill: var(--teal-f); stroke: var(--teal-s); } .teal .th { fill: var(--teal-t); } .teal .ts { fill: var(--teal-u); }
   .blue rect { fill: var(--blue-f); stroke: var(--blue-s); } .blue .th { fill: var(--blue-t); } .blue .ts { fill: var(--blue-u); }
   .node { transition: opacity .3s; }
+  .node.pending { opacity: .45; }
   .edge { stroke: var(--line); stroke-width: 1.5; opacity: .35; transition: opacity .3s; }
   .edge.on { stroke: var(--active); stroke-width: 2.5; opacity: 1; }
   .controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
@@ -143,6 +144,7 @@
   @keyframes spindash { to { stroke-dashoffset: -28.3; } }
   .badge text { font-size: 11px; font-weight: 700; }
   .badge.done text { fill: #2e9e4f; } .badge.fail text { fill: #d64545; }
+  .badge.pending text { fill: var(--muted); }
   .badge { transition: opacity .5s; }
   .badge.fading { opacity: 0; }
   @media (max-width: 1150px) {
@@ -541,7 +543,7 @@ function edgesLive(on) {
     flowEls[e].classList.toggle('on', $(e).classList.contains('on'));
   });
 }
-function stagesClear() { $('badges').innerHTML = ''; NODES.forEach(n => $('n-' + n).classList.remove('active')); }
+function stagesClear() { $('badges').innerHTML = ''; NODES.forEach(n => $('n-' + n).classList.remove('active', 'pending')); }
 function stagesRun(names, state) {
   $('badges').innerHTML = '';
   for (const n of names) {
@@ -563,12 +565,13 @@ function stagesRun(names, state) {
       const t = document.createElementNS(NS, 'text');
       t.setAttribute('x', cx); t.setAttribute('y', cy);
       t.setAttribute('text-anchor', 'middle'); t.setAttribute('dominant-baseline', 'central');
-      t.textContent = state === 'done' ? '\u2713' : '\u2717';
+      t.textContent = state === 'done' ? '\u2713' : state === 'pending' ? '\u2026' : '\u2717';
       b.appendChild(t);
     }
     $('badges').appendChild(b);
   }
   NODES.forEach(n => $('n-' + n).classList.toggle('active', state === 'running' && names.includes(n)));
+  NODES.forEach(n => $('n-' + n).classList.toggle('pending', state === 'pending' && names.includes(n)));
 }
 function stagesFade() {
   document.querySelectorAll('.badge').forEach(b => b.classList.add('fading'));
@@ -628,9 +631,9 @@ function costSub(cost) {
 // the run ends; Dagster reports only run status, so the walk is the page's
 // narration of the run, not per-phase telemetry.
 const SYNC_PLAN = {
-  // While the run is pending: the sync's own path, walked slowly (4s per
-  // phase) and looped. Dagster reports only run status, so the walk is the
-  // page's narration, not per-phase telemetry.
+  // Once Dagster reports the run active: the sync's own path, walked slowly
+  // (4s per phase) and looped. Queued/starting runs stay static. Dagster reports
+  // only run status, so the walk is narration, not per-phase telemetry.
   phases: [
     { step: 1, nodes: ['state', 'sync'] },
     { step: 2, nodes: ['src', 'sync'] },
@@ -658,6 +661,7 @@ const SETUP_PLAN = { phases: [{ step: 0, nodes: ['src', 'state', 'sync', 'reg', 
 async function run(label, body, out = $('result'), plan = null, btn = null) {
   stop(); lock(true);
   clearTimeout(badgeTimer); clearInterval(phaseTimer); stagesClear();
+  stagesRun(plan?.phases?.[0]?.nodes || [], 'pending');
   if (btn) btn.classList.add('running');
   const phases = plan ? plan.phases : null;
   let idx = -1;
@@ -673,10 +677,11 @@ async function run(label, body, out = $('result'), plan = null, btn = null) {
     // and the walk stops touching it.
     if (!realProgress) capRun('running' + (phases.length > 1 ? ' — phase ' + (idx + 1) + '/' + phases.length : ''));
   };
-  if (phases) {
+  const startPhases = () => {
+    if (!phases || realProgress || idx >= 0) return;
     advance();
     if (phases.length > 1) phaseTimer = setInterval(advance, 4000);
-  }
+  };
   const entry = say(label + ': starting…', null, 'run', out);
   let started;
   try { started = await post(body); }
@@ -706,6 +711,7 @@ async function run(label, body, out = $('result'), plan = null, btn = null) {
       continue;
     }
     const done = ['SUCCESS', 'FAILURE', 'CANCELED'].includes(s.status);
+    if (!done && ['STARTED', 'RUNNING'].includes(s.status)) startPhases();
     const subs = [];
     if (done) {
       subs.push(costSub(s.cost));
