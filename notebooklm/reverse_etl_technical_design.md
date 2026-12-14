@@ -831,6 +831,11 @@ of the proven size. The reset flow clears the table when the demo is done.
   leaving the rail disabled forever after the first run; declared and wired to the
   helper pill. The DuckDB-over-Flight demo's SQL also still grouped by `description`
   (the delta source's column) while it reads the avro source — fixed to `value`.
+- **The 3D detail panel preserves the scene** (2026-12-14): component details span the
+  available scene width between the action and operations rails instead of using a
+  narrow 430px card, and the text scrolls above 28vh rather than covering the pipeline
+  with a 44vh panel. The bulk row-count input shares the rail controls' 5px bottom
+  margin, keeping Make change in Databricks visually separated from the input.
 - **The notebook path exists as a comparison only** — running syncs via the Dagster
   asset is the default (the notebook job starts a costly Databricks cluster; the
   notebook is how a Databricks-side engineer would run the identical flow).

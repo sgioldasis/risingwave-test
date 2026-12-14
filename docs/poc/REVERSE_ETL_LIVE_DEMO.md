@@ -67,7 +67,9 @@ the pipeline as physical nodes, data particles flowing the real paths while a ru
 ops panel (Running / Session cost / History). A hard refresh mid-run is safe there: the demo server tracks
 every launched run, and the page re-attaches to the in-flight one on load — including a mid-flight Reset-and-set-up,
 which it re-chains so the reset's setup still finishes (card, cost and history all live server-side, so they
-survive any reload; a reset clears them with the cost total).
+survive any reload; a reset clears them with the cost total). Clicking a component opens its details in a bottom
+panel that spans the scene between the two rails; the text scrolls above 28vh so the panel does not obscure the
+pipeline.
 
 To run the steps from the page, start `./bin/3_run_reverse_etl_demo.sh` and open `http://localhost:4002/?sync=avro`.
 The script starts exactly the containers the demo touches — the Dagster stack, the local Redpanda (only the
@@ -385,7 +387,7 @@ with it, since the change ops build their SQL from it.
 ## 5d. Bulk-load rows (delta sync)
 
 The page's change dropdown has "bulk insert rows (delta)" — selecting it reveals a **row-count input**
-(default 1,000,000). One click runs the make_change job, which executes **one INSERT statement per commit of at
+(default 1,000,000), with the 3D rail's standard 5px spacing before **Make change in Databricks**. One click runs the make_change job, which executes **one INSERT statement per commit of at
 most 100,000 rows** (so 1,000,000 rows = ten statements; each commit chains off the previous one's `max(id)` via
 a scalar subquery, so repeated loads append after the last bulk row and the op works on a fresh table too). The
 per-commit ceiling is the point: with `REVERSE_ETL_CDF_CHUNK_VERSIONS=1` the sync reads one commit per chunk, and
