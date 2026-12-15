@@ -132,12 +132,18 @@ def build_table_setup_asset(cfg: ReverseEtlSyncConfig, reset_dep: "AssetKey | No
         # was the UniForm blocker (2026-11) and rid's retirement (2026-12-12) leaves
         # the natural key (id) as the column anyway — the seeds and the change helper
         # supply key values explicitly (max+1), so the table needs no sequence. The
-        # key column is deduped against source_columns (which also names it).
+        # key column is deduped against source_columns (which also names it). The
+        # informational primary key exposes that logical key to JDBC data editors;
+        # Databricks does not enforce uniqueness, so the seeds still must preserve it.
         key_ddl = f"{cfg.key_column} BIGINT NOT NULL"
+        primary_key_ddl = (
+            f"CONSTRAINT {cfg.source_table}_pk PRIMARY KEY ({cfg.key_column}) NOT ENFORCED"
+        )
         columns = ",\n            ".join(
             [
                 key_ddl,
                 *[c for c in cfg.source_columns if not c.split()[0] == cfg.key_column],
+                primary_key_ddl,
             ]
         )
         if cfg.uniform:

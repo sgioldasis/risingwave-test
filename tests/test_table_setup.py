@@ -62,6 +62,10 @@ def test_with_source_columns_the_table_is_created_if_absent(calls, monkeypatch, 
     assert len(statements) == 1
     assert cfg.source_fqn in statements[0][1]
     assert "description STRING" in statements[0][1]
+    assert (
+        f"CONSTRAINT {cfg.source_table}_pk PRIMARY KEY ({cfg.key_column}) NOT ENFORCED"
+        in statements[0][1]
+    )
     assert ("location", cfg.source_fqn) not in calls
 
 
