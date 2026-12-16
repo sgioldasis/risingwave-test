@@ -1,6 +1,6 @@
 # Reverse-ETL Library Usage in RisingWave-Test — Documentation Compendium
 
-**Snapshot date:** 2026-12-15
+**Snapshot date:** 2026-12-16
 
 **Library:** `kaizen-dagster-reverse-etl` **0.2.22**
 
@@ -21,6 +21,7 @@ This compendium preserves current guidance and historical design records without
 - The released 0.2.22 `ReverseEtlCdfSync` builds **one sync asset**, writes **Kafka only**, and creates **no infrastructure**. A team supplies the existing source, topic, and watermark state.
 - Current demo YAML uses **`ReverseEtlCdfDemo`**, not the released component directly. The demo wrapper creates demo-owned setup/reset/rebuild jobs and target assets, then calls the library's `build_sync_asset`.
 - `orchestration/components/reverse_etl_cdf_sync.py` is a separate project wrapper. Its `create_topic`/bootstrap behavior and the project target components are not part of the released 0.2.22 library component.
+- Demo-created source tables now declare an informational primary key on `cfg.key_column` in their generated `CREATE TABLE`. It is `NOT ENFORCED` and has no `RELY`; setup does not backfill existing tables, and the external company source remains untouched.
 - All five active demo syncs explicitly use Iceberg watermark state. The Avro/CDF/company/orders examples use the Databricks SQL reader; Delta uses vended delta-rs. Avro/JSON encoding is independent of the source reader. Check each YAML rather than generalizing one example to every sync.
 - The released component defaults `state_backend` to `delta`; the local project wrapper requires an explicit backend; the active demo explicitly selects `iceberg` for each sync.
 - `CdfSyncConfig` and the demo's `SyncAttributes` expose `read_engine`, but the released 0.2.22 component class does not expose it as a direct YAML attribute. Direct component users should validate the released field surface instead of copying the demo's engine-switching YAML.
@@ -47,9 +48,9 @@ The existing `notebooklm/reverse_etl_library_code.md` is not duplicated here bec
 ### Part I — Current library and demo usage
 
 1. `dagster-workspace/libraries/kaizen-dagster-reverse-etl/README.md` — 219 lines
-2. `notebooklm/reverse_etl_technical_design.md` — 1129 lines
+2. `notebooklm/reverse_etl_technical_design.md` — 1138 lines
 3. `docs/poc/REVERSE_ETL_JOURNEY.md` — 200 lines
-4. `docs/poc/REVERSE_ETL_LIVE_DEMO.md` — 675 lines
+4. `docs/poc/REVERSE_ETL_LIVE_DEMO.md` — 721 lines
 5. `docs/poc/REVERSE_ETL_CODE_WALKTHROUGH.md` — 906 lines
 6. `docs/poc/REVERSE_ETL_COMPONENT_GUIDE.md` — 341 lines
 7. `docs/poc/REVERSE_ETL_EXISTING_TABLE.md` — 543 lines
@@ -1072,6 +1073,15 @@ of the proven size. The reset flow clears the table when the demo is done.
 
 - **The rid columns were retired** (2026-12-12): identity columns blocked UniForm and
   served nothing downstream; the change droplet keys on `id`.
+- **Demo-created source tables declare their logical key at creation** (2026-12-16): the generated
+  `CREATE TABLE` appends `CONSTRAINT <source_table>_pk PRIMARY KEY (<key_column>) NOT ENFORCED`.
+  This exposes the key to JDBC data editors such as CloudBeaver; it is informational only, with no
+  uniqueness validation and no `RELY`, so the write path still owns duplicate prevention. The
+  change affects only new tables created from `source_columns`: setup does not backfill existing
+  tables, and the external company source remains untouched. Older demo-owned tables need the
+  equivalent one-time `ALTER TABLE ... ADD CONSTRAINT`, followed by a client metadata refresh;
+  the current Delta source already has `reverse_etl_delta_source_pk` on `id` (§13.4's CloudBeaver
+  driver notes and the live runbook's editing section).
 - **The sync labels/ops log and cost meter** (demo server) accumulate server-side so
   page reloads cannot reset them; the cards' rounded costs sum exactly to the total. The
   server also tracks every launched-but-unfinished run (`_ACTIVE_RUNS`) and reports it as
@@ -2316,6 +2326,52 @@ A DB client may display `updated_at_ts` as `2026-10-05 10:09:16.675 +0300`. The 
 - DBeaver: Settings (`⌘,` on a Mac) -> Editors -> Data Editor -> Data Formats, then tick "Use native date/time
   format" or set the Timestamp pattern to `yyyy-MM-dd HH:mm:ss.ffffff`; re-run the query.
 - `psql` shows the full value. The `+0300` is just the session time zone.
+
+#### Editing the Databricks source in CloudBeaver
+
+Demo-created source tables declare an **informational primary key at creation**: the generated
+`CREATE TABLE` includes `CONSTRAINT <source_table>_pk PRIMARY KEY (<key_column>) NOT ENFORCED`.
+This exposes the demo's logical key to JDBC data editors. It does **not** enforce or validate
+uniqueness, and it deliberately does not use `RELY`; the write path must still prevent duplicate
+keys because duplicates also break the sync's per-key event semantics.
+
+This is a **creation-time** change. Setup does not backfill a constraint onto an existing table,
+and the externally managed company source (`source_columns` unset) is never altered. For an older
+demo-owned Delta source, apply the equivalent one-time statement through the **Databricks
+(warehouse)** SQL editor:
+
+```sql
+ALTER TABLE de_dev.sr_poc_vented_test2.reverse_etl_delta_source
+ADD CONSTRAINT reverse_etl_delta_source_pk
+PRIMARY KEY (id) NOT ENFORCED;
+```
+
+The current Delta source already has this constraint. Before using grid updates, check for
+existing duplicates and discard any pending duplicate-row insert:
+
+```sql
+SELECT id, COUNT(*) AS row_count
+FROM de_dev.sr_poc_vented_test2.reverse_etl_delta_source
+GROUP BY id
+HAVING COUNT(*) > 1;
+```
+
+CloudBeaver 26.3 refuses existing-row grid edits when it sees no unique key ("No unique key was
+found. Data modification is not possible."), although it may still attempt an INSERT. After adding
+a key, reconnect or refresh the Databricks connection's metadata before testing the grid. If the
+driver still does not expose the key, the SQL editor remains the reliable editing path:
+
+```sql
+UPDATE de_dev.sr_poc_vented_test2.reverse_etl_delta_source
+SET description = 'third (demo) updated',
+    updated_at = current_timestamp()
+WHERE id = 3;
+```
+
+Use ISO timestamps (`YYYY-MM-DD HH:MM:SS`) or `current_timestamp()`, not a malformed value such as
+`2026-23-15`. Refresh the table after the statement and run the normal Delta sync; no rebuild is
+needed. Column renames and drops likewise use `ALTER TABLE ... RENAME COLUMN` or `DROP COLUMN`
+through the Databricks SQL editor, followed by the normal sync's schema-propagation path.
 
 #### If something goes wrong
 

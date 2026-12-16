@@ -662,6 +662,52 @@ A DB client may display `updated_at_ts` as `2026-10-05 10:09:16.675 +0300`. The 
   format" or set the Timestamp pattern to `yyyy-MM-dd HH:mm:ss.ffffff`; re-run the query.
 - `psql` shows the full value. The `+0300` is just the session time zone.
 
+## Editing the Databricks source in CloudBeaver
+
+Demo-created source tables declare an **informational primary key at creation**: the generated
+`CREATE TABLE` includes `CONSTRAINT <source_table>_pk PRIMARY KEY (<key_column>) NOT ENFORCED`.
+This exposes the demo's logical key to JDBC data editors. It does **not** enforce or validate
+uniqueness, and it deliberately does not use `RELY`; the write path must still prevent duplicate
+keys because duplicates also break the sync's per-key event semantics.
+
+This is a **creation-time** change. Setup does not backfill a constraint onto an existing table,
+and the externally managed company source (`source_columns` unset) is never altered. For an older
+demo-owned Delta source, apply the equivalent one-time statement through the **Databricks
+(warehouse)** SQL editor:
+
+```sql
+ALTER TABLE de_dev.sr_poc_vented_test2.reverse_etl_delta_source
+ADD CONSTRAINT reverse_etl_delta_source_pk
+PRIMARY KEY (id) NOT ENFORCED;
+```
+
+The current Delta source already has this constraint. Before using grid updates, check for
+existing duplicates and discard any pending duplicate-row insert:
+
+```sql
+SELECT id, COUNT(*) AS row_count
+FROM de_dev.sr_poc_vented_test2.reverse_etl_delta_source
+GROUP BY id
+HAVING COUNT(*) > 1;
+```
+
+CloudBeaver 26.3 refuses existing-row grid edits when it sees no unique key ("No unique key was
+found. Data modification is not possible."), although it may still attempt an INSERT. After adding
+a key, reconnect or refresh the Databricks connection's metadata before testing the grid. If the
+driver still does not expose the key, the SQL editor remains the reliable editing path:
+
+```sql
+UPDATE de_dev.sr_poc_vented_test2.reverse_etl_delta_source
+SET description = 'third (demo) updated',
+    updated_at = current_timestamp()
+WHERE id = 3;
+```
+
+Use ISO timestamps (`YYYY-MM-DD HH:MM:SS`) or `current_timestamp()`, not a malformed value such as
+`2026-23-15`. Refresh the table after the statement and run the normal Delta sync; no rebuild is
+needed. Column renames and drops likewise use `ALTER TABLE ... RENAME COLUMN` or `DROP COLUMN`
+through the Databricks SQL editor, followed by the normal sync's schema-propagation path.
+
 ## If something goes wrong
 
 - **Is the sink alive?** Each sink asset has a `sink_healthy` check (Checks tab of `reverse_etl_avro_jdbc_sink`),

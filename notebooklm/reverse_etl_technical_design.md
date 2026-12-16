@@ -760,6 +760,15 @@ of the proven size. The reset flow clears the table when the demo is done.
 
 - **The rid columns were retired** (2026-12-12): identity columns blocked UniForm and
   served nothing downstream; the change droplet keys on `id`.
+- **Demo-created source tables declare their logical key at creation** (2026-12-16): the generated
+  `CREATE TABLE` appends `CONSTRAINT <source_table>_pk PRIMARY KEY (<key_column>) NOT ENFORCED`.
+  This exposes the key to JDBC data editors such as CloudBeaver; it is informational only, with no
+  uniqueness validation and no `RELY`, so the write path still owns duplicate prevention. The
+  change affects only new tables created from `source_columns`: setup does not backfill existing
+  tables, and the external company source remains untouched. Older demo-owned tables need the
+  equivalent one-time `ALTER TABLE ... ADD CONSTRAINT`, followed by a client metadata refresh;
+  the current Delta source already has `reverse_etl_delta_source_pk` on `id` (§13.4's CloudBeaver
+  driver notes and the live runbook's editing section).
 - **The sync labels/ops log and cost meter** (demo server) accumulate server-side so
   page reloads cannot reset them; the cards' rounded costs sum exactly to the total. The
   server also tracks every launched-but-unfinished run (`_ACTIVE_RUNS`) and reports it as
