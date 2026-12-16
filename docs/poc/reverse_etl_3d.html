@@ -35,7 +35,7 @@
 
   .badge { transform: translate(-50%, -130%); font-size: 12px; font-weight: 600;
     background: var(--card); border: 1px solid var(--card-border); border-radius: 999px;
-    padding: 3px 10px; display: flex; gap: 6px; align-items: center;
+    padding: 3px 10px; display: flex; gap: 6px; align-items: center; white-space: nowrap;
     box-shadow: 0 2px 10px #000a; transition: opacity .5s; }
   .badge .arc { width: 12px; height: 12px; border: 2px solid var(--line); border-top-color: var(--active);
     border-radius: 50%; animation: spin .8s linear infinite; }
@@ -178,10 +178,11 @@
     background: var(--bg); text-align: center; }
 
   @media (prefers-reduced-motion: reduce) {
-    .badge .arc, button.running::before { animation-duration: 3s; }
+    .badge .arc, button.running::before { animation: none; }
     #live-run.pulsing, #live-run.pulsing::before { animation: none; }
     #live-run.pulsing::before { opacity: 0; }
   }
+  #live-run .lr-sub.run-note { color: var(--text); font-weight: 600; }
 </style>
 </head>
 <body data-palette="#e07a3f,#9279f0,#1eb472,#5a9cf5">
@@ -217,7 +218,7 @@
   </div>
   <div class="sgroup">
     <div class="slabel">Pipeline</div>
-    <button id="act-sync">Run sync (steps 2.1 – 2.5)</button>
+    <button id="act-sync">Run sync (steps 2 – 6)</button>
     <p class="hint" id="sync-hint">Zero-DBU vended reads of the new commits, fanned out to all three targets.</p>
   </div>
   <div class="sgroup">
@@ -247,7 +248,7 @@
   <div id="op-list"><p class="op-empty">nothing yet — run a sync or make a change</p></div>
 </aside>
 <div id="info"><div id="info-head"><h2></h2><button class="close" title="Close">✕</button></div><div id="info-body"><p></p></div></div>
-<div id="hint-bar">drag to orbit · scroll to zoom · click a component<button id="orbit-toggle" class="on">auto-orbit: on</button></div>
+<div id="hint-bar">drag to orbit · scroll to zoom · double-click to focus<button id="orbit-toggle" class="on">auto-orbit: on</button></div>
 
 <div id="fallback"><div>
   <h2>WebGL is not available</h2>
@@ -257,6 +258,7 @@
 <script type="importmap">
 { "imports": { "three": "./js/three.module.js" } }
 </script>
+<script src="/js/reverse_etl_sync_telemetry.js"></script>
 <script type="module">
 import * as THREE from "three";
 import { OrbitControls } from "./js/OrbitControls.js";
@@ -275,11 +277,11 @@ const NODES = {
   state:   { label: "State table",    sub: "Watermark · Iceberg (UC)",   group: "coral",  pos: [-2.8, 0, 3.8],  shape: "slab",  step: 1 },
   sync:    { label: "Sync",           sub: "Dagster asset",              group: "purple", pos: [-2.8, 0, 0],    shape: "core",  step: 1 },
   reg:     { label: "Registry",       sub: "Apicurio schemas",           group: "teal",   pos: [0.4, 0, -4.4],  shape: "cube",  step: 3 },
-  kafka:   { label: "Kafka topic",    sub: "Debezium events",            group: "teal",   pos: [0.4, 0, 0.8],   shape: "ring",  step: 4 },
-  connect: { label: "Kafka Connect",  sub: "Debezium JDBC sink",         group: "teal",   pos: [4.3, 0, -3.3],  shape: "box",   step: 6 },
-  pg:      { label: "Postgres",       sub: "Target table",               group: "blue",   pos: [8.2, 0, -3.2],  shape: "column", step: 7 },
-  rw:      { label: "RisingWave",     sub: "Target table",               group: "blue",   pos: [8.2, 0, 0],     shape: "column", step: 7 },
-  sr:      { label: "StarRocks",      sub: "Target table",               group: "blue",   pos: [8.2, 0, 3.2],   shape: "column", step: 7 },
+  kafka:   { label: "Kafka topic",    sub: "Debezium events",            group: "teal",   pos: [0.4, 0, 0.8],   shape: "ring",  step: 3 },
+  connect: { label: "Kafka Connect",  sub: "Debezium JDBC sink",         group: "teal",   pos: [4.3, 0, -3.3],  shape: "box",   step: 5 },
+  pg:      { label: "Postgres",       sub: "Target table",               group: "blue",   pos: [8.2, 0, -3.2],  shape: "column", step: 5 },
+  rw:      { label: "RisingWave",     sub: "Target table",               group: "blue",   pos: [8.2, 0, 0],     shape: "column", step: 5 },
+  sr:      { label: "StarRocks",      sub: "Target table",               group: "blue",   pos: [8.2, 0, 3.2],   shape: "column", step: 5 },
 };
 const EDGES = {
   e1:  { from: "src", to: "sync", arc: 1.4 },
@@ -298,32 +300,28 @@ const EDGES = {
 
 // The step narration — verbatim from the 2D page (the descriptions are the demo's copy).
 const STEPS = [
-  { num: "1", t: "A row changes in Databricks", node: "src", d: "Each commit creates one new version of the Databricks table, however many rows it changes. Adding, renaming or dropping a column is a commit too. The source keeps Change Data Feed on: the delta sync reads the feed&#39;s changes with delta-rs over storage under a per-run vended credential (zero DBU, no storage identity), and the notebook comparison path reads the same function — nothing has to be precomputed." },
-  { num: "2.1", t: "The sync reads the watermark", node: "state", d: "The sync is always triggered from Dagster, but the processing can run in Dagster (as an asset) or in Databricks (as a notebook, started by a Dagster job). The steps are the same. It asks the state table which table version was already synced — every demo sync keeps its watermark in a UC Iceberg table (one per sync, sr_poc_vented_test2.reverse_etl_&lt;label&gt;_state) read and written with pyiceberg through UC&#39;s Iceberg REST catalog with vended credentials; the library also ships a Postgres backend for deployments that prefer it. On the first run that is empty." },
-  { num: "2.2", t: "The sync reads the changes", node: "src", d: "The sync reads the Change Data Feed since the watermark. The delta sync reads it with delta-rs over storage under a per-run vended credential (UC&#39;s temporary table credentials — a user-delegation SAS scoped to the table&#39;s own path): the change feed is reconstructed by diffing per-version snapshots, the same thing Spark&#39;s readChangeFeed does internally — zero DBU, no storage identity, and a schema change inside the window is handled per version, so renames stay renames. The UniForm syncs read the same rows through the SQL warehouse&#39;s table_changes() instead — they must (delta-rs cannot read a catalogManaged table), and their warehouse cost is the price of StarRocks reading them in place. An update arrives as pre- and post-images and the sync joins them into one event with before, after and op; deletes arrive as tombstones. A read that fails fails the whole run — the watermark does not move, and the next run replays." },
-  { num: "2.3", t: "Schemas go to the registry", node: "reg", d: "Both Avro schemas (key and value) are checked against the registry on every run, and only registered when they are new or changed — unchanged schemas cost one lookup each. A new column makes a new version before any message uses it." },
-  { num: "2.4", t: "Events go to Kafka", node: "kafka", d: "The sync produces one Avro message per change, in the Debezium format: before, after, op and source. Each carries only a schema id, not the schema." },
-  { num: "2.5", t: "The watermark moves", node: "state", d: "Only after the messages are produced does the sync append the new version to its UC Iceberg state table (the library&#39;s postgres backend writes a plain INSERT instead) — no Databricks compute either way. The next run starts after it." },
-  { num: "3", t: "Three readers take the topic", node: "connect", d: "Kafka Connect, RisingWave and StarRocks each read the topic on their own and keep their own place. Each message carries only a schema id; the readers fetch that schema from the registry to decode it. RisingWave handles the Debezium format natively (FORMAT DEBEZIUM ENCODE AVRO), so it applies each change to its table here, with no connector; StarRocks does the same with a Routine Load into a Primary Key table (deletes via the before-image fallback and the __op marker). For a new column, the sync first adds it to the RisingWave and StarRocks tables — StarRocks&#39;s load then replays the topic&#39;s beginning, so events consumed before the column existed land after all — after the new schema version is registered, because a reader only fills a column from messages read after the column exists." },
-  { num: "4", t: "Postgres applies the change", node: "pg", d: "The Debezium JDBC sink (an open-source Kafka Connect connector, Apache 2.0, running in a local container) reads the topic and upserts or deletes the row in Postgres, keyed on id. Postgres is only the target of this demo: the sink writes through JDBC, so the target can be SQL Server, which the connector supports, or another supported database. A new column is added to the Postgres table by the sink itself (schema evolution). All three targets now match the source." },
+  { num: "1", t: "Rows change in Databricks", node: "src", d: "Each commit creates one new version of the Databricks table, however many rows it changes. Adding, renaming or dropping a column is a commit too. The source keeps Change Data Feed on: the delta sync reads the feed&#39;s changes with delta-rs over storage under a per-run vended credential (zero DBU, no storage identity), and the notebook comparison path reads the same function — nothing has to be precomputed." },
+  { num: "2", t: "The sync reads the watermark", node: "state", d: "The sync is always triggered from Dagster, but the processing can run in Dagster (as an asset) or in Databricks (as a notebook, started by a Dagster job). The steps are the same. It asks the state table which table version was already synced — every demo sync keeps its watermark in a UC Iceberg table (one per sync, sr_poc_vented_test2.reverse_etl_&lt;label&gt;_state) read and written with pyiceberg through UC&#39;s Iceberg REST catalog with vended credentials; the library also ships a Postgres backend for deployments that prefer it. On the first run that is empty." },
+  { num: "3", t: "The sync reads the changes", node: "src", d: "The sync reads the Change Data Feed since the watermark. The delta sync reads it with delta-rs over storage under a per-run vended credential (UC&#39;s temporary table credentials — a user-delegation SAS scoped to the table&#39;s own path): the change feed is reconstructed by diffing per-version snapshots, the same thing Spark&#39;s readChangeFeed does internally — zero DBU, no storage identity, and a schema change inside the window is handled per version, so renames stay renames. The UniForm syncs read the same rows through the SQL warehouse&#39;s table_changes() instead — they must (delta-rs cannot read a catalogManaged table), and their warehouse cost is the price of StarRocks reading them in place. An update arrives as pre- and post-images and the sync joins them into one event with before, after and op; deletes arrive as tombstones. A read that fails fails the whole run — the watermark does not move, and the next run replays." },
+  { num: "4", t: "Schemas go to Registry. Events go to Kafka", node: "kafka", d: "For Avro syncs, both key and value schemas are checked against the registry before any message uses them. The sync then produces one Debezium-formatted Avro message per change — before, after, op and source — carrying only a schema id. The observed batch animates these paths together." },
+  { num: "5", t: "The watermark moves", node: "state", d: "Only after the messages are produced does the sync append the new version to its UC Iceberg state table (the library&#39;s postgres backend writes a plain INSERT instead) — no Databricks compute either way. The next run starts after it." },
+  { num: "6", t: "Three readers deliver to the targets", node: "connect", d: "Kafka Connect upserts or deletes in Postgres through its Debezium JDBC sink. RisingWave and StarRocks consume the same topic independently and apply each change to their own tables. Avro readers fetch the schema from the registry; JSON readers use the embedded schema. Each target animates from its own delivery observations and appears done only when its checks pass and its row count matches Databricks." },
 ];
 
 // The run narration: the same phases the 2D page walks, mapped to nodes + edges.
 const SYNC_PLAN = {
   phases: [
-    { step: 1, nodes: ["state", "sync"], edges: ["e2"], card: "2.1" },
-    { step: 2, nodes: ["src", "sync"], edges: ["e1"], card: "2.2" },
-    { step: 3, nodes: ["sync", "reg"], edges: ["e3"], card: "2.3" },
-    { step: 4, nodes: ["sync", "kafka"], edges: ["e4"], card: "2.4" },
+    { step: 1, nodes: ["state", "sync"], edges: ["e2"], card: "2" },
+    { step: 2, nodes: ["src", "sync"], edges: ["e1"], card: "3" },
+    { step: 3, nodes: ["src", "sync", "reg", "kafka"], edges: ["e1", "e3", "e4"], card: "4" },
   ],
   loopFrom: 1,
   doneWalk: [
-    { step: 5, nodes: ["sync", "state"], edges: ["e8"], card: "2.5" },
-    { step: 6, nodes: ["kafka", "connect", "rw", "sr"], edges: ["e5", "e7", "e12", "e9", "e10", "e11"], card: "3" },
-    { step: 7, nodes: ["connect", "pg", "rw", "sr"], edges: ["e6"], card: "4" },
+    { step: 4, nodes: ["sync", "state"], edges: ["e8"], card: "5" },
+    { step: 5, nodes: ["kafka", "reg", "connect", "pg", "rw", "sr"], edges: ["e5", "e6", "e7", "e9", "e10", "e11", "e12"], card: "6" },
   ],
   doneNodes: ["sync", "connect", "pg", "rw", "sr"],
-  failStep: 5,
+  failStep: 4,
   failNodes: ["sync", "state"],
   failEdges: ["e8"],
 };
@@ -695,25 +693,30 @@ const dotTexture = (() => {
   return new THREE.CanvasTexture(c);
 })();
 const pMat = new THREE.PointsMaterial({
-  size: 0.34, map: dotTexture, transparent: true, depthWrite: false,
-  vertexColors: true, blending: THREE.AdditiveBlending, opacity: 0.95,
+  size: 0.44, map: dotTexture, transparent: true, depthWrite: false,
+  vertexColors: true, blending: THREE.AdditiveBlending, opacity: 1,
 });
 const points = new THREE.Points(pGeom, pMat);
 points.frustumCulled = false;
 scene.add(points);
 
 // per-particle state
-const pState = Array.from({ length: PARTICLE_COUNT }, () => ({ edge: -1, t: 1, speed: 0 }));
+const pState = Array.from({ length: PARTICLE_COUNT }, () => ({ edge: -1, t: 1, speed: 0, delay: 0 }));
 const edgeEmission = Object.fromEntries(Object.keys(EDGES).map((k) => [k, 0])); // particles/sec
 let emitCarry = Object.fromEntries(Object.keys(EDGES).map((k) => [k, 0]));
 const tmpColor = new THREE.Color();
+const PARTICLE_COLORS = Object.fromEntries(
+  [...new Set(Object.values(NODES).map((n) => n.group))].map((group) => [
+    group, new THREE.Color(COLORS[group]).lerp(new THREE.Color(0xffffff), 0.28),
+  ]),
+);
 
-function spawnParticle(edgeId) {
+function spawnParticle(edgeId, delay = 0) {
   for (const p of pState) {
     if (p.edge === -1) {
-      p.edge = edgeId; p.t = 0;
+      p.edge = edgeId; p.t = 0; p.delay = delay;
       p.speed = 0.35 + Math.random() * 0.3;
-      const c = new THREE.Color(COLORS[NODES[EDGES[edgeId].from].group]);
+      const c = PARTICLE_COLORS[NODES[EDGES[edgeId].from].group];
       return c;
     }
   }
@@ -730,11 +733,16 @@ function tickParticles(dt) {
       pPositions[i3 + 1] = -9999;
       continue;
     }
+    if (p.delay > 0) {
+      p.delay = Math.max(0, p.delay - dt);
+      pPositions[i3 + 1] = -9999;
+      continue;
+    }
     p.t += p.speed * dt;
     if (p.t >= 1) { p.edge = -1; pPositions[i3 + 1] = -9999; continue; }
     const pos = curves[p.edge].getPoint(p.t);
     pPositions[i3] = pos.x; pPositions[i3 + 1] = pos.y; pPositions[i3 + 2] = pos.z;
-    tmpColor.set(COLORS[NODES[EDGES[p.edge].from].group]);
+    tmpColor.set(PARTICLE_COLORS[NODES[EDGES[p.edge].from].group]);
     pColors[i3] = tmpColor.r; pColors[i3 + 1] = tmpColor.g; pColors[i3 + 2] = tmpColor.b;
   }
   // emission
@@ -753,7 +761,7 @@ function tickParticles(dt) {
 // ── node emphasis: the run narration lights nodes and edges ───────────────────
 const litEdges = new Set();
 const litNodes = new Set();
-function setPhase(nodes_, edges_) {
+function setPhase(nodes_, edges_, emit = true) {
   litNodes.clear(); litEdges.clear();
   for (const n of nodes_) litNodes.add(n);
   for (const e of edges_) litEdges.add(e);
@@ -766,7 +774,7 @@ function setPhase(nodes_, edges_) {
   }
   for (const [eid, e] of Object.entries(EDGES)) {
     const on = litEdges.has(eid) && !e.dashed;
-    edgeEmission[eid] = on ? 26 : 0;
+    edgeEmission[eid] = on && emit ? 26 : 0;
     if (e.dashed) {
       e.tube.material.opacity = litEdges.has(eid) ? 0.9 : 0.45;
       e.tube.material.color.setHex(litEdges.has(eid) ? COLORS.teal : 0x9a9a9a);
@@ -784,12 +792,15 @@ function clearPhase() { setPhase([], []); }
 
 // the stages lifecycle: spinner while in flight, ✓ / ✗ fading after
 let badgeTimer = null;
-function stagesRun(names, state) {
+const stageCounts = new Map();
+function stagesRun(names, state, rowCounts = {}) {
   // additive: it only touches the badges it names — a delivery narration must
   // not wipe the sync node's still-true "working" pill. Transitions that need
   // a clean slate call stagesClear() first (the terminal done/fail paths).
   for (const name of names) {
     const n = nodes[name]; if (!n) continue;
+    if (state === "done" && Number.isFinite(rowCounts[name])) stageCounts.set(name, rowCounts[name]);
+    else if (state !== "done") stageCounts.delete(name);
     const el = n.badgeEl;
     n.labelEl.classList.toggle("pending", state === "pending");
     if (state === "pending") {
@@ -799,8 +810,13 @@ function stagesRun(names, state) {
       el.className = "badge";
       el.innerHTML = '<span class="arc"></span><span>working</span>';
     } else if (state === "done") {
+      const count = stageCounts.get(name);
+      const rows = Number.isFinite(count) ? ` · ${count.toLocaleString("en-US")} rows` : "";
       el.className = "badge ok";
-      el.innerHTML = '<span class="mark-ok">✓</span><span>done</span>';
+      el.innerHTML = `<span class="mark-ok">✓</span><span>done${rows}</span>`;
+    } else if (state === "unknown") {
+      el.className = "badge pending";
+      el.innerHTML = '<span>unknown</span>';
     } else {
       el.className = "badge fail";
       el.innerHTML = '<span class="mark-fail">✗</span><span>failed</span>';
@@ -809,6 +825,7 @@ function stagesRun(names, state) {
   }
 }
 function stagesClear() {
+  stageCounts.clear();
   for (const n of Object.values(nodes)) {
     n.badgeEl.style.opacity = "0";
     n.labelEl.classList.remove("pending");
@@ -819,7 +836,21 @@ function stagesFade() {
   setTimeout(stagesClear, 600);
 }
 
-// ── picking: hover highlight + click-to-inspect ───────────────────────────────
+function keepBadgesInView() {
+  const left = $("rail").getBoundingClientRect().right + 8;
+  const right = $("ops").getBoundingClientRect().left - 8;
+  for (const n of Object.values(nodes)) {
+    const el = n.badgeEl;
+    if (el.style.opacity === "0") continue;
+    el.style.marginLeft = "0px";
+    const rect = el.getBoundingClientRect();
+    if (rect.width > right - left) continue;
+    const dx = rect.left < left ? left - rect.left : rect.right > right ? right - rect.right : 0;
+    if (dx) el.style.marginLeft = `${dx}px`;
+  }
+}
+
+// ── picking: hover highlight + double-click camera focus ─────────────────────
 const raycaster = new THREE.Raycaster();
 const pointer = new THREE.Vector2();
 let hovered = null;
@@ -842,12 +873,15 @@ renderer.domElement.addEventListener("pointermove", (ev) => {
     renderer.domElement.style.cursor = hovered ? "pointer" : "grab";
   }
 });
-renderer.domElement.addEventListener("click", () => {
-  if (!hovered) { $("info").style.display = "none"; return; }
-  const step = STEPS.find((st) => st.node === hovered) || STEPS.find((st) => st.num === "2.2");
-  showInfo(step);
-});
+// Scene clicks never open descriptive text; only automatic run cards use #info.
 function showInfo(step) {
+  if (step?.num === "4" && !["avro", "delta"].includes(SYNC)) {
+    step = {
+      ...step,
+      t: "Events go to Kafka — no registry",
+      d: "The sync produces one Debezium-formatted JSON message per change, with the schema embedded in every message. This sync never touches the registry.",
+    };
+  }
   $("info").style.display = "block";
   $("info").querySelector("h2").innerHTML = (step.num ? `<span class="num">${step.num}</span>` : "") + step.t;
   $("info").querySelector("p").innerHTML = step.d;
@@ -888,10 +922,10 @@ let busy = false;
 // The operations panel: ONE live card that refreshes in place while a run is in
 // flight, and one compact row per completed operation — never an entry per poll.
 const live = {
-  label: "", url: "", subs: [], noteText: null, lastStatus: null, lastSeconds: 0, expanded: false,
+  label: "", url: "", subs: [], noteText: null, lastStatus: null, lastSeconds: 0, expanded: false, lastRow: null,
   begin(label, url) {
     this.label = label; this.url = url; this.subs = []; this.noteText = null;
-    this.lastStatus = "STARTING"; this.lastSeconds = 0; this.expanded = false;
+    this.lastStatus = "STARTING"; this.lastSeconds = 0; this.expanded = false; this.lastRow = null;
     $("live-idle").style.display = "none";
     this.render();
   },
@@ -905,7 +939,19 @@ const live = {
   },
   note(text) {
     this.noteText = text;
-    if (this.lastStatus) this.render();
+    if (this.lastStatus && $("live-run").style.display !== "none") this.render();
+    if (this.lastRow) {
+      let note = this.lastRow.querySelector(".run-note");
+      if (!note && text) {
+        note = document.createElement("span");
+        note.className = "lr-sub run-note";
+        this.lastRow.querySelector(".lr-meta").insertAdjacentElement("afterend", note);
+      }
+      if (note) {
+        note.textContent = text;
+        if (!text) note.remove();
+      }
+    }
   },
   render(status = this.lastStatus, seconds = this.lastSeconds, cls = this.cls(status)) {
     const card = $("live-run");
@@ -922,7 +968,7 @@ const live = {
       // the seconds + link are their own anchored row — the live note (chunk
       // heartbeats, phases) gets the row below, so they never slide around
       `<div class="lr-meta">${seconds}s <a href="${this.url}" target="_blank">Open in Dagster</a></div>` +
-      (this.noteText ? `<span class="lr-sub">${this.noteText}</span>` : "") +
+      (this.noteText ? `<span class="lr-sub run-note">${this.noteText}</span>` : "") +
       withoutCost(this.subs).map((s) => `<span class="lr-sub ${s.cls || ""}${s.mono ? " mono" : ""}">${s.text}</span>`).join("");
   },
   finish(status, seconds, subs) {
@@ -947,12 +993,13 @@ const live = {
       (hasMono ? `<span class="lr-chev">▸</span>` : "") + `</span></div>` +
       costLineOf(this.subs) +
       `<div class="lr-meta">${seconds}s <a href="${this.url}" target="_blank">Open in Dagster</a></div>` +
-      (this.noteText ? `<span class="lr-sub">${this.noteText}</span>` : "") +
+      (this.noteText ? `<span class="lr-sub run-note">${this.noteText}</span>` : "") +
       withoutCost(this.subs).map((s) => `<span class="lr-sub ${s.cls || ""}${s.mono ? " mono" : ""}">${s.text}</span>`).join("");
 const list = $("op-list");
     const empty = list.querySelector(".op-empty");
     if (empty) empty.remove();
     list.prepend(row);
+    this.lastRow = row;
     if (!reducedMotion) {
       const to = row.getBoundingClientRect();
       row.animate(
@@ -1074,10 +1121,178 @@ function renderSession(sc) {
 function lock(on) { busy = on; document.querySelectorAll("#rail button, #rail select, #rail input").forEach((b) => { b.disabled = on; }); }
 
 let phaseTimer = null;
-let downTimers = [];   // the in-run delivery sequence (kafka → connect → targets)
+let downTimers = [];   // legacy narration for non-telemetry actions only
 function edgesForPlan() {}
+
+const telemetryView = ReverseEtlTelemetry.createDetailsView();
+const TARGET_NODES = { postgres: "pg", risingwave: "rw", starrocks: "sr" };
+const TARGET_EDGES = { postgres: ["e5", "e6"], risingwave: ["e7"], starrocks: ["e12"] };
+const TARGET_REGISTRY_EDGES = { postgres: "e9", risingwave: "e10", starrocks: "e11" };
+const BATCH_DOTS = 8;
+let telemetryGeneration = 0;
+let cancelTargetWatch = null;
+const WATERMARK_CARD_MS = 2400;
+const DELIVERY_CARD_MS = 2400;
+let watermarkCardShown = false;
+let watermarkCardUntil = 0;
+let deliveryCardTimer = null;
+let infoCloseTimer = null;
+
+function syncOperationNote() {
+  live.note(telemetryView.summary());
+}
+
+function cancelTelemetrySession() {
+  telemetryGeneration += 1;
+  if (cancelTargetWatch) cancelTargetWatch();
+  cancelTargetWatch = null;
+  clearTimeout(deliveryCardTimer);
+  clearTimeout(infoCloseTimer);
+  deliveryCardTimer = null;
+  infoCloseTimer = null;
+  watermarkCardShown = false;
+  watermarkCardUntil = 0;
+  for (const p of pState) { p.edge = -1; p.delay = 0; }
+  for (const edge of Object.keys(edgeEmission)) edgeEmission[edge] = 0;
+}
+
+function syncTargetEmission() {
+  const settled = telemetryView.targetsSettled();
+  for (const name of Object.keys(TARGET_NODES)) {
+    const observation = telemetryView.getTarget(name);
+    const edges = [...(TARGET_EDGES[name] || [])];
+    if (["avro", "delta"].includes(SYNC) && TARGET_REGISTRY_EDGES[name]) edges.push(TARGET_REGISTRY_EDGES[name]);
+    const active = !settled && !reducedMotion && ["catching_up", "delivered"].includes(observation?.state);
+    for (const edge of edges) edgeEmission[edge] = active ? 26 : 0;
+  }
+}
+
+function spawnObservedTravelers(edges) {
+  if (reducedMotion) return;
+  for (const edge of edges) {
+    if (!EDGES[edge]) continue;
+    for (let dot = 0; dot < BATCH_DOTS; dot++) spawnParticle(edge, dot * 0.08);
+  }
+}
+
+function showDeliveryAndClose(generation) {
+  if (generation !== telemetryGeneration) return;
+  showStep("6");
+  clearTimeout(infoCloseTimer);
+  infoCloseTimer = setTimeout(() => {
+    if (generation !== telemetryGeneration) return;
+    const box = $("info");
+    if (box.querySelector("h2 .num")?.textContent === "6") box.style.display = "none";
+  }, DELIVERY_CARD_MS);
+}
+
+function showDeliveryCard(generation) {
+  if (generation !== telemetryGeneration || !watermarkCardShown) return;
+  clearTimeout(deliveryCardTimer);
+  const delay = Math.max(0, watermarkCardUntil - Date.now());
+  if (delay > 0) {
+    deliveryCardTimer = setTimeout(() => showDeliveryAndClose(generation), delay);
+  } else showDeliveryAndClose(generation);
+}
+
+function applyTargetObservation(generation, name, observation, previousObservation = null) {
+  if (generation !== telemetryGeneration) return;
+  const previous = previousObservation || telemetryView.getTarget(name);
+  // Ordinary count-based delivery can regress on fresher evidence; the
+  // setup initialization gate remains final for its run.
+  if (previous?.state === "delivered" && previous.verification !== "row_count" && observation.state !== "delivered") return;
+  telemetryView.setTarget(name, observation);
+  syncTargetEmission();
+  syncOperationNote();
+  const node = TARGET_NODES[name];
+  if (!node) return;
+  const badge = observation.state === "delivered" ? "done" : observation.state === "failed" ? "fail" : observation.state === "catching_up" ? "running" : "unknown";
+  stagesRun([node], badge, { [node]: observation.target_rows });
+  if (telemetryView.hasDelivery() && Number.isFinite(observation.source_rows)) {
+    stagesRun(["src"], "done", { src: observation.source_rows });
+  }
+  if (observation.state === "delivered" && previous?.state !== "delivered") {
+    const edges = [...(TARGET_EDGES[name] || [])];
+    if (["avro", "delta"].includes(SYNC) && TARGET_REGISTRY_EDGES[name]) edges.push(TARGET_REGISTRY_EDGES[name]);
+    showDeliveryCard(generation);
+    spawnObservedTravelers(edges);
+  }
+}
+
+function startTargetWatch(status, runId, generation) {
+  if (cancelTargetWatch || !telemetryView.totalEvents() || !status.sync) return;
+  const targets = status.targets || [];
+  telemetryView.beginTargets(targets);
+  syncOperationNote();
+  cancelTargetWatch = ReverseEtlTelemetry.watchTargets({
+    runId, sync: status.sync, targets,
+    onUpdate: (name, observation) => applyTargetObservation(generation, name, observation),
+  });
+}
+
+function processTelemetryEvent(event, status, runId, generation) {
+  if (event.type === "watermark_read") {
+    showStep("2");
+    setPhase(["state", "sync"], ["e2"], false);
+    stagesRun(["state", "sync"], "running");
+    spawnObservedTravelers(["e2"]);
+  } else if (event.type === "source_read") {
+    showStep("3");
+    for (const p of pState) {
+      if (p.edge === "e2") { p.edge = -1; p.delay = 0; }
+    }
+    setPhase(["src", "sync"], ["e1"], false);
+    if (!reducedMotion) edgeEmission.e1 = 26;
+    stagesRun(["state"], "done");
+    stagesRun(["src", "sync"], "running");
+    spawnObservedTravelers(["e1"]);
+  } else if (event.type === "batch") {
+    showStep("4");
+    const batch = telemetryView.addBatch(event);
+    const avro = ["avro", "delta"].includes(SYNC);
+    setPhase(avro ? ["src", "sync", "reg", "kafka"] : ["src", "sync", "kafka"], avro ? ["e1", "e3", "e4"] : ["e1", "e4"], false);
+    if (!reducedMotion) { edgeEmission.e1 = 26; edgeEmission.e4 = 26; }
+    stagesRun(avro ? ["src", "sync", "reg", "kafka"] : ["src", "sync", "kafka"], "running");
+    if (batch.events > 0) {
+      spawnObservedTravelers(avro ? ["e1", "e3", "e4"] : ["e1", "e4"]);
+      startTargetWatch(status, runId, generation);
+    }
+  } else if (event.type === "kafka_delivery") {
+    edgeEmission.e1 = 0;
+    edgeEmission.e4 = 0;
+    telemetryView.confirmDelivery(event);
+    const confirmed = ["src", "sync", "kafka"];
+    if (["avro", "delta"].includes(SYNC)) confirmed.push("reg");
+    stagesRun(confirmed, "done", { src: telemetryView.getSourceRows() });
+    // Target checks began with the first batch. Reset their observation window
+    // at the final flush so long multi-batch runs still get a full catch-up poll.
+    if (cancelTargetWatch) { cancelTargetWatch(); cancelTargetWatch = null; }
+    startTargetWatch(status, runId, generation);
+  } else if (event.type === "initialization_verified") {
+    telemetryView.applyInitialization(event, (name, observation, previous) => applyTargetObservation(generation, name, observation, previous));
+  }
+  syncTargetEmission();
+  syncOperationNote();
+}
+
 function run(label, body, plan, btn, adopt = null) {
   if (busy) return;
+  cancelTelemetrySession();
+  const generation = telemetryGeneration;
+  const action = body?.action || (adopt && label === "Sync" ? "sync" : "change");
+  const batchDriven = ["sync", "setup", "rebuild"].includes(action);
+  if (batchDriven) {
+    $("info").style.display = "none";
+    if (action === "sync" && !adopt) {
+      autoInfo = true;
+      showStep("2");
+    }
+  } else if (action === "change" && !adopt) {
+    autoInfo = true;
+    showStep("1");
+  }
+  telemetryView.reset();
+  let tracker = null;
   lock(true);
   autoInfo = true;
   clearTimeout(phaseTimer);
@@ -1120,7 +1335,7 @@ function run(label, body, plan, btn, adopt = null) {
     live.note("phase " + (idx + 1) + "/" + phases.length);
   };
   const startPhases = () => {
-    if (!phases || realPhase || idx >= 0) return;
+    if (batchDriven || !phases || realPhase || idx >= 0) return;
     advance();
     if (phases.length > 1) phaseTimer = setInterval(advance, 4000);
   };
@@ -1145,12 +1360,21 @@ function run(label, body, plan, btn, adopt = null) {
       if (btn) btn.classList.remove("running"); lock(false); return;
     }
     live.url = started.url;
+    if (action === "sync" && !adopt) {
+      setPhase(["state", "sync"], ["e2"], false);
+      spawnObservedTravelers(["e2"]);
+    }
+    if (batchDriven) {
+      tracker = ReverseEtlTelemetry.createTracker(started.runId, { adopt: Boolean(adopt) });
+      if (adopt) telemetryView.markAdopted();
+    }
     let pollsFailed = 0;
     for (;;) {
       let st;
-      try { st = await get("/api/run/" + started.runId); pollsFailed = 0; }
+      try { st = await get(batchDriven ? tracker.url() : "/api/run/" + started.runId); pollsFailed = 0; }
       catch (e) {
         if (++pollsFailed >= 5) {
+          cancelTelemetrySession();
           live.finish("POLLING FAILED", st?.seconds ?? 0, [{ text: "status polling failed (" + e.message + ") — check the run in Dagster", cls: "failline" }]);
           clearInterval(phaseTimer);
           for (const t of downTimers) clearTimeout(t);
@@ -1162,6 +1386,14 @@ function run(label, body, plan, btn, adopt = null) {
       }
       renderSession(st.session_cost);
       const done = ["SUCCESS", "FAILURE", "CANCELED"].includes(st.status);
+      if (batchDriven && action === "sync" && !done && ["STARTING", "STARTED", "RUNNING"].includes(st.status) && lastAutoCard === "2") {
+        // The lookup is in progress: show finite state travelers on each active
+        // poll. The hook event below is the separate completion boundary.
+        setPhase(["state", "sync"], ["e2"], false);
+        stagesRun(["state", "sync"], "running");
+        spawnObservedTravelers(["e2"]);
+      }
+      if (batchDriven) for (const event of tracker.accept(st)) processTelemetryEvent(event, st, started.runId, generation);
       if (!done && ["STARTED", "RUNNING"].includes(st.status)) startPhases();
       const subs = [];
       if (done) {
@@ -1179,7 +1411,7 @@ function run(label, body, plan, btn, adopt = null) {
       // actually doing (source read → chunk production) instead of a fixed
       // 4s cycle. Unrecognized runs (make-change, setup) keep the cycle.
       let runSubs = null;
-      if (!done && Array.isArray(st.log_tail) && st.log_tail.length) {
+      if (!batchDriven && !done && Array.isArray(st.log_tail) && st.log_tail.length) {
         // the running card carries the same evidence rows as the 2D page: every
         // chunk heartbeat so far (the newest strong) plus the change/produce lines
         for (const line of st.log_tail) {
@@ -1202,18 +1434,18 @@ function run(label, body, plan, btn, adopt = null) {
               downstreamStarted = true;
               setPhase(["sync", "kafka"], ["e4"]);
               stagesRun(["sync", "kafka"], "running");
-              narrate("2.4");
+              narrate("4");
               // the readers trail production — light the delivery path while
               // the run is still going, so events reach the targets in-run
               downTimers.push(setTimeout(() => {
                 setPhase(["kafka", "connect", "rw", "sr"], ["e5", "e7", "e12", "e9", "e10", "e11"]);
                 stagesRun(["kafka", "connect", "rw", "sr"], "running");
-                narrate("3");
+                narrate("6");
               }, 2600));
               downTimers.push(setTimeout(() => {
                 setPhase(["connect", "pg", "rw", "sr"], ["e6"]);
                 stagesRun(["connect", "pg", "rw", "sr"], "running");
-                narrate("4");
+                narrate("6");
                 // the readers stay "working" until the run actually finishes —
                 // no done pills, no landing: the terminal branch owns both
               }, 5200));
@@ -1224,7 +1456,7 @@ function run(label, body, plan, btn, adopt = null) {
             if (!downstreamStarted) {
               setPhase(["src", "sync"], ["e1"]);
               stagesRun(["src", "sync"], "running");
-              narrate("2.2");
+              narrate("3");
             }
             live.note(line.length > 64 ? line.slice(0, 64) + "…" : line);
           }
@@ -1242,6 +1474,24 @@ function run(label, body, plan, btn, adopt = null) {
         const ok = st.status === "SUCCESS";
         if (btn) btn.classList.remove("running");
         lock(false);
+        if (batchDriven) {
+          if (ok && telemetryView.hasDelivery()) {
+            watermarkCardShown = true;
+            watermarkCardUntil = Date.now() + WATERMARK_CARD_MS;
+            showStep("5");
+            showDeliveryCard(generation);
+            setPhase(["sync", "state"], ["e8"], false);
+            spawnObservedTravelers(["e8"]);
+            stagesRun(["src", "state", "sync", "kafka"], "done");
+          } else {
+            $("info").style.display = "none";
+            if (ok) stagesRun(["state", "sync"], "done");
+            else stagesRun(["sync"], "fail");
+          }
+          clearPhase();
+          syncTargetEmission();
+          return;
+        }
         if (phases && ok && plan.doneWalk && !downstreamStarted) {
           let k = 0;
           const walkStep = () => {
@@ -1265,9 +1515,15 @@ function run(label, body, plan, btn, adopt = null) {
             setPhase(plan.failNodes || [], plan.failEdges || []);
           }
           stagesClear();
-          stagesRun(ok ? (plan.doneNodes || plan.phases[0].nodes) : (plan.failNodes || plan.phases[0].nodes), ok ? "done" : "fail");
-          // a brief acknowledgment — the card is already in history
-          badgeTimer = setTimeout(stagesFade, 1300);
+          stagesRun(
+            ok ? (plan.doneNodes || plan.phases[0].nodes) : (plan.failNodes || plan.phases[0].nodes),
+            ok ? "done" : "fail",
+            { src: ok && body.action === "change" ? st.source_rows : undefined },
+          );
+          // A change's source count remains visible until the next action.
+          if (!(ok && body.action === "change" && Number.isFinite(st.source_rows))) {
+            badgeTimer = setTimeout(stagesFade, 1300);
+          }
           phaseTimer = setTimeout(landScene, 1500);
         }
         // the landing backstop: whichever branch ran (or whose scheduled landing
@@ -1322,10 +1578,18 @@ async function runRebuildChain(actions, adopt = null) {
   // page that launched it was refreshed), so poll it instead of launching,
   // then continue with the remaining actions.
   if (busy) return;
+  cancelTelemetrySession();
+  telemetryView.reset();
+  $("info").style.display = "none";
+  stagesClear();
+  clearPhase();
   lock(true);
   try {
     for (let i = 0; i < actions.length; i++) {
       const action = actions[i];
+      cancelTelemetrySession();
+      const generation = telemetryGeneration;
+      telemetryView.reset();
       live.begin(action === "rebuild" ? "Reset and set up" : `Reset and set up · ${action}`, "");
       let started;
       if (i === 0 && adopt) {
@@ -1335,20 +1599,34 @@ async function runRebuildChain(actions, adopt = null) {
         if (started.error || !started.runId) { live.finish("FAILED", 0, [{ text: started.error || "no run id", cls: "failline" }]); lock(false); return; }
       }
       live.url = started.url;
+      const tracker = ReverseEtlTelemetry.createTracker(started.runId, { adopt: Boolean(i === 0 && adopt) });
+      if (i === 0 && adopt) telemetryView.markAdopted();
       let st;
       do {
         await new Promise((r) => setTimeout(r, 2000));
-        st = await get("/api/run/" + started.runId);
+        st = await get(tracker.url());
+        for (const event of tracker.accept(st)) processTelemetryEvent(event, st, started.runId, generation);
         renderSession(st.session_cost);
         if (!["SUCCESS", "FAILURE", "CANCELED"].includes(st.status)) live.update(st.status, st.seconds);
       } while (!["SUCCESS", "FAILURE", "CANCELED"].includes(st.status));
+      $("info").style.display = "none";
       if (st.status !== "SUCCESS") {
+        stagesRun(["sync"], "fail");
+        clearPhase();
         live.finish(st.status, st.seconds, st.error ? [{ text: st.error, cls: "failline" }] : []);
         lock(false); return;
       }
+      if (telemetryView.hasDelivery()) {
+        setPhase(["sync", "state"], ["e8"], false);
+        spawnObservedTravelers(["e8"]);
+        stagesRun(["src", "state", "sync", "kafka"], "done");
+      }
+      else stagesRun(["state", "sync"], "done");
+      clearPhase();
       live.finish("SUCCESS", st.seconds, st.cost ? [costSub(st.cost)] : []);
     }
   } catch (e) {
+    cancelTelemetrySession();
     live.finish("FAILED", 0, [{ text: e.message, cls: "failline" }]);
   }
   lock(false);
@@ -1377,6 +1655,7 @@ const fmtN = (n) => Number(n).toLocaleString("en-US");
 
 async function inspect(btn, url, num = "3", format = null) {
   if (busy) return;
+  cancelTelemetrySession();
   lock(true);
   btn.classList.add("running");
   showInfo({ num, t: btn.textContent.trim(), d: '<p class="hint">running…</p>' });
@@ -1578,11 +1857,16 @@ function frame() {
   controls.update();
   renderer.render(scene, camera);
   labelRenderer.render(scene, camera);
+  keepBadgesInView();
 }
 frame();
 
 // a tiny test/automation surface (the module's functions are not global)
-window.__demo = { setPhase, clearPhase, stagesRun, stagesFade, NODES, EDGES, SYNC_PLAN };
+window.__demo = {
+  setPhase, clearPhase, stagesRun, stagesFade, NODES, EDGES, SYNC_PLAN,
+  activeParticles: () => pState.filter((p) => p.edge !== -1).length,
+  continuousEmission: () => Object.values(edgeEmission).some((rate) => rate > 0),
+};
 
 addEventListener("resize", () => {
   camera.aspect = innerWidth / innerHeight;

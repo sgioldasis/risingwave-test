@@ -109,13 +109,13 @@ An animated walkthrough of one change, step by step with a description of each s
 Databricks source table needs and how to define it. For the code behind it — config, assets, both sync
 backends, Kafka production, targets — see [`REVERSE_ETL_CODE_WALKTHROUGH.md`](REVERSE_ETL_CODE_WALKTHROUGH.md).
 The same walkthrough exists as a 3D scene, [`reverse_etl_3d.html`](reverse_etl_3d.html) (served at `/3d`):
-the pipeline as physical nodes, data particles flowing the real paths while a run narrates, and the same
+the pipeline as physical nodes, finite particles for observed batches, exact batch/target evidence, and the same
 ops panel (Running / Session cost / History). A hard refresh mid-run is safe there: the demo server tracks
 every launched run, and the page re-attaches to the in-flight one on load — including a mid-flight Reset-and-set-up,
 which it re-chains so the reset's setup still finishes (card, cost and history all live server-side, so they
-survive any reload; a reset clears them with the cost total). Clicking a component opens its details in a bottom
-panel that spans the scene between the two rails; the text scrolls above 28vh so the panel does not obscure the
-pipeline.
+survive any reload; a reset clears them with the cost total). Adoption starts at the current event cursor rather
+than replaying historical batch motion. Automatic run cards use the bottom panel between the rails; clicking scene
+components does not open descriptive text. Double-clicking a component focuses the camera instead.
 
 To run the steps from the page, start `./bin/3_run_reverse_etl_demo.sh` and open `http://localhost:4002/?sync=avro`.
 The script starts exactly the containers the demo touches — the Dagster stack, the local Redpanda (only the
@@ -136,11 +136,12 @@ edits in `scripts/reverse_etl_demo_server.py`, kill the process and start nothin
 instance silently splits the port into an IPv6 and an IPv4 server, each with its own in-memory history.
 (`cdf`, `orders` and `delta` work too — the page's top-bar table selector switches sync live and updates the
 URL, so `?sync=` is only needed for the first load). Step 1 makes an insert, update, delete, column add or
-column drop in Databricks, steps 2 to 5 and 8 run the sync — one Dagster run, so they cannot be launched
+column drop in Databricks, steps 2–5 run the sync — one Dagster run, so they cannot be launched
 separately, on the named `reverse_etl_<sync>_sync_job` (in-process: no per-step subprocess re-imports, roughly
 4× faster than the old default; it runs the topic asset first, so a topic deleted on the staging cluster
-self-heals on the next sync — missing source/state tables still need a reset-and-set-up) — and steps 6 and 7
-only check Kafka Connect, RisingWave and Postgres. The Reset and set up button at the top launches **one** run,
+self-heals on the next sync — missing source/state tables still need a reset-and-set-up). Step 6 follows the
+independent target deliveries, while the inspect buttons only check Kafka Connect, RisingWave and Postgres.
+The Reset and set up button at the top launches **one** run,
 the `reverse_etl_<sync>_rebuild_job` (in-process): teardown → validate/reuse the Databricks tables → topic →
 target setup and `TRUNCATE` + final seed rows where the sync owns seed data → a forced current-version snapshot →
 a readiness gate that waits for consumer lag zero and the snapshot row count in every target. The seed reset uses one
@@ -152,6 +153,56 @@ separate first-sync launch anymore. A full cold start on 2026-12-14 took **103s*
 59s for recovery (including the five parallel rebuilds in 56s), and 1s for CloudBeaver setup.
 The Postgres check needs a devbox
 shell (`POSTGRES_PASSWORD`). Opened as a plain file, the page is the animation only.
+
+### Batch-accurate live animation
+
+Both pages distinguish evidence from motion. The demo server follows Dagster's cursor-paginated event log and
+returns structured batch events rather than a lossy ten-line tail. Each event carries its exact source-version range,
+raw row count, output event count, Dagster timestamp, and browser observation time. A bounded group of eight
+bright, staggered travelers represents an observed batch; dots are visual samples, not a unit of measurement.
+Zero-event runs produce no source, Kafka, or target data motion (the real state lookup still animates), and
+reduced-motion mode keeps the same compact textual evidence without travelers. While the source and Kafka nodes show
+`working`, those edges also emit continuously to show ongoing activity; that emission stops at Kafka delivery
+confirmation or run completion. Target edges flow throughout the parallel delivery phase once their reader reports
+catching up or delivered, including readers that finish before their peers, and stop when all selected readers settle.
+Continuous activity is distinct from the exact observed-batch counts in the text.
+
+State → sync animates with finite travelers from the accepted sync launch through Dagster startup/active polling;
+the hook's watermark-read event marks the completed startup lookup. Source → sync follows on the separate source-read
+event, which clears the state travelers first.
+Sync → state animates after a delivered run succeeds and saves its watermark. Step 5 then remains visible for 2.4
+seconds before step 6; early target checks and dots still proceed in parallel, but cannot skip the watermark card.
+Avro batches also animate sync → registry for their schema preparation, and the registry is marked done at the
+post-flush Kafka boundary. Registry → reader paths appear only on that reader's delivery confirmation. JSON syncs
+never show registry traffic.
+
+The labels are deliberate:
+
+- **Read/enqueued** comes from the library's chunk heartbeat. On ordinary incremental runs it precedes the final
+  producer flush, so it is not a per-chunk broker acknowledgment.
+- **Kafka delivery confirmed** comes from `DemoSyncHooks.after_delivery()`, after the successful final flush and
+  before the watermark write. It does not imply target delivery. A later hook/run failure can therefore coexist
+  with a truthful Kafka acknowledgment.
+- **Every target's done badge requires row-count equality with the current Databricks source table.** Postgres
+  additionally requires healthy Kafka Connect connector/tasks and zero committed consumer-group lag; StarRocks
+  additionally requires a viable Routine Load caught up to its observed source position. They are polled independently
+  from the first non-empty batch, so target checks can overlap continued production. The final Kafka flush refreshes
+  their observation window for long runs, and a fresh count mismatch can return an ordinary `done` badge to `working`.
+  Target row counts are never compared with event counts.
+- **Count equality is a necessary delivery check, not proof of every changed key or a consumer offset.** Each verified
+  target's done badge includes its target row count, and the source's done badge includes the Databricks count returned
+  by that verification. The source count also refreshes after every successful, non-skipped Databricks change and
+  remains visible until the next action. RisingWave uses the same source/target count comparison. Setup/rebuild retains the stronger
+  initialization gate: it checks the
+  expected fresh snapshot, JDBC lag, and Routine Load progress, so its `Initialization verified` event remains final
+  for that run and can confirm every selected target.
+
+Refreshing adopts the current cursor without replaying old motion and labels the skipped earlier history in the
+operation card. A new run or reset/rebuild cancels the previous
+run's target polls and invalidates its callbacks. The compact evidence line inside the existing operation/history
+card is the non-animated equivalent—there is no separate telemetry panel. In 3D, failed and no-delivery runs close
+the step-description box at completion; after a successful delivered run, the watermark and delivery cards each remain
+for 2.4 seconds before the box closes automatically. Status is never conveyed by color or motion alone.
 
 ### Interactive launch latency and restart behavior
 
@@ -179,7 +230,7 @@ zero steps), and a real worker SIGKILL caused conservative failure without repla
 rebuild succeeded. Four untagged parallel rebuilds retained their readiness gates in **71s** with the warm
 worker present. The final offline suite passed **919 tests**, and all **12 warm-worker/startup mutations** were caught.
 `NOT_STARTED`/`QUEUED`/`STARTING` cards and components are deliberately dimmed and static in both HTML pages;
-active animation starts only on `STARTED`/`RUNNING`.
+run status alone emits no data motion. Live travelers start only when structured batch/target evidence arrives.
 
 This survives a normal container or demo **stop/start**. `dagster.yaml` and the supervised entrypoint are baked
 into `risingwave-test/dagster:local`; the launcher and worker Python modules are bind-mounted from the repo.

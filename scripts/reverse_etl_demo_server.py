@@ -8,6 +8,8 @@ localhost only.
   POST /api/launch          {"sync": "avro|cdf|orders|delta", "action": "change|sync|reset|setup", "change": ...}
                             {"sync": "jobotron", "action": "setup|publish|consume", "market": "cy|gr|ro", "dry_run": bool}
   GET  /api/run/<run_id>    status and duration of a launched run
+  GET  /api/run/<run_id>?telemetry=1&cursor=...   cursor-based batch/delivery events
+  GET  /api/check/<sync>/delivery/<target>   independent target delivery evidence
   GET  /api/check/<sync>/readers | postgres | starrocks   (CDF syncs; starrocks = delta only)
   GET  /api/check/<sync>/federation   (delta only: StarRocks reading the source in place)
   GET  /api/check/<sync>/flight       (delta only: Arrow Flight SQL vs MySQL benchmark)
@@ -26,6 +28,7 @@ animation page, with its demo tables and change ops, was retired with the routin
 it demonstrated; this panel drives the new instances directly.)
 """
 
+import ast
 import concurrent.futures
 import json
 import os
@@ -40,6 +43,7 @@ import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 
 import psycopg2
 import requests
@@ -198,6 +202,18 @@ def gql(query: str, variables: dict | None = None, _retried: bool = False) -> di
         raise RuntimeError(f"Dagster GraphQL {e.code}: {body[:300]}") from e
 
 
+def _configured_targets(sync: str) -> list[str]:
+    """The YAML's target selection, with the component's documented default."""
+    import yaml
+
+    root = Path(__file__).resolve().parent.parent
+    path = root / "orchestration" / "defs" / f"reverse_etl_{sync}" / "defs.yaml"
+    document = yaml.safe_load(path.read_text()) or {}
+    attributes = document.get("attributes") or {}
+    selected = (attributes.get("targets") or {}).get("targets") or ["risingwave", "postgres"]
+    return [name for name in selected if name in ("risingwave", "postgres", "starrocks")]
+
+
 def launch(
     sync: str, action: str, change: str | None, rows: int | None = None,
     market: str | None = None, dry_run: bool | None = None, _retried: bool = False,
@@ -256,9 +272,11 @@ def launch(
         else:
             label = action.capitalize()
         _RUN_LABELS[result["runId"]] = label
-        # `sync` rides along: a page adopting a mid-chain Reset run must know
-        # which sync's setup to launch when the reset lands
-        _ACTIVE_RUNS[result["runId"]] = {"label": label, "url": result.get("url") or f"{DAGSTER_URL}/runs/{result['runId']}", "sync": sync}
+        targets = _configured_targets(sync)
+        result["targets"] = targets
+        # `sync` and the YAML-selected targets ride along for live telemetry and
+        # page adoption; no second hard-coded target list in either renderer.
+        _ACTIVE_RUNS[result["runId"]] = {"label": label, "url": result.get("url") or f"{DAGSTER_URL}/runs/{result['runId']}", "sync": sync, "targets": targets}
     return result
 
 
@@ -398,7 +416,113 @@ def schema_info(sync: str) -> dict:
     return out
 
 
-def run_status(run_id: str) -> dict:
+_CHUNK_LOG = re.compile(
+    r"^Chunk (?P<index>\d+)/(?P<of>\d+): table versions? "
+    r"(?P<start>\d+)(?:-(?P<end>\d+))? of (?P<current>\d+), "
+    r"(?P<rows>\d+) rows?, (?P<events>\d+) events? \(total (?P<total>\d+)\)$"
+)
+_INITIALIZATION_LOG = re.compile(r"^Initialization verified: (?P<counts>\{.*\}), JDBC lag (?P<lag>\d+)$")
+_SOURCE_READ_LOG = re.compile(
+    r"^Reading table versions? (?P<start>\d+)(?:-(?P<end>\d+))? of (?P<current>\d+) \("
+)
+_FIRST_SNAPSHOT_LOG = re.compile(r"^First run for .* -- reading .*current snapshot \((?P<current>\d+)\) as inserts;")
+
+
+def _animation_event(run_id: str, event: dict) -> dict | None:
+    """Only the safe, structured evidence the two animation pages consume.
+
+    Chunk logs are post-read/post-enqueue evidence, not broker acknowledgments.
+    The explicit hook log is the run-level post-flush boundary. Raw messages stay
+    out of this feed so adding cursor history does not expose arbitrary payloads.
+    """
+    message = event.get("message") or ""
+    step = event.get("stepKey") or ""
+    if not step:
+        return None
+    try:
+        recorded_at = float(event["timestamp"]) / 1000
+    except (KeyError, TypeError, ValueError):
+        return None
+    base = {"recorded_at": recorded_at, "step_key": step}
+    if message == "Watermark read confirmed: startup state lookup completed":
+        return {**base, "id": f"{run_id}:watermark-read", "type": "watermark_read"}
+    if match := (_SOURCE_READ_LOG.match(message) or _FIRST_SNAPSHOT_LOG.match(message)):
+        values = match.groupdict()
+        current = int(values["current"])
+        start = int(values.get("start") or current)
+        return {
+            **base,
+            "id": f"{run_id}:source-read",
+            "type": "source_read",
+            "version_from": start,
+            "version_to": int(values.get("end") or start),
+            "version_target": current,
+        }
+    if match := _CHUNK_LOG.fullmatch(message):
+        values = {name: int(value) for name, value in match.groupdict(default="0").items()}
+        index = values["index"]
+        return {
+            **base,
+            "id": f"{run_id}:batch:{index}",
+            "type": "batch",
+            "batch": index,
+            "batch_count": values["of"],
+            "version_from": values["start"],
+            "version_to": values["end"] or values["start"],
+            "version_target": values["current"],
+            "rows": values["rows"],
+            "events": values["events"],
+            "total_events": values["total"],
+        }
+    if message == "Kafka delivery confirmed: final producer flush completed":
+        return {**base, "id": f"{run_id}:kafka-delivery", "type": "kafka_delivery"}
+    if match := _INITIALIZATION_LOG.fullmatch(message):
+        try:
+            counts = ast.literal_eval(match.group("counts"))
+            if not isinstance(counts, dict):
+                return None
+            target_rows = {str(name): int(count) for name, count in counts.items()}
+        except (ValueError, TypeError, SyntaxError):
+            return None
+        return {
+            **base,
+            "id": f"{run_id}:initialization-verified",
+            "type": "initialization_verified",
+            "target_rows": target_rows,
+            "jdbc_lag": int(match.group("lag")),
+        }
+    return None
+
+
+def _animation_feed(run_id: str, after_cursor: str | None = None, adopt: bool = False) -> dict:
+    """Drain Dagster's cursor pages; an adopted run skips historical motion."""
+    cursor = after_cursor or None
+    events = []
+    while True:
+        result = gql(
+            "query($i:ID!,$c:String){runOrError(runId:$i){... on Run{"
+            "eventConnection(afterCursor:$c,limit:200){cursor hasMore events{"
+            "... on MessageEvent{message stepKey timestamp}}}}}}",
+            {"i": run_id, "c": cursor},
+        )["runOrError"]
+        connection = (result.get("eventConnection") or {})
+        if not adopt:
+            events.extend(
+                parsed
+                for event in connection.get("events") or []
+                if event and (parsed := _animation_event(run_id, event)) is not None
+            )
+        next_cursor = connection.get("cursor") or cursor
+        if not connection.get("hasMore"):
+            cursor = next_cursor
+            break
+        if not next_cursor or next_cursor == cursor:
+            raise RuntimeError("Dagster event pagination did not advance")
+        cursor = next_cursor
+    return {"telemetry": events, "telemetry_cursor": cursor}
+
+
+def run_status(run_id: str, telemetry_cursor: str | None = None, adopt: bool = False, telemetry: bool = False) -> dict:
     if not re.fullmatch(r"[0-9a-f-]{36}", run_id):
         raise ValueError("bad run id")
     info = gql(
@@ -410,6 +534,11 @@ def run_status(run_id: str) -> dict:
     )["runOrError"]
     end = info["endTime"] or time.time()
     out = {"status": info["status"], "seconds": round(end - (info["startTime"] or end))}
+    if telemetry:
+        active = _ACTIVE_RUNS.get(run_id) or {}
+        out["sync"] = active.get("sync")
+        out["targets"] = active.get("targets") or []
+        out.update(_animation_feed(run_id, telemetry_cursor, adopt))
 
     # While the run is live, hand the page its step's log lines: the sync's
     # per-chunk heartbeats ("Chunk 2/6: versions 2-2, 2 rows, 1 events (total
@@ -456,6 +585,13 @@ def run_status(run_id: str) -> dict:
         "compute": compute,
     }
     out["change"] = change
+    if out["status"] == "SUCCESS" and isinstance(change, dict) and not change.get("skipped"):
+        sync = (_ACTIVE_RUNS.get(run_id) or {}).get("sync")
+        if sync:
+            try:
+                out["source_rows"] = _source_row_count(_demo_sync_config(sync))
+            except Exception as error:
+                out["source_rows_error"] = type(error).__name__
 
     # the session total and the history: once per finished run (the metadata is
     # cumulative per run, so a poll-time add would double-count). The total adds
@@ -503,6 +639,183 @@ def run_status(run_id: str) -> dict:
         except Exception:
             pass
     return out
+
+
+def _demo_sync_config(sync: str):
+    """The real YAML composition, without building Dagster definitions."""
+    if sync not in SYNCS:
+        raise ValueError("unknown sync")
+    import yaml
+
+    root = Path(__file__).resolve().parent.parent
+    # The supervised entrypoint executes this file by path, so sys.path starts
+    # with scripts/, not the repository root that contains orchestration/.
+    if str(root) not in sys.path:
+        sys.path.insert(0, str(root))
+    from orchestration.components.reverse_etl_cdf_demo import ReverseEtlCdfDemo
+
+    path = root / "orchestration" / "defs" / f"reverse_etl_{sync}" / "defs.yaml"
+    document = yaml.safe_load(path.read_text()) or {}
+    component = ReverseEtlCdfDemo.from_attributes_dict(attributes=document["attributes"])
+    return component.to_config()
+
+
+def _connect_get(url: str, timeout: int):
+    """The health helper's container URL must become the host URL here."""
+    return requests.get(url.replace("http://kafka-connect:8083", CONNECT_URL, 1), timeout=timeout)
+
+
+def _source_row_count(cfg) -> int:
+    from orchestration.assets import reverse_etl_connections as connections
+
+    databricks = connections.databricks()
+    response = databricks.run_sql(
+        databricks.cached_token(), f"SELECT COUNT(*) FROM {cfg.source_fqn}"
+    )
+    return int(response["result"]["data_array"][0][0])
+
+
+def _row_count_observation(target: str, source_rows: int, target_rows: int, **evidence) -> dict:
+    counts_match = target_rows == source_rows
+    label = {"postgres": "Postgres", "risingwave": "RisingWave", "starrocks": "StarRocks"}[target]
+    return {
+        "target": target,
+        "state": "delivered" if counts_match else "catching_up",
+        "observed_at": time.time(),
+        "verification": "row_count",
+        "source_rows": source_rows,
+        "target_rows": target_rows,
+        "detail": f"source and {label} row counts match" if counts_match else f"{label} row count does not match the Databricks source yet",
+        **evidence,
+    }
+
+
+def check_delivery(sync: str, target: str) -> dict:
+    """One target's current evidence; done requires source/target row-count equality."""
+    cfg = _demo_sync_config(sync)
+    if target not in ("postgres", "risingwave", "starrocks") or target not in cfg.targets:
+        raise ValueError(f"target {target!r} is not configured for {sync}")
+    try:
+        if target == "risingwave":
+            from orchestration.assets.reverse_etl_config import risingwave_target_config
+
+            source_rows = _source_row_count(cfg)
+            rw_cfg = risingwave_target_config(
+                cfg.targets_config(), source_fqn=cfg.source_fqn, read_engine=cfg.read_engine
+            )
+            conn = psycopg2.connect(
+                host="localhost", port=4566, user="root", dbname="dev",
+                password=os.environ.get("RISINGWAVE_PASSWORD", ""), connect_timeout=5,
+            )
+            try:
+                target_rows = int(_rows(conn, f"SELECT COUNT(*) FROM {rw_cfg.risingwave_table}")[0][0])
+            finally:
+                conn.close()
+            return _row_count_observation(target, source_rows, target_rows)
+
+        if target == "postgres":
+            from orchestration.assets import reverse_etl_connections as connections
+            from orchestration.assets.reverse_etl_health import (
+                _connector_problems,
+                _consumer_lag_with_clients,
+            )
+
+            problems, states = _connector_problems(SimpleNamespace(get=_connect_get), cfg)
+            if problems:
+                return {
+                    "target": target,
+                    "state": "failed" if states else "unknown",
+                    "observed_at": time.time(),
+                    "detail": "Kafka Connect connector/task is not healthy" if states else "Kafka Connect status is unavailable",
+                    "connector_states": states,
+                }
+            kafka = connections.kafka()
+            consumer = kafka.consumer(cfg.consumer_group)
+            try:
+                lag = _consumer_lag_with_clients(consumer, kafka.output_admin_client(), cfg)
+            finally:
+                consumer.close()
+            if lag != 0:
+                return {
+                    "target": target,
+                    "state": "catching_up",
+                    "observed_at": time.time(),
+                    "verification": "consumer_lag",
+                    "lag": lag,
+                    "connector_states": states,
+                    "detail": f"{lag} messages are not committed yet",
+                }
+            source_rows = _source_row_count(cfg)
+            conn = psycopg2.connect(
+                host="localhost", port=5432, dbname="postgres", connect_timeout=5,
+                user=os.environ.get("POSTGRES_USER", "postgres"),
+                password=os.environ.get("POSTGRES_PASSWORD", ""),
+            )
+            try:
+                target_rows = int(_rows(conn, f"SELECT COUNT(*) FROM {cfg.postgres_table}")[0][0])
+            finally:
+                conn.close()
+            return _row_count_observation(
+                target, source_rows, target_rows, lag=lag, connector_states=states
+            )
+
+        import pymysql
+
+        from orchestration.assets.reverse_etl_config import starrocks_target_config
+        from orchestration.assets.reverse_etl_initialized import _routine_load_caught_up
+        from orchestration.assets.reverse_etl_starrocks_target import _routine_load_state
+
+        sr_cfg = starrocks_target_config(
+            cfg.targets_config(), source_fqn=cfg.source_fqn, read_engine=cfg.read_engine
+        )
+        conn = pymysql.connect(
+            host=os.environ.get("STARROCKS_HOST", "127.0.0.1"),
+            port=int(os.environ.get("STARROCKS_PORT", "9030")),
+            user=os.environ.get("STARROCKS_USER", "root"),
+            database=sr_cfg.starrocks_database,
+            connect_timeout=5,
+            read_timeout=10,
+        )
+        try:
+            with conn.cursor() as cur:
+                job = _routine_load_state(cur, sr_cfg)
+            caught_up = _routine_load_caught_up(job, 1)
+            source_rows = _source_row_count(cfg) if caught_up else None
+            target_rows = (
+                int(_rows(conn, f"SELECT COUNT(*) FROM {sr_cfg.starrocks_table}")[0][0])
+                if caught_up else None
+            )
+        finally:
+            conn.close()
+        job_state = str(job.get("State") or "").upper()
+        viable = job_state in ("RUNNING", "NEED_SCHEDULE")
+        try:
+            progress = json.loads(job.get("Progress") or "{}")
+            latest = json.loads(job.get("LatestSourcePosition") or "{}")
+        except ValueError:
+            progress, latest = {}, {}
+        evidence = {
+            "job_state": job_state,
+            "progress": progress,
+            "latest_source_position": latest,
+        }
+        if caught_up:
+            return _row_count_observation(target, source_rows, target_rows, **evidence)
+        return {
+            "target": target,
+            "state": "catching_up" if viable else ("failed" if job_state else "unknown"),
+            "observed_at": time.time(),
+            "verification": "routine_load",
+            **evidence,
+            "detail": "Routine Load has not confirmed catch-up",
+        }
+    except Exception as error:
+        return {
+            "target": target,
+            "state": "unknown",
+            "observed_at": time.time(),
+            "detail": f"target observation failed ({type(error).__name__})",
+        }
 
 
 def _rows(conn, sql: str) -> list[list[str]]:
@@ -966,8 +1279,14 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, f.read_bytes(), ctype)
             if self.path == "/api/ping":
                 return self._json(200, {"ok": True, "dagster": dagster_health()})
-            if m := re.fullmatch(r"/api/run/([^/]+)", self.path):
-                return self._json(200, run_status(m.group(1)))
+            if m := re.fullmatch(r"/api/run/([^/]+)", urllib.parse.urlparse(self.path).path):
+                params = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+                return self._json(200, run_status(
+                    m.group(1),
+                    telemetry_cursor=params.get("cursor", [None])[0],
+                    adopt=params.get("adopt") == ["1"],
+                    telemetry=params.get("telemetry") == ["1"],
+                ))
             if self.path == "/api/operations":
                 # reconcile the in-flight registry: terminal runs leave it here
                 # (run_status records them into the history/cost), still-running
@@ -987,6 +1306,8 @@ class Handler(BaseHTTPRequestHandler):
                 market = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query).get("market", [""])[0]
                 check = check_jobotron_topics if m.group(1) == "topics" else check_jobotron_postgres
                 return self._json(200, check(market))
+            if m := re.fullmatch(r"/api/check/(\w+)/delivery/(postgres|risingwave|starrocks)", urllib.parse.urlparse(self.path).path):
+                return self._json(200, check_delivery(m.group(1), m.group(2)))
             if m := re.fullmatch(r"/api/check/(\w+)/(readers|postgres|starrocks|federation|flight|duckdb)", self.path):
                 if m.group(1) not in SYNCS:
                     raise ValueError("unknown sync")

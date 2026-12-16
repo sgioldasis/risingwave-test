@@ -194,6 +194,7 @@ class OrbitControls extends Controls {
 
 		this.domElement.addEventListener( 'pointerdown', this._onPointerDown );
 		this.domElement.addEventListener( 'pointercancel', this._onPointerUp );
+		this.domElement.addEventListener( 'lostpointercapture', this._onPointerUp );
 
 		this.domElement.addEventListener( 'contextmenu', this._onContextMenu );
 		this.domElement.addEventListener( 'wheel', this._onMouseWheel, { passive: false } );
@@ -211,6 +212,7 @@ class OrbitControls extends Controls {
 		this.domElement.removeEventListener( 'pointermove', this._onPointerMove );
 		this.domElement.removeEventListener( 'pointerup', this._onPointerUp );
 		this.domElement.removeEventListener( 'pointercancel', this._onPointerUp );
+		this.domElement.removeEventListener( 'lostpointercapture', this._onPointerUp );
 
 		this.domElement.removeEventListener( 'wheel', this._onMouseWheel );
 		this.domElement.removeEventListener( 'contextmenu', this._onContextMenu );
@@ -1164,13 +1166,22 @@ function onPointerMove( event ) {
 
 function onPointerUp( event ) {
 
+	// Normal pointerup also emits lostpointercapture when releasePointerCapture()
+	// runs below. Only the first event is still tracked; an unexpected capture
+	// loss gets the same cleanup instead of leaving a buttonless drag active.
+	if ( ! this._isTrackingPointer( event ) ) return;
+
 	this._removePointer( event );
 
 	switch ( this._pointers.length ) {
 
 		case 0:
 
-			this.domElement.releasePointerCapture( event.pointerId );
+			if ( this.domElement.hasPointerCapture( event.pointerId ) ) {
+
+				this.domElement.releasePointerCapture( event.pointerId );
+
+			}
 
 			this.domElement.removeEventListener( 'pointermove', this._onPointerMove );
 			this.domElement.removeEventListener( 'pointerup', this._onPointerUp );

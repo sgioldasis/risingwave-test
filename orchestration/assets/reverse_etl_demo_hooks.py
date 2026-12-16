@@ -162,6 +162,9 @@ class DemoSyncHooks(SyncHooks):
         self._target_schema_cache: dict[str, tuple[RowField, ...]] = {}
 
     def run_start(self, context: AssetExecutionContext, cfg: ReverseEtlSyncConfig) -> dict:
+        # The library calls run_start after the startup state lookup and rename
+        # guard. This is the animation's real state-table read boundary.
+        context.log.info("Watermark read confirmed: startup state lookup completed")
         self._target_schema_cache.clear()
         meter_reset()
         return {}
@@ -205,6 +208,11 @@ class DemoSyncHooks(SyncHooks):
         return result
 
     def after_delivery(self, context: AssetExecutionContext, cfg: ReverseEtlSyncConfig, schema: dict) -> dict:
+        # The animation's Kafka boundary: the library calls this only after the
+        # final producer flush succeeded and before the watermark is written.
+        # It says nothing about downstream consumers, which are observed separately.
+        if schema.get("event_row_fields") is not None:
+            context.log.info("Kafka delivery confirmed: final producer flush completed")
         if "risingwave" not in cfg.targets and "postgres" not in cfg.targets and "starrocks" not in cfg.targets:
             return {"columns_dropped": {}, "columns_renamed": [], **_cost_metadata()}
         if cfg.propagate_drops and not {"risingwave", "postgres"} <= set(cfg.targets):

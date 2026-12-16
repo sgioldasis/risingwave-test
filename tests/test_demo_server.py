@@ -11,6 +11,9 @@ Run from the repo root:  .venv/bin/python -m pytest
 """
 
 import copy
+import json
+import sys
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -153,3 +156,330 @@ def test_launch_retry_does_not_duplicate_the_interactive_tag(monkeypatch):
     assert len(calls) == 2
     for params in calls:
         assert sum(tag["key"] == "reverse_etl/interactive" for tag in params["executionMetadata"]["tags"]) == 1
+
+
+RUN_ID = "00000000-0000-0000-0000-000000000001"
+
+
+def message_event(message, timestamp="1760000000123"):
+    return {"message": message, "stepKey": "reverse_etl_delta_to_kafka", "timestamp": timestamp}
+
+
+def test_animation_event_parses_exact_batch_versions_and_counts():
+    event = server._animation_event(RUN_ID, message_event(
+        "Chunk 2/6: table versions 2-4 of 9, 200 rows, 100 events (total 150)"
+    ))
+    assert event == {
+        "id": f"{RUN_ID}:batch:2",
+        "type": "batch",
+        "batch": 2,
+        "batch_count": 6,
+        "version_from": 2,
+        "version_to": 4,
+        "version_target": 9,
+        "rows": 200,
+        "events": 100,
+        "total_events": 150,
+        "recorded_at": 1760000000.123,
+        "step_key": "reverse_etl_delta_to_kafka",
+    }
+    single = server._animation_event(RUN_ID, message_event(
+        "Chunk 1/1: table version 3 of 3, 1 row, 1 event (total 1)"
+    ))
+    assert single["version_from"] == single["version_to"] == 3
+    assert server._animation_event(RUN_ID, message_event("arbitrary payload")) is None
+
+
+def test_animation_event_recognizes_the_watermark_read_boundary():
+    event = server._animation_event(RUN_ID, message_event(
+        "Watermark read confirmed: startup state lookup completed"
+    ))
+    assert event["type"] == "watermark_read"
+    assert event["id"] == f"{RUN_ID}:watermark-read"
+
+
+def test_animation_event_recognizes_the_source_read_boundary():
+    event = server._animation_event(RUN_ID, message_event(
+        "Reading table versions 260-262 of 262 (reverse_etl_delta_source)"
+    ))
+    assert event["type"] == "source_read"
+    assert event["version_from"] == 260
+    assert event["version_to"] == 262
+    snapshot = server._animation_event(RUN_ID, message_event(
+        "First run for reverse_etl_delta -- reading reverse_etl_delta_source's current snapshot (4) as inserts; the watermark baselines at that version"
+    ))
+    assert snapshot["type"] == "source_read"
+    assert snapshot["version_from"] == snapshot["version_to"] == 4
+
+
+def test_animation_event_separates_delivery_and_initialization():
+    delivery = server._animation_event(RUN_ID, message_event(
+        "Kafka delivery confirmed: final producer flush completed"
+    ))
+    assert delivery["type"] == "kafka_delivery"
+    initialized = server._animation_event(RUN_ID, message_event(
+        "Initialization verified: {'postgres': 2, 'risingwave': 2}, JDBC lag 0"
+    ))
+    assert initialized["target_rows"] == {"postgres": 2, "risingwave": 2}
+    assert initialized["jdbc_lag"] == 0
+
+
+def test_animation_feed_paginates_and_adoption_skips_historical_events(monkeypatch):
+    calls = []
+
+    def pages(query, variables):
+        cursor = variables["c"]
+        calls.append(cursor)
+        if cursor is None:
+            connection = {
+                "cursor": "page-1", "hasMore": True,
+                "events": [message_event("Chunk 1/1: table version 2 of 2, 2 rows, 2 events (total 2)")],
+            }
+        elif cursor == "page-1":
+            connection = {
+                "cursor": "page-2", "hasMore": False,
+                "events": [message_event("Kafka delivery confirmed: final producer flush completed")],
+            }
+        else:
+            raise AssertionError(cursor)
+        return {"runOrError": {"eventConnection": connection}}
+
+    monkeypatch.setattr(server, "gql", pages)
+    feed = server._animation_feed(RUN_ID)
+    assert [event["type"] for event in feed["telemetry"]] == ["batch", "kafka_delivery"]
+    assert feed["telemetry_cursor"] == "page-2"
+    adopted = server._animation_feed(RUN_ID, adopt=True)
+    assert adopted == {"telemetry": [], "telemetry_cursor": "page-2"}
+    assert calls == [None, "page-1", None, "page-1"]
+
+
+def test_run_status_drains_terminal_telemetry_and_returns_configured_targets(monkeypatch):
+    info = {
+        "status": "SUCCESS", "startTime": 10.0, "endTime": 12.0,
+        "assetMaterializations": [],
+    }
+    monkeypatch.setattr(server, "gql", lambda *args: {"runOrError": info})
+    monkeypatch.setattr(server, "_ACTIVE_RUNS", {
+        RUN_ID: {"sync": "delta", "targets": ["risingwave", "postgres", "starrocks"]}
+    })
+    monkeypatch.setattr(server, "_COSTED_RUNS", {RUN_ID})
+    seen = []
+
+    def feed(run_id, cursor, adopt):
+        seen.append((run_id, cursor, adopt))
+        return {"telemetry": [{"id": "late", "type": "kafka_delivery"}], "telemetry_cursor": "last"}
+
+    monkeypatch.setattr(server, "_animation_feed", feed)
+    result = server.run_status(RUN_ID, telemetry_cursor="cursor", telemetry=True)
+    assert seen == [(RUN_ID, "cursor", False)]
+    assert result["telemetry"][0]["id"] == "late"
+    assert result["telemetry_cursor"] == "last"
+    assert result["targets"] == ["risingwave", "postgres", "starrocks"]
+
+
+@pytest.mark.parametrize(
+    "status,change,expected",
+    [
+        ("SUCCESS", {"sql": ["INSERT INTO source VALUES (1)"]}, 11),
+        ("SUCCESS", {"skipped": "no-op"}, None),
+        ("FAILURE", {"sql": ["INSERT INTO source VALUES (1)"]}, None),
+    ],
+)
+def test_run_status_counts_the_source_after_a_successful_change(monkeypatch, status, change, expected):
+    info = {
+        "status": status, "startTime": 10.0, "endTime": 12.0,
+        "assetMaterializations": [{"metadataEntries": [{
+            "label": "databricks_change_sql", "jsonString": json.dumps(change),
+        }]}],
+    }
+    calls = []
+    monkeypatch.setattr(server, "gql", lambda *args: {"runOrError": info})
+    monkeypatch.setattr(server, "_ACTIVE_RUNS", {RUN_ID: {"sync": "delta"}})
+    monkeypatch.setattr(server, "_COSTED_RUNS", {RUN_ID})
+    monkeypatch.setattr(server, "_demo_sync_config", lambda sync: "source-config")
+    monkeypatch.setattr(server, "_source_row_count", lambda cfg: calls.append(cfg) or 11)
+    result = server.run_status(RUN_ID)
+    assert result.get("source_rows") == expected
+    assert calls == (["source-config"] if expected is not None else [])
+
+
+def test_target_selection_comes_from_the_real_yaml():
+    assert server._configured_targets("delta") == ["risingwave", "postgres", "starrocks"]
+    assert server._configured_targets("avro") == ["risingwave", "postgres"]
+
+
+def test_demo_config_restores_the_script_entrypoints_repo_import_path(monkeypatch):
+    root = Path(server.__file__).resolve().parent.parent
+    monkeypatch.setattr(sys, "path", [p for p in sys.path if p not in ("", str(root))])
+    cfg = server._demo_sync_config("delta")
+    assert str(root) in sys.path
+    assert cfg.kafka_topic == "reverse_etl_delta_topic"
+
+
+def test_host_delivery_check_rewrites_the_container_connect_url(monkeypatch):
+    seen = []
+    monkeypatch.setattr(server, "CONNECT_URL", "http://localhost:8083")
+    monkeypatch.setattr(server.requests, "get", lambda url, timeout: seen.append((url, timeout)) or {"ok": True})
+    result = server._connect_get("http://kafka-connect:8083/connectors/delta/status", 5)
+    assert result == {"ok": True}
+    assert seen == [("http://localhost:8083/connectors/delta/status", 5)]
+
+
+class FakeConsumer:
+    def __init__(self):
+        self.closed = False
+
+    def close(self):
+        self.closed = True
+
+
+class FakeKafka:
+    def __init__(self):
+        self.fake_consumer = FakeConsumer()
+
+    def consumer(self, group):
+        return self.fake_consumer
+
+    def output_admin_client(self):
+        return object()
+
+
+@pytest.mark.parametrize(
+    "lag,target_count,expected",
+    [(0, 10, "delivered"), (0, 9, "catching_up"), (4, 10, "catching_up")],
+)
+def test_postgres_delivery_requires_zero_lag_and_matching_row_count(
+    monkeypatch, lag, target_count, expected
+):
+    from orchestration.assets import reverse_etl_connections as connections
+    from orchestration.assets import reverse_etl_health as health
+    from tests.fakes import make_config
+
+    cfg = make_config(targets=["postgres"], postgres_table="reverse_etl_unittest_target")
+    kafka = FakeKafka()
+    connection = FakeCountConnection(target_count)
+    databricks = SimpleNamespace(
+        cached_token=lambda: "fake-token",
+        run_sql=lambda token, statement: {"result": {"data_array": [["10"]]}},
+    )
+    monkeypatch.setattr(server, "_demo_sync_config", lambda sync: cfg)
+    monkeypatch.setattr(health, "_connector_problems", lambda http, cfg: ([], {"connector": "RUNNING"}))
+    monkeypatch.setattr(health, "_consumer_lag_with_clients", lambda consumer, admin, cfg: lag)
+    monkeypatch.setattr(connections, "kafka", lambda: kafka)
+    monkeypatch.setattr(connections, "databricks", lambda: databricks)
+    monkeypatch.setattr(server.psycopg2, "connect", lambda **kwargs: connection)
+    result = server.check_delivery("delta", "postgres")
+    assert result["state"] == expected
+    assert result["lag"] == lag
+    assert kafka.fake_consumer.closed
+    if lag == 0:
+        assert result["verification"] == "row_count"
+        assert result["source_rows"] == 10
+        assert result["target_rows"] == target_count
+        assert connection.count_cursor.statement == "SELECT COUNT(*) FROM reverse_etl_unittest_target"
+        assert connection.closed
+    else:
+        assert result["verification"] == "consumer_lag"
+        assert "source_rows" not in result
+
+
+class FakeCountCursor:
+    def __init__(self, count):
+        self.count = count
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return None
+
+    def execute(self, statement):
+        self.statement = statement
+
+    def fetchall(self):
+        return [[str(self.count)]]
+
+
+class FakeCountConnection:
+    def __init__(self, count):
+        self.count_cursor = FakeCountCursor(count)
+        self.closed = False
+
+    def cursor(self):
+        return self.count_cursor
+
+    def close(self):
+        self.closed = True
+
+
+@pytest.mark.parametrize("target_count,expected", [(10, "delivered"), (9, "catching_up")])
+def test_risingwave_delivery_compares_source_and_target_counts(monkeypatch, target_count, expected):
+    from orchestration.assets import reverse_etl_connections as connections
+    from tests.fakes import make_config
+
+    cfg = make_config(targets=["risingwave"], risingwave_table="reverse_etl_unittest_target")
+    statements = []
+
+    class FakeDatabricks:
+        def cached_token(self):
+            return "fake-token"
+
+        def run_sql(self, token, statement):
+            statements.append(statement)
+            return {"result": {"data_array": [["10"]]}}
+
+    connection = FakeCountConnection(target_count)
+    monkeypatch.setattr(server, "_demo_sync_config", lambda sync: cfg)
+    monkeypatch.setattr(connections, "databricks", FakeDatabricks)
+    monkeypatch.setattr(server.psycopg2, "connect", lambda **kwargs: connection)
+    result = server.check_delivery("delta", "risingwave")
+    assert result["state"] == expected
+    assert result["verification"] == "row_count"
+    assert result["source_rows"] == 10
+    assert result["target_rows"] == target_count
+    assert statements == [f"SELECT COUNT(*) FROM {cfg.source_fqn}"]
+    assert connection.count_cursor.statement == "SELECT COUNT(*) FROM reverse_etl_unittest_target"
+    assert connection.closed
+
+
+@pytest.mark.parametrize(
+    "job_state,target_count,expected",
+    [("RUNNING", 10, "delivered"), ("RUNNING", 9, "catching_up"), ("PAUSED", 10, "failed")],
+)
+def test_starrocks_delivery_requires_catch_up_and_matching_row_count(
+    monkeypatch, job_state, target_count, expected
+):
+    import pymysql
+    from orchestration.assets import reverse_etl_connections as connections
+    from orchestration.assets import reverse_etl_starrocks_target as target
+    from tests.fakes import make_config
+
+    cfg = make_config(
+        targets=["starrocks"], starrocks_table="reverse_etl_unittest_target",
+        encoding="avro", schema_registry_url="http://registry.invalid",
+    )
+    connection = FakeCountConnection(target_count)
+    databricks = SimpleNamespace(
+        cached_token=lambda: "fake-token",
+        run_sql=lambda token, statement: {"result": {"data_array": [["10"]]}},
+    )
+    monkeypatch.setattr(server, "_demo_sync_config", lambda sync: cfg)
+    monkeypatch.setattr(connections, "databricks", lambda: databricks)
+    monkeypatch.setattr(pymysql, "connect", lambda **kwargs: connection)
+    monkeypatch.setattr(target, "_routine_load_state", lambda cursor, sr_cfg: {
+        "State": job_state,
+        "Progress": '{"0": "1"}',
+        "LatestSourcePosition": '{"0": "2"}',
+    })
+    result = server.check_delivery("delta", "starrocks")
+    assert result["state"] == expected
+    assert result["progress"] == {"0": "1"}
+    assert connection.closed
+    if job_state == "RUNNING":
+        assert result["verification"] == "row_count"
+        assert result["source_rows"] == 10
+        assert result["target_rows"] == target_count
+        assert connection.count_cursor.statement == "SELECT COUNT(*) FROM reverse_etl_unittest_target"
+    else:
+        assert result["verification"] == "routine_load"
+        assert "source_rows" not in result

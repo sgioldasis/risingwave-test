@@ -839,15 +839,17 @@ gotcha in §11).
   readiness and turns active `CANCELING` status into a main-thread interrupt; queued cancellation reports
   `CANCELED` without a `RUN_START`. Run `finally` cleanup clears the vended credential, resets both meters,
   and restores the post-preload environment. `DemoSyncHooks.run_start()` still resets its schema cache and
-  meter normally.
+  meter normally. It also logs the watermark-read boundary after the library's startup state lookup and rename guard;
+  the two HTML pages use that event to separate state-table and source-table animation.
   Every Dagster entrypoint first initializes shared SQLite storage under a volume-backed `fcntl` lock, before
   any code server, daemon, or warm worker can migrate concurrently and create duplicate Alembic heads. Demo
   startup now exits on recovery failure instead of announcing success; an empty repository gets an explicit
   code-location error. The lean webserver entrypoint starts the worker in its own process group and supervises it as a pair with
   the webserver. A worker exit kills the group before Docker restarts the pair, so Dagster step children cannot
   continue after recovery. Startup recovery dispatches only unclaimed `accepted + STARTING` work; claimed or
-  active interrupted runs fail (or finish canceled) rather than replay external effects. The two HTML pages
-  render pending runs dimmed/static and start active animation only on `STARTED`/`RUNNING`.
+  active interrupted runs fail (or finish canceled) rather than replay external effects. The two HTML pages keep
+  unaccepted/queued runs dimmed/static; an accepted sync starts state-table travelers immediately and continues them
+  through `STARTING`/`STARTED`/`RUNNING` until the source-read event.
   Four-run alternating Delta A/B medians were **0.183s warm versus 9.241s default** for
   `RUN_STARTING → RUN_START`, **0.355s versus 9.444s** to the first step, and **13.405s versus 25.156s**
   launch-to-terminal. Real browser-server adoption/history/cost, queued/active cancellation, SIGKILL

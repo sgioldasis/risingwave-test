@@ -9,6 +9,7 @@ Run from the repo root:  .venv/bin/python -m pytest
 """
 
 import pytest
+from unittest import mock
 
 from kaizen_dagster_reverse_etl.components.cdf_sync import sync as cdf_setup
 from orchestration.assets.reverse_etl_demo_hooks import DemoSyncHooks
@@ -19,6 +20,28 @@ import dagster as dg
 
 from tests.fakes import FakeKafka, bind_connections, error_text, kinds, make_config
 from tests.sync_asset.support import TOPIC, metadata, row
+
+
+def test_run_start_logs_the_watermark_read_boundary():
+    context = mock.Mock()
+    DemoSyncHooks().run_start(context, make_config(targets=[]))
+    context.log.info.assert_called_once_with(
+        "Watermark read confirmed: startup state lookup completed"
+    )
+
+
+def test_after_delivery_logs_the_kafka_boundary_without_claiming_target_delivery():
+    context = mock.Mock()
+    DemoSyncHooks().after_delivery(context, make_config(targets=[]), {"event_row_fields": []})
+    context.log.info.assert_called_once_with(
+        "Kafka delivery confirmed: final producer flush completed"
+    )
+
+
+def test_schema_only_delivery_hook_does_not_claim_a_producer_flush():
+    context = mock.Mock()
+    DemoSyncHooks().after_delivery(context, make_config(targets=[]), {"event_row_fields": None})
+    context.log.info.assert_not_called()
 
 
 class RecordingHooks:

@@ -144,6 +144,7 @@
   @keyframes spindash { to { stroke-dashoffset: -28.3; } }
   .badge text { font-size: 11px; font-weight: 700; }
   .badge.done text { fill: #2e9e4f; } .badge.fail text { fill: #d64545; }
+  .badge.done .row-count { fill: var(--text); font-size: 10px; font-weight: 600; paint-order: stroke; stroke: var(--card); stroke-width: 3px; stroke-linejoin: round; }
   .badge.pending text { fill: var(--muted); }
   .badge { transition: opacity .5s; }
   .badge.fading { opacity: 0; }
@@ -154,7 +155,11 @@
     .sgroup + .sgroup { border-top: 0; padding-top: 0; }
   }
   @media (prefers-reduced-motion: reduce) { .node, .edge, li { transition: none; } .icon.run { animation-duration: 3s; }
-    .node.active, .rail button.running::before, .badge .arc { animation: none; } .edge-flow.on { display: none; } }</style>
+    .node.active, .rail button.running::before, .badge .arc { animation: none; } .edge-flow.on, .edge-flow.batch { display: none; } }
+  .edge-flow.batch { opacity: 0; stroke: #fff5df; stroke-width: 3.5; stroke-dasharray: 22 var(--len, 300); animation: batchdot 1.8s linear 1 both; filter: drop-shadow(0 0 10px rgba(255, 190, 80, .95)); }
+  @keyframes batchdot { 0% { opacity: 0; stroke-dashoffset: 22px; } 8%, 88% { opacity: 1; } 100% { opacity: 0; stroke-dashoffset: calc(-1 * var(--len, 300)); } }
+  .rsub.sync-telemetry-note { color: var(--text); font-weight: 600; }
+</style>
 </head>
 <body>
 <header class="topbar">
@@ -188,7 +193,7 @@
     </div>
     <div class="sgroup">
       <div class="slabel">Pipeline</div>
-      <button id="act-sync">Run sync (steps 2.1 – 2.5)</button>
+      <button id="act-sync">Run sync (steps 2 – 6)</button>
       <p class="hint" id="sync-hint">Zero-DBU vended reads of the new commits, fanned out to all three targets.</p>
     </div>
     <div class="sgroup">
@@ -268,6 +273,7 @@
   </main>
 </div>
 
+
 <section class="notes">
   <h2>The Databricks source table</h2>
   <p class="sub">What the table behind step 1 needs, and how to define it. The setup job creates it for you from <code>orchestration/defs/reverse_etl_avro/defs.yaml</code>; this is the DDL it runs. Company is the exception: its source is an existing table (a manual CTAS copy, migrated to the vendable schema as UniForm on 2026-12-11) that setup only verifies.</p>
@@ -298,7 +304,7 @@ TBLPROPERTIES (
   'delta.enableIcebergCompatV2' = 'true',
   'delta.universalFormat.enabledFormats' = 'iceberg'
 );</pre>
-      <p class="label">State table (the watermark, steps 2.1 and 2.5) — a UC Delta table per sync</p>
+      <p class="label">State table (the watermark, steps 2 and 5) — a UC Delta table per sync</p>
 <pre>CREATE TABLE IF NOT EXISTS
   de_dev.sr_poc_external.reverse_etl_<label>_state (
   sync_name STRING NOT NULL,
@@ -336,16 +342,15 @@ TBLPROPERTIES (
   </details>
 </section>
 
+<script src="/js/reverse_etl_sync_telemetry.js"></script>
 <script>
 const S = [
-  { num: '1', t: 'A row changes in Databricks', a: 'change', d: 'Each commit creates one new version of the Databricks table, however many rows it changes. Adding, renaming or dropping a column is a commit too. The source keeps Change Data Feed on: the delta sync reads the feed\'s changes with delta-rs over storage under a per-run vended credential (zero DBU, no storage identity), and the notebook comparison path reads the same function — nothing has to be precomputed.', n: ['src'], e: [] },
-  { num: '2.1', t: 'The sync reads the watermark', a: 'sync', d: 'The sync is always triggered from Dagster, but the processing can run in Dagster (as an asset) or in Databricks (as a notebook, started by a Dagster job). The steps are the same. It asks the state table which table version was already synced — every demo sync keeps its watermark in a UC Iceberg table (one per sync, sr_poc_vented_test2.reverse_etl_&lt;label&gt;_state) read and written with pyiceberg through UC\'s Iceberg REST catalog with vended credentials; the library also ships a Postgres backend for deployments that prefer it. On the first run that is empty. Option B (the notebook) runs on the same watermarks: it derives the same table name, so it works for every sync — but never trigger notebook and asset on fresh changes at once, they share the watermark.', n: ['state', 'sync'], e: ['e2'] },
-  { num: '2.2', t: 'The sync reads the changes', a: 'sync', d: 'The sync reads the Change Data Feed since the watermark. The delta sync reads it with delta-rs over storage under a per-run vended credential (UC\'s temporary table credentials — a user-delegation SAS scoped to the table\'s own path): the feed is reconstructed by diffing per-version snapshots (what Spark\'s readChangeFeed does internally) — zero DBU, no storage identity, real columnMapping ids (a rename stays a rename, and chunks are split at schema changes so every chunk reads with one schema). The UniForm syncs read the same rows through the SQL warehouse\'s table_changes() instead — they must (delta-rs cannot read a catalogManaged table), one statement per ≤10-version chunk, cost sized by the change; their SQL surfaces carry no columnMapping ids, so a rename reads as drop + add, and a schema change inside the window re-snapshots the whole table instead of reading (Delta\'s CDF refuses incompatible schema spans on column-mapped tables). An update arrives as pre- and post-images and the sync joins them into one event with before, after and op; deletes arrive as tombstones. A read that fails fails the whole run — the watermark does not move, and the next run replays.', n: ['src', 'sync'], e: ['e1'] },
-  { num: '2.3', t: 'Schemas go to the registry', a: 'schema', d: 'Both Avro schemas (key and value) are checked against the registry on every run, and only registered when they are new or changed — unchanged schemas cost one lookup each. A new column makes a new version before any message uses it.', n: ['sync', 'reg'], e: ['e3'] },
-  { num: '2.4', t: 'Events go to Kafka', a: 'sync', d: 'The sync produces one Avro message per change, in the Debezium format: before, after, op and source. Each carries only a schema id, not the schema.', n: ['sync', 'kafka'], e: ['e4'] },
-  { num: '2.5', t: 'The watermark moves', a: 'sync', d: 'Only after the messages are produced does the sync append the new version to its UC Iceberg state table (the library\'s postgres backend writes a plain INSERT instead) — no Databricks compute either way. The next run starts after it.', n: ['sync', 'state'], e: ['e8'] },
-  { num: '3', t: 'Three readers take the topic', a: 'readers', d: 'Kafka Connect, RisingWave and StarRocks each read the topic on their own and keep their own place. Each message carries only a schema id; the readers fetch that schema from the registry to decode it. RisingWave handles the Debezium format natively (FORMAT DEBEZIUM ENCODE AVRO), so it applies each change to its table here, with no connector; StarRocks does the same with a Routine Load into a Primary Key table (deletes via the before-image fallback and the __op marker). For a new column, the sync first adds it to the RisingWave and StarRocks tables — StarRocks\'s load then replays the topic\'s beginning, so events consumed before the column existed land after all — after the new schema version is registered, because a reader only fills a column from messages read after the column exists.', n: ['kafka', 'reg', 'connect', 'rw', 'sr'], e: ['e5', 'e6', 'e7', 'e9', 'e10', 'e11', 'e12'] },
-  { num: '4', t: 'Postgres applies the change', a: 'postgres', d: 'The Debezium JDBC sink (an open-source Kafka Connect connector, Apache 2.0, running in a local container) reads the topic and upserts or deletes the row in Postgres, keyed on id. Postgres is only the target of this demo: the sink writes through JDBC, so the target can be SQL Server, which the connector supports, or another supported database. A new column is added to the Postgres table by the sink itself (schema evolution). All three targets now match the source.', n: ['connect', 'pg', 'rw', 'sr'], e: ['e6'] }
+  { num: '1', t: 'Rows change in Databricks', a: 'change', d: 'Each commit creates one new version of the Databricks table, however many rows it changes. Adding, renaming or dropping a column is a commit too. The source keeps Change Data Feed on: the delta sync reads the feed\'s changes with delta-rs over storage under a per-run vended credential (zero DBU, no storage identity), and the notebook comparison path reads the same function — nothing has to be precomputed.', n: ['src'], e: [] },
+  { num: '2', t: 'The sync reads the watermark', a: 'sync', d: 'The sync is always triggered from Dagster, but the processing can run in Dagster (as an asset) or in Databricks (as a notebook, started by a Dagster job). The steps are the same. It asks the state table which table version was already synced — every demo sync keeps its watermark in a UC Iceberg table (one per sync, sr_poc_vented_test2.reverse_etl_&lt;label&gt;_state) read and written with pyiceberg through UC\'s Iceberg REST catalog with vended credentials; the library also ships a Postgres backend for deployments that prefer it. On the first run that is empty. Option B (the notebook) runs on the same watermarks: it derives the same table name, so it works for every sync — but never trigger notebook and asset on fresh changes at once, they share the watermark.', n: ['state', 'sync'], e: ['e2'] },
+  { num: '3', t: 'The sync reads the changes', a: 'sync', d: 'The sync reads the Change Data Feed since the watermark. The delta sync reads it with delta-rs over storage under a per-run vended credential (UC\'s temporary table credentials — a user-delegation SAS scoped to the table\'s own path): the feed is reconstructed by diffing per-version snapshots (what Spark\'s readChangeFeed does internally) — zero DBU, no storage identity, real columnMapping ids (a rename stays a rename, and chunks are split at schema changes so every chunk reads with one schema). The UniForm syncs read the same rows through the SQL warehouse\'s table_changes() instead — they must (delta-rs cannot read a catalogManaged table), one statement per ≤10-version chunk, cost sized by the change; their SQL surfaces carry no columnMapping ids, so a rename reads as drop + add, and a schema change inside the window re-snapshots the whole table instead of reading (Delta\'s CDF refuses incompatible schema spans on column-mapped tables). An update arrives as pre- and post-images and the sync joins them into one event with before, after and op; deletes arrive as tombstones. A read that fails fails the whole run — the watermark does not move, and the next run replays.', n: ['src', 'sync'], e: ['e1'] },
+  { num: '4', t: 'Schemas go to Registry. Events go to Kafka', a: 'sync', d: 'For Avro syncs, both key and value schemas are checked against the registry before any message uses them. The sync then produces one Debezium-formatted Avro message per change — before, after, op and source — carrying only a schema id. The observed batch animates these paths together.', n: ['src', 'sync', 'reg', 'kafka'], e: ['e1', 'e3', 'e4'] },
+  { num: '5', t: 'The watermark moves', a: 'sync', d: 'Only after the messages are produced does the sync append the new version to its UC Iceberg state table (the library\'s postgres backend writes a plain INSERT instead) — no Databricks compute either way. The next run starts after it.', n: ['sync', 'state'], e: ['e8'] },
+  { num: '6', t: 'Three readers deliver to the targets', a: 'readers', d: 'Kafka Connect upserts or deletes in Postgres through its Debezium JDBC sink. RisingWave and StarRocks consume the same topic independently and apply each change to their own tables. Avro readers fetch the schema from the registry; JSON readers use the embedded schema. Each target animates from its own delivery observations and appears done only when its checks pass and its row count matches Databricks.', n: ['kafka', 'reg', 'connect', 'pg', 'rw', 'sr'], e: ['e5', 'e6', 'e7', 'e9', 'e10', 'e11', 'e12'] }
 ];
 const NODES = ['src', 'state', 'sync', 'reg', 'kafka', 'connect', 'pg', 'rw', 'sr'];
 const EDGES = ['e1', 'e2', 'e3', 'e4', 'e5', 'e6', 'e7', 'e8', 'e9', 'e10', 'e11', 'e12'];
@@ -381,22 +386,19 @@ S.forEach((s, k) => {
 
 // Encoding-specific narration: the avro syncs (avro, delta) check key/value
 // schemas against the registry on every run; the JSON syncs (cdf, orders,
-// company) embed the schema in every message, so steps 2.3 and parts of
-// 2.4/3 read differently. applyEncoding() swaps the affected steps' text and
+// company) embed the schema in every message, so steps 4 and 6 read
+// differently. applyEncoding() swaps the affected steps' text and
 // rewires their nodes/edges, and re-renders the list and the caption.
 const SYNC_ENCODING = { avro: 'avro', cdf: 'json', orders: 'json', delta: 'avro', company: 'json' };
 const JSON_STEP_OVERRIDES = {
-  '2.3': {
-    t: 'No registry step',
-    d: 'The schema rides inside every message: Kafka Connect JSON embeds it, so this sync never touches the registry — nothing to register, no lookup cost, and a new column needs no schema version before its first message.',
-    n: ['sync'], e: [],
+  '4': {
+    t: 'Events go to Kafka — no registry',
+    d: 'The sync produces one Debezium-formatted JSON message per change, with the schema embedded in every message. This sync never touches the registry: nothing to register, no lookup cost, and no schema version needed before the first message.',
+    n: ['src', 'sync', 'kafka'], e: ['e1', 'e4'],
   },
-  '2.4': {
-    d: 'The sync produces one JSON message per change, in the Debezium format: before, after, op and source, with the schema embedded in the message itself — no registry lookup at produce time.',
-  },
-  '3': {
-    d: 'Kafka Connect, RisingWave and StarRocks each read the topic on their own and keep their own place. Every message carries its schema, so all three decode it without the registry. RisingWave handles the Debezium format natively (FORMAT DEBEZIUM ENCODE JSON), so it applies each change to its table here, with no connector, and StarRocks does the same with a Routine Load. For a new column, the sync adds it to the RisingWave and StarRocks tables first, because a reader only fills a column from messages read after the column exists.',
-    n: ['kafka', 'connect', 'rw', 'sr'], e: ['e5', 'e6', 'e7', 'e12'],
+  '6': {
+    d: 'Kafka Connect upserts or deletes in Postgres through its JDBC sink. RisingWave and StarRocks consume the same topic independently and apply each change to their own tables. Every message carries its schema, so none of the readers needs the registry. Each target animates from its own delivery observations and appears done only when its checks pass and its row count matches Databricks.',
+    n: ['kafka', 'connect', 'pg', 'rw', 'sr'], e: ['e5', 'e6', 'e7', 'e12'],
   },
 };
 // The JSON diagram: only the Registry leaves the canvas (a JSON sync never touches it) —
@@ -543,20 +545,28 @@ function edgesLive(on) {
     flowEls[e].classList.toggle('on', $(e).classList.contains('on'));
   });
 }
-function stagesClear() { $('badges').innerHTML = ''; NODES.forEach(n => $('n-' + n).classList.remove('active', 'pending')); }
-function stagesRun(names, state) {
-  $('badges').innerHTML = '';
+const stageStates = new Map();
+const stageCounts = new Map();
+function stagesClear() { stageStates.clear(); stageCounts.clear(); $('badges').innerHTML = ''; NODES.forEach(n => $('n-' + n).classList.remove('active', 'pending')); }
+function stagesRun(names, state, merge = false, rowCounts = {}) {
+  if (!merge) stageStates.clear();
   for (const n of names) {
+    stageStates.set(n, state);
+    if (state === 'done' && Number.isFinite(rowCounts[n])) stageCounts.set(n, rowCounts[n]);
+    else if (state !== 'done') stageCounts.delete(n);
+  }
+  $('badges').innerHTML = '';
+  for (const [n, nodeState] of stageStates) {
     const g = $('n-' + n); if (!g || g.style.display === 'none') continue;
     const rect = g.querySelector('rect');
     const cx = +rect.getAttribute('x') + +rect.getAttribute('width') - 9;
     const cy = +rect.getAttribute('y') + 9;
     const b = document.createElementNS(NS, 'g');
-    b.setAttribute('class', 'badge ' + state);
+    b.setAttribute('class', 'badge ' + nodeState);
     const ring = document.createElementNS(NS, 'circle');
     ring.setAttribute('cx', cx); ring.setAttribute('cy', cy); ring.setAttribute('r', 7.5);
     b.appendChild(ring);
-    if (state === 'running') {
+    if (nodeState === 'running') {
       const arc = document.createElementNS(NS, 'circle');
       arc.setAttribute('class', 'arc');
       arc.setAttribute('cx', cx); arc.setAttribute('cy', cy); arc.setAttribute('r', 4.5);
@@ -565,13 +575,22 @@ function stagesRun(names, state) {
       const t = document.createElementNS(NS, 'text');
       t.setAttribute('x', cx); t.setAttribute('y', cy);
       t.setAttribute('text-anchor', 'middle'); t.setAttribute('dominant-baseline', 'central');
-      t.textContent = state === 'done' ? '\u2713' : state === 'pending' ? '\u2026' : '\u2717';
+      t.textContent = nodeState === 'done' ? '\u2713' : nodeState === 'pending' ? '\u2026' : '\u2717';
       b.appendChild(t);
+    }
+    const count = stageCounts.get(n);
+    if (nodeState === 'done' && Number.isFinite(count)) {
+      const label = document.createElementNS(NS, 'text');
+      label.setAttribute('class', 'row-count');
+      label.setAttribute('x', cx - 11); label.setAttribute('y', cy);
+      label.setAttribute('text-anchor', 'end'); label.setAttribute('dominant-baseline', 'central');
+      label.textContent = `done \u00b7 ${count.toLocaleString('en-US')} rows`;
+      b.appendChild(label);
     }
     $('badges').appendChild(b);
   }
-  NODES.forEach(n => $('n-' + n).classList.toggle('active', state === 'running' && names.includes(n)));
-  NODES.forEach(n => $('n-' + n).classList.toggle('pending', state === 'pending' && names.includes(n)));
+  NODES.forEach(n => $('n-' + n).classList.toggle('active', stageStates.get(n) === 'running'));
+  NODES.forEach(n => $('n-' + n).classList.toggle('pending', stageStates.get(n) === 'pending'));
 }
 function stagesFade() {
   document.querySelectorAll('.badge').forEach(b => b.classList.add('fading'));
@@ -624,42 +643,165 @@ function costSub(cost) {
   return { text: costText(cost), cls: zero ? 'costline zero' : 'costline' };
 }
 
-// Each action maps to the step it belongs to and the components it touches,
-// so while it runs the page shows that step, pulses those nodes, dashes their
-// arrows and spins their badges. A sync walks its own path — watermark read →
-// change read → schemas → Kafka — and lands on the watermark move (2.5) when
-// the run ends; Dagster reports only run status, so the walk is the page's
-// narration of the run, not per-phase telemetry.
+// Manual step browsing and non-telemetry narration use this plan. Live syncs
+// instead map the structured events below to the same six cards.
 const SYNC_PLAN = {
-  // Once Dagster reports the run active: the sync's own path, walked slowly
-  // (4s per phase) and looped. Queued/starting runs stay static. Dagster reports
-  // only run status, so the walk is narration, not per-phase telemetry.
   phases: [
     { step: 1, nodes: ['state', 'sync'] },
     { step: 2, nodes: ['src', 'sync'] },
-    { step: 3, nodes: ['sync', 'reg'] },
-    { step: 4, nodes: ['sync', 'kafka'] },
+    { step: 3, nodes: ['src', 'sync', 'reg', 'kafka'] },
   ],
   loopFrom: 1,
-  // On success: walk the downstream steps so the animation covers the whole
-  // pipeline — the watermark move, then the readers (Kafka Connect and
-  // RisingWave take the topic), then Postgres — before the done badges land.
-  // The readers consume asynchronously, so this is narration too: they catch
-  // up within seconds of the produce.
   doneWalk: [
-    { step: 5, nodes: ['sync', 'state'] },
-    { step: 6, nodes: ['kafka', 'connect', 'rw', 'sr'] },
-    { step: 7, nodes: ['connect', 'pg', 'rw', 'sr'] },
+    { step: 4, nodes: ['sync', 'state'] },
+    { step: 5, nodes: ['kafka', 'reg', 'connect', 'pg', 'rw', 'sr'] },
   ],
   doneNodes: ['sync', 'connect', 'pg', 'rw', 'sr'],
-  failStep: 5,
+  failStep: 4,
   failNodes: ['sync', 'state'],
 };
 const CHANGE_PLAN = { phases: [{ step: 0, nodes: ['src'] }] };
 const SETUP_PLAN = { phases: [{ step: 0, nodes: ['src', 'state', 'sync', 'reg', 'kafka', 'connect', 'pg', 'rw', 'sr'] }] };
 
+const telemetryView = ReverseEtlTelemetry.createDetailsView();
+const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
+const activeTravelers = new Set();
+const BATCH_DOTS = 8;
+const TARGET_NODES = { postgres: 'pg', risingwave: 'rw', starrocks: 'sr' };
+const TARGET_EDGES = { postgres: ['e5', 'e6'], risingwave: ['e7'], starrocks: ['e12'] };
+const TARGET_REGISTRY_EDGES = { postgres: 'e9', risingwave: 'e10', starrocks: 'e11' };
+let telemetryGeneration = 0;
+let cancelTargetWatch = null;
+let telemetryNoteEntry = null;
+const WATERMARK_CARD_MS = 2400;
+let watermarkCardShown = false;
+let watermarkCardUntil = 0;
+let deliveryCardTimer = null;
+
+function workingFlow(edges, on) {
+  for (const edge of edges) flowEls[edge].classList.toggle('on', on && !reducedMotion.matches);
+}
+
+function syncTargetFlows() {
+  const settled = telemetryView.targetsSettled();
+  for (const name of Object.keys(TARGET_NODES)) {
+    const observation = telemetryView.getTarget(name);
+    const edges = [...(TARGET_EDGES[name] || [])];
+    if (SYNC_ENCODING[SYNC] === 'avro' && TARGET_REGISTRY_EDGES[name]) edges.push(TARGET_REGISTRY_EDGES[name]);
+    workingFlow(edges, !settled && ['catching_up', 'delivered'].includes(observation?.state));
+  }
+}
+
+function showObservedStep(k) {
+  show(k);
+  edgesLive(false);  // reset phase comets; working paths are re-enabled explicitly
+  syncTargetFlows();
+}
+
+function showDeliveryCard(generation) {
+  if (generation !== telemetryGeneration || !watermarkCardShown) return;
+  clearTimeout(deliveryCardTimer);
+  const delay = Math.max(0, watermarkCardUntil - Date.now());
+  if (delay > 0) {
+    deliveryCardTimer = setTimeout(() => {
+      if (generation === telemetryGeneration) showObservedStep(5);
+    }, delay);
+  } else showObservedStep(5);
+}
+
+function syncOperationNote() {
+  if (!telemetryNoteEntry) return;
+  const text = telemetryView.summary();
+  let note = telemetryNoteEntry.querySelector('.sync-telemetry-note');
+  if (!text) { if (note) note.remove(); return; }
+  if (!note) {
+    note = document.createElement('div');
+    note.className = 'rsub sync-telemetry-note';
+    telemetryNoteEntry.append(note);
+  }
+  note.textContent = text;
+}
+
+function cancelTelemetrySession() {
+  telemetryGeneration += 1;
+  if (cancelTargetWatch) cancelTargetWatch();
+  cancelTargetWatch = null;
+  clearTimeout(deliveryCardTimer);
+  deliveryCardTimer = null;
+  watermarkCardShown = false;
+  watermarkCardUntil = 0;
+  for (const traveler of activeTravelers) traveler.remove();
+  activeTravelers.clear();
+  edgesLive(false);
+}
+
+function spawnTravelers(edges) {
+  if (reducedMotion.matches) return;
+  for (const edge of edges) {
+    const base = $(edge);
+    if (!base || base.style.display === 'none') continue;
+    for (let dot = 0; dot < BATCH_DOTS && activeTravelers.size < 64; dot++) {
+      const delay = dot * 90;
+      const traveler = base.cloneNode();
+      traveler.setAttribute('class', 'edge-flow batch');
+      traveler.style.animationDelay = `${delay}ms`;
+      traveler.dataset.edge = edge;
+      traveler.removeAttribute('id');
+      traveler.removeAttribute('marker-end');
+      base.ownerSVGElement.insertBefore(traveler, $('badges'));
+      activeTravelers.add(traveler);
+      const remove = () => { activeTravelers.delete(traveler); traveler.remove(); };
+      traveler.addEventListener('animationend', remove, { once: true });
+      setTimeout(remove, 2500 + delay);
+    }
+  }
+}
+
+function applyTargetObservation(generation, name, observation, previousObservation = null) {
+  if (generation !== telemetryGeneration) return;
+  const previous = previousObservation || telemetryView.getTarget(name);
+  // Ordinary count-based delivery can regress on fresher evidence; the
+  // setup initialization gate remains final for its run.
+  if (previous?.state === 'delivered' && previous.verification !== 'row_count' && observation.state !== 'delivered') return;
+  telemetryView.setTarget(name, observation);
+  syncTargetFlows();
+  syncOperationNote();
+  const node = TARGET_NODES[name];
+  if (!node) return;
+  const badge = observation.state === 'delivered' ? 'done' : observation.state === 'failed' ? 'fail' : observation.state === 'catching_up' ? 'running' : 'pending';
+  stagesRun([node], badge, true, { [node]: observation.target_rows });
+  if (telemetryView.hasDelivery() && Number.isFinite(observation.source_rows)) {
+    stagesRun(['src'], 'done', true, { src: observation.source_rows });
+  }
+  if (observation.state === 'delivered' && previous?.state !== 'delivered') {
+    const edges = [...(TARGET_EDGES[name] || [])];
+    if (SYNC_ENCODING[SYNC] === 'avro' && TARGET_REGISTRY_EDGES[name]) edges.push(TARGET_REGISTRY_EDGES[name]);
+    showDeliveryCard(generation);
+    spawnTravelers(edges);
+  }
+}
+
+function startTargetWatch(status, runId, generation) {
+  if (cancelTargetWatch || !telemetryView.totalEvents() || !status.sync) return;
+  const targets = status.targets || [];
+  telemetryView.beginTargets(targets);
+  syncOperationNote();
+  cancelTargetWatch = ReverseEtlTelemetry.watchTargets({
+    runId, sync: status.sync, targets,
+    onUpdate: (name, observation) => applyTargetObservation(generation, name, observation),
+  });
+}
+
 async function run(label, body, out = $('result'), plan = null, btn = null) {
+  cancelTelemetrySession();
+  const generation = telemetryGeneration;
+  const batchDriven = ['sync', 'setup', 'rebuild'].includes(body.action);
+  telemetryView.reset();
+  telemetryNoteEntry = null;
+  let tracker = null;
   stop(); lock(true);
+  if (body.action === 'sync') showObservedStep(1);
+  else if (body.action === 'change') showObservedStep(0);
   clearTimeout(badgeTimer); clearInterval(phaseTimer); stagesClear();
   stagesRun(plan?.phases?.[0]?.nodes || [], 'pending');
   if (btn) btn.classList.add('running');
@@ -678,11 +820,12 @@ async function run(label, body, out = $('result'), plan = null, btn = null) {
     if (!realProgress) capRun('running' + (phases.length > 1 ? ' — phase ' + (idx + 1) + '/' + phases.length : ''));
   };
   const startPhases = () => {
-    if (!phases || realProgress || idx >= 0) return;
+    if (batchDriven || !phases || realProgress || idx >= 0) return;
     advance();
     if (phases.length > 1) phaseTimer = setInterval(advance, 4000);
   };
   const entry = say(label + ': starting…', null, 'run', out);
+  telemetryNoteEntry = entry;
   let started;
   try { started = await post(body); }
   catch (e) { say(label + ' failed to start: ' + e.message, null, 'fail', out, null, entry); clearInterval(phaseTimer); edgesLive(false); stagesClear(); capRun(null); if (btn) btn.classList.remove('running'); lock(false); return false; }
@@ -692,16 +835,19 @@ async function run(label, body, out = $('result'), plan = null, btn = null) {
     if (btn) btn.classList.remove('running');
     lock(false); return false;
   }
+  if (batchDriven) tracker = ReverseEtlTelemetry.createTracker(started.runId);
+  if (body.action === 'sync') spawnTravelers(['e2']);
   let pollsFailed = 0;
   for (;;) {
     let s;
     try {
-      s = await get('/api/run/' + started.runId);
+      s = await get(batchDriven ? tracker.url() : '/api/run/' + started.runId);
       pollsFailed = 0;
     } catch (e) {
       // A server hiccup must never swallow the run's outcome: keep polling, and
       // only give up (loudly, in red) after several consecutive failures.
       if (++pollsFailed >= 5) {
+        cancelTelemetrySession();
         say(label + ': status polling failed (' + e.message + ') — check the run in Dagster', started.url, 'fail', out, null, entry);
         clearInterval(phaseTimer); edgesLive(false); capRun(null);
         if (btn) btn.classList.remove('running');
@@ -711,6 +857,61 @@ async function run(label, body, out = $('result'), plan = null, btn = null) {
       continue;
     }
     const done = ['SUCCESS', 'FAILURE', 'CANCELED'].includes(s.status);
+    if (batchDriven && body.action === 'sync' && !done && ['STARTING', 'STARTED', 'RUNNING'].includes(s.status) && i === 1) {
+      stagesRun(['state', 'sync'], 'running', true);
+      spawnTravelers(['e2']);
+      capRun('running — reading the watermark');
+    }
+    if (batchDriven) {
+      for (const event of tracker.accept(s)) {
+        if (event.type === 'watermark_read') {
+          showObservedStep(1);
+          realProgress = true;
+          clearInterval(phaseTimer);
+          edgesLive(false);
+          stagesRun(['state', 'sync'], 'running', true);
+          spawnTravelers(['e2']);
+          capRun('running — watermark read confirmed');
+        } else if (event.type === 'source_read') {
+          showObservedStep(2);
+          for (const traveler of [...activeTravelers]) {
+            if (traveler.dataset.edge === 'e2') { traveler.remove(); activeTravelers.delete(traveler); }
+          }
+          realProgress = true;
+          clearInterval(phaseTimer);
+          edgesLive(false);
+          workingFlow(['e1'], true);
+          stagesRun(['state'], 'done', true);
+          stagesRun(['src', 'sync'], 'running', true);
+          spawnTravelers(['e1']);
+          capRun('running — watermark read; reading source changes');
+        } else if (event.type === 'batch') {
+          showObservedStep(3);
+          realProgress = true;
+          clearInterval(phaseTimer);
+          edgesLive(false);
+          workingFlow(['e1', 'e4'], true);
+          const batch = telemetryView.addBatch(event);
+          const avro = SYNC_ENCODING[SYNC] === 'avro';
+          stagesRun(avro ? ['src', 'sync', 'reg', 'kafka'] : ['src', 'sync', 'kafka'], 'running', true);
+          if (batch.events > 0) {
+            spawnTravelers(avro ? ['e1', 'e3', 'e4'] : ['e1', 'e4']);
+            startTargetWatch(s, started.runId, generation);
+          }
+          capRun(`running — batch ${batch.batch}/${batch.batch_count} · ${batch.total_events} events so far`);
+        } else if (event.type === 'kafka_delivery') {
+          workingFlow(['e1', 'e4'], false);
+          telemetryView.confirmDelivery(event);
+          const confirmed = ['src', 'sync', 'kafka'];
+          if (SYNC_ENCODING[SYNC] === 'avro') confirmed.push('reg');
+          stagesRun(confirmed, 'done', true, { src: telemetryView.getSourceRows() });
+          if (cancelTargetWatch) { cancelTargetWatch(); cancelTargetWatch = null; }
+          startTargetWatch(s, started.runId, generation);
+        } else if (event.type === 'initialization_verified') {
+          telemetryView.applyInitialization(event, (name, observation, previous) => applyTargetObservation(generation, name, observation, previous));
+        }
+      }
+    }
     if (!done && ['STARTED', 'RUNNING'].includes(s.status)) startPhases();
     const subs = [];
     if (done) {
@@ -725,7 +926,7 @@ async function run(label, body, out = $('result'), plan = null, btn = null) {
           subs.push({ text: 'No statement ran — nothing to change' });
         }
       }
-    } else if (Array.isArray(s.log_tail)) {
+    } else if (!batchDriven && Array.isArray(s.log_tail)) {
       // Real telemetry while the run is live: the sync's own heartbeat lines.
       // The chip and the log entry show the latest chunk (versions, rows,
       // events) and any phase evidence the step has logged so far.
@@ -742,9 +943,28 @@ async function run(label, body, out = $('result'), plan = null, btn = null) {
       }
     }
     say(label + ': ' + s.status + ' (' + s.seconds + 's)', started.url, done ? (s.status === 'SUCCESS' ? 'ok' : 'fail') : 'run', out, done ? subs : (subs.length ? subs : null), entry);
+    if (batchDriven) syncOperationNote();
     if (done) {
       clearInterval(phaseTimer); edgesLive(false); capRun(null);
       const ok = s.status === 'SUCCESS';
+      if (ok && body.action === 'change' && Number.isFinite(s.source_rows)) {
+        stagesRun(['src'], 'done', true, { src: s.source_rows });
+      }
+      if (batchDriven) {
+        if (ok && telemetryView.hasDelivery()) {
+          watermarkCardShown = true;
+          watermarkCardUntil = Date.now() + WATERMARK_CARD_MS;
+          showObservedStep(4);
+          showDeliveryCard(generation);
+          spawnTravelers(['e8']);
+          stagesRun(['src', 'state', 'sync', 'reg', 'kafka'], 'done', true);
+        }
+        else if (ok) stagesRun(['state', 'sync'], 'done', true);
+        else stagesRun(['sync'], 'fail', true);
+        if (btn) btn.classList.remove('running');
+        lock(false);
+        return ok;
+      }
       if (btn) btn.classList.remove('running');
       lock(false);
       if (phases && ok && plan.doneWalk) {
@@ -773,7 +993,10 @@ async function run(label, body, out = $('result'), plan = null, btn = null) {
           ok ? (plan.doneNodes || phases[phases.length - 1].nodes) : (plan.failNodes || phases[phases.length - 1].nodes),
           ok ? 'done' : 'fail'
         );
-        badgeTimer = setTimeout(stagesFade, 4500);
+        // A change's source count remains visible until the next action.
+        if (!(ok && body.action === 'change' && Number.isFinite(s.source_rows))) {
+          badgeTimer = setTimeout(stagesFade, 4500);
+        }
       }
       return ok;
     }
@@ -782,6 +1005,7 @@ async function run(label, body, out = $('result'), plan = null, btn = null) {
 }
 
 async function check(path, format, step, nodes) {
+  cancelTelemetrySession();
   stop(); lock(true);
   show(step); stagesRun(nodes, 'running'); capRun('checking…');
   const entry = say('Checking...', null, 'run');
@@ -846,7 +1070,7 @@ $('act-schema').onclick = async () => {
     badgeTimer = setTimeout(stagesFade, 4500);
   } finally { lock(false); }
 };
-$('act-readers').onclick = () => check('readers', d => ({ text: 'Kafka Connect: ' + (d.kafka_connect.error ? d.kafka_connect.error : d.kafka_connect.connector + ', tasks ' + d.kafka_connect.tasks.join(', ')) + '. RisingWave rows: ' + (d.risingwave_rows.error || d.risingwave_rows) + '.' }), 6, ['kafka', 'connect', 'rw']);
+$('act-readers').onclick = () => check('readers', d => ({ text: 'Kafka Connect: ' + (d.kafka_connect.error ? d.kafka_connect.error : d.kafka_connect.connector + ', tasks ' + d.kafka_connect.tasks.join(', ')) + '. RisingWave rows: ' + (d.risingwave_rows.error || d.risingwave_rows) + '.' }), 5, ['kafka', 'connect', 'rw']);
 $('act-postgres').onclick = () => check('postgres', d => {
   if (d.error) {
     if (d.error === 'UndefinedTable') return { text: 'Postgres check failed: the target table does not exist yet — the Debezium sink creates it on the first record it consumes, and no record has flowed since the last rebuild. Click Sync once (the seed rows are waiting in the source), then re-check.' };
@@ -859,7 +1083,7 @@ $('act-postgres').onclick = () => check('postgres', d => {
   const subs = cols.length ? [{ table: { columns: cols, rows: d.latest } }] : [];
   if (d.rows > d.latest.length) subs.push({ text: '… and ' + (d.rows - d.latest.length) + ' more', mono: true });
   return { text: d.rows + ' row(s) in the target — latest ' + d.latest.length + ', newest first:', subs };
-}, 7, ['connect', 'pg']);
+}, 5, ['connect', 'pg']);
 $('act-starrocks').onclick = () => check('starrocks', d => {
   if (d.error) return { text: 'StarRocks check failed: ' + d.error };
   // The whole proof in four lines: the query as written, how many rows it
@@ -881,7 +1105,7 @@ $('act-starrocks').onclick = () => check('starrocks', d => {
     { text: 'The synced table it names has ' + fmt(d.target_rows) + ' rows — but the plan scanned the base table: the rewrite did NOT fire.', strong: true },
   ];
   return { text: 'StarRocks query rewrite on the synced table:', subs };
-}, 3, ['connect', 'rw', 'sr']);
+}, 5, ['connect', 'rw', 'sr']);
 
 $('act-federation').onclick = () => check('federation', d => {
   if (d.error) return { text: 'Federation check failed: ' + d.error };

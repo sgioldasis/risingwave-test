@@ -154,6 +154,49 @@ MUTATIONS = [
         '    if False:',
         "tests/test_demo_server.py",
     ),
+    # --- batch-accurate reverse-ETL animation telemetry ---
+    Mutation(
+        "animation", "watermark-read boundary lost", f"{ASSETS}/reverse_etl_demo_hooks.py",
+        '        context.log.info("Watermark read confirmed: startup state lookup completed")',
+        '        context.log.info("Watermark read state unknown")',
+        "tests/sync_asset/test_sync_hooks.py",
+    ),
+    Mutation(
+        "animation", "post-flush delivery boundary lost", f"{ASSETS}/reverse_etl_demo_hooks.py",
+        '            context.log.info("Kafka delivery confirmed: final producer flush completed")',
+        '            context.log.info("Kafka delivery state unknown")',
+        "tests/sync_asset/test_sync_hooks.py",
+    ),
+    Mutation(
+        "animation", "schema-only run claims Kafka delivery", f"{ASSETS}/reverse_etl_demo_hooks.py",
+        '        if schema.get("event_row_fields") is not None:\n            context.log.info("Kafka delivery confirmed: final producer flush completed")',
+        '        if True:\n            context.log.info("Kafka delivery confirmed: final producer flush completed")',
+        "tests/sync_asset/test_sync_hooks.py",
+    ),
+    Mutation(
+        "animation", "adopted run replays historical batches", "scripts/reverse_etl_demo_server.py",
+        '        if not adopt:\n            events.extend(',
+        '        if True:\n            events.extend(',
+        "tests/test_demo_server.py",
+    ),
+    Mutation(
+        "animation", "nonzero JDBC lag accepted as delivered", "scripts/reverse_etl_demo_server.py",
+        '            if lag != 0:',
+        '            if False:',
+        "tests/test_demo_server.py",
+    ),
+    Mutation(
+        "animation", "source count not refreshed after a Databricks change", "scripts/reverse_etl_demo_server.py",
+        '    if out["status"] == "SUCCESS" and isinstance(change, dict) and not change.get("skipped"):',
+        '    if False and isinstance(change, dict) and not change.get("skipped"):',
+        "tests/test_demo_server.py",
+    ),
+    Mutation(
+        "animation", "target count mismatch accepted as delivered", "scripts/reverse_etl_demo_server.py",
+        '    counts_match = target_rows == source_rows',
+        '    counts_match = target_rows >= 0',
+        "tests/test_demo_server.py",
+    ),
     # --- the lean demo's persistent run worker ---
     Mutation(
         "warm", "acceptance confirmation removed", "orchestration/reverse_etl_run_launcher.py",
