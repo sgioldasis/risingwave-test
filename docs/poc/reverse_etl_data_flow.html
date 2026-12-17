@@ -8,6 +8,7 @@
 <style>
   :root {
     --bg: #ffffff; --text: #1f1e1d; --muted: #5f5e5a; --line: #b4b2a9; --card: #f5f4ee; --card-border: #d3d1c7; --active: #ef9f27;
+    --rows: #166534;
     --coral-f: #faece7; --coral-s: #993c1d; --coral-t: #712b13; --coral-u: #993c1d;
     --purple-f: #eeedfe; --purple-s: #534ab7; --purple-t: #3c3489; --purple-u: #534ab7;
     --teal-f: #e1f5ee; --teal-s: #0f6e56; --teal-t: #085041; --teal-u: #0f6e56;
@@ -16,6 +17,7 @@
   @media (prefers-color-scheme: dark) {
     :root {
       --bg: #1f1e1d; --text: #f1efe8; --muted: #b4b2a9; --line: #5f5e5a; --card: #2c2c2a; --card-border: #444441;
+      --rows: #4ade80;
       --coral-f: #712b13; --coral-s: #f0997b; --coral-t: #faece7; --coral-u: #f5c4b3;
       --purple-f: #3c3489; --purple-s: #afa9ec; --purple-t: #eeedfe; --purple-u: #cecbf6;
       --teal-f: #085041; --teal-s: #5dcaa5; --teal-t: #e1f5ee; --teal-u: #9fe1cb;
@@ -145,6 +147,7 @@
   .badge text { font-size: 11px; font-weight: 700; }
   .badge.done text { fill: #2e9e4f; } .badge.fail text { fill: #d64545; }
   .badge.done .row-count { fill: var(--text); font-size: 10px; font-weight: 600; paint-order: stroke; stroke: var(--card); stroke-width: 3px; stroke-linejoin: round; }
+  .node .table-rows { font-size: 8.5px; font-weight: 600; fill: var(--rows); }
   .badge.pending text { fill: var(--muted); }
   .badge { transition: opacity .5s; }
   .badge.fading { opacity: 0; }
@@ -237,15 +240,15 @@
       <line id="e11" class="edge" x1="308" y1="36" x2="639" y2="130" marker-end="url(#arrow)"/>
       <line id="e12" class="edge" x1="308" y1="282" x2="620" y2="186" marker-end="url(#arrow)"/>
 
-      <g id="n-src" class="node coral"><rect x="10" y="20" width="150" height="56" rx="4" stroke-width="0.5"/><text class="th" x="85" y="41" text-anchor="middle" dominant-baseline="central">Source table</text><text class="ts" id="src-sub" x="85" y="60" text-anchor="middle" dominant-baseline="central">Plain Delta · CDF</text></g>
+      <g id="n-src" class="node coral"><rect x="10" y="20" width="150" height="56" rx="4" stroke-width="0.5"/><text class="th" x="85" y="35" text-anchor="middle" dominant-baseline="central">Source table</text><text class="ts" id="src-sub" x="85" y="52" text-anchor="middle" dominant-baseline="central">Plain Delta · CDF</text><text class="table-rows" id="rows-src" x="85" y="68" text-anchor="middle" dominant-baseline="central">Loading row count…</text></g>
       <g id="n-state" class="node coral"><rect x="10" y="240" width="150" height="56" rx="4" stroke-width="0.5"/><text class="th" x="85" y="261" text-anchor="middle" dominant-baseline="central">State table</text><text class="ts" id="state-sub" x="85" y="280" text-anchor="middle" dominant-baseline="central">Watermark · Iceberg (UC)</text></g>
       <g id="n-sync" class="node purple"><rect x="10" y="130" width="150" height="56" rx="4" stroke-width="0.5"/><text class="th" x="85" y="151" text-anchor="middle" dominant-baseline="central">Sync</text><text class="ts" x="85" y="170" text-anchor="middle" dominant-baseline="central">Dagster asset</text></g>
       <g id="n-reg" class="node teal"><rect x="178" y="20" width="130" height="56" rx="4" stroke-width="0.5"/><text class="th" x="243" y="41" text-anchor="middle" dominant-baseline="central">Registry</text><text class="ts" id="reg-sub" x="243" y="60" text-anchor="middle" dominant-baseline="central">Apicurio schemas</text></g>
       <g id="n-kafka" class="node teal"><rect x="178" y="240" width="130" height="56" rx="4" stroke-width="0.5"/><text class="th" x="243" y="261" text-anchor="middle" dominant-baseline="central">Kafka topic</text><text class="ts" x="243" y="280" text-anchor="middle" dominant-baseline="central">Debezium events</text></g>
       <g id="n-connect" class="node teal"><rect x="178" y="130" width="130" height="56" rx="4" stroke-width="0.5"/><text class="th" x="243" y="151" text-anchor="middle" dominant-baseline="central">Kafka Connect</text><text class="ts" x="243" y="170" text-anchor="middle" dominant-baseline="central">Debezium JDBC sink</text></g>
-      <g id="n-pg" class="node blue"><rect x="330" y="130" width="130" height="56" rx="4" stroke-width="0.5"/><text class="th" x="395" y="151" text-anchor="middle" dominant-baseline="central">Postgres</text><text class="ts" x="395" y="170" text-anchor="middle" dominant-baseline="central">Target table</text></g>
-      <g id="n-rw" class="node blue"><rect x="452" y="130" width="130" height="56" rx="4" stroke-width="0.5"/><text class="th" x="517" y="151" text-anchor="middle" dominant-baseline="central">RisingWave</text><text class="ts" x="517" y="170" text-anchor="middle" dominant-baseline="central">Target table</text></g>
-      <g id="n-sr" class="node blue"><rect x="574" y="130" width="130" height="56" rx="4" stroke-width="0.5"/><text class="th" x="639" y="151" text-anchor="middle" dominant-baseline="central">StarRocks</text><text class="ts" x="639" y="170" text-anchor="middle" dominant-baseline="central">Target table</text></g>
+      <g id="n-pg" class="node blue"><rect x="330" y="130" width="130" height="56" rx="4" stroke-width="0.5"/><text class="th" x="395" y="145" text-anchor="middle" dominant-baseline="central">Postgres</text><text class="ts" x="395" y="162" text-anchor="middle" dominant-baseline="central">Target table</text><text class="table-rows" id="rows-pg" x="395" y="178" text-anchor="middle" dominant-baseline="central">Loading row count…</text></g>
+      <g id="n-rw" class="node blue"><rect x="452" y="130" width="130" height="56" rx="4" stroke-width="0.5"/><text class="th" x="517" y="145" text-anchor="middle" dominant-baseline="central">RisingWave</text><text class="ts" x="517" y="162" text-anchor="middle" dominant-baseline="central">Target table</text><text class="table-rows" id="rows-rw" x="517" y="178" text-anchor="middle" dominant-baseline="central">Loading row count…</text></g>
+      <g id="n-sr" class="node blue"><rect x="574" y="130" width="130" height="56" rx="4" stroke-width="0.5"/><text class="th" x="639" y="145" text-anchor="middle" dominant-baseline="central">StarRocks</text><text class="ts" x="639" y="162" text-anchor="middle" dominant-baseline="central">Target table</text><text class="table-rows" id="rows-sr" x="639" y="178" text-anchor="middle" dominant-baseline="central">Loading row count…</text></g>
 
       <g id="badges"></g>
 
@@ -578,15 +581,6 @@ function stagesRun(names, state, merge = false, rowCounts = {}) {
       t.textContent = nodeState === 'done' ? '\u2713' : nodeState === 'pending' ? '\u2026' : '\u2717';
       b.appendChild(t);
     }
-    const count = stageCounts.get(n);
-    if (nodeState === 'done' && Number.isFinite(count)) {
-      const label = document.createElementNS(NS, 'text');
-      label.setAttribute('class', 'row-count');
-      label.setAttribute('x', cx - 11); label.setAttribute('y', cy);
-      label.setAttribute('text-anchor', 'end'); label.setAttribute('dominant-baseline', 'central');
-      label.textContent = `done \u00b7 ${count.toLocaleString('en-US')} rows`;
-      b.appendChild(label);
-    }
     $('badges').appendChild(b);
   }
   NODES.forEach(n => $('n-' + n).classList.toggle('active', stageStates.get(n) === 'running'));
@@ -670,6 +664,39 @@ const BATCH_DOTS = 8;
 const TARGET_NODES = { postgres: 'pg', risingwave: 'rw', starrocks: 'sr' };
 const TARGET_EDGES = { postgres: ['e5', 'e6'], risingwave: ['e7'], starrocks: ['e12'] };
 const TARGET_REGISTRY_EDGES = { postgres: 'e9', risingwave: 'e10', starrocks: 'e11' };
+let rowCountsRequest = 0;
+const targetMotionStopped = new Set();
+
+function setTableRowText(node, text) {
+  const label = $('rows-' + node);
+  if (label) label.textContent = text;
+}
+function setTableRows(node, rows) {
+  setTableRowText(node, Number.isFinite(rows) ? `${rows.toLocaleString('en-US')} rows` : 'rows unavailable');
+}
+function applyRowCounts(result) {
+  setTableRows('src', result.source?.rows);
+  for (const [name, node] of Object.entries(TARGET_NODES)) {
+    const observation = result.targets?.[name];
+    if (!observation) setTableRowText(node, 'not configured');
+    else setTableRows(node, observation.rows);
+  }
+}
+async function refreshRowCounts() {
+  targetMotionStopped.clear();
+  const request = ++rowCountsRequest;
+  const sync = SYNC;
+  setTableRowText('src', 'Loading row count…');
+  for (const node of Object.values(TARGET_NODES)) setTableRowText(node, 'Loading row count…');
+  try {
+    const result = await get('/api/counts/' + encodeURIComponent(sync));
+    if (request === rowCountsRequest && sync === SYNC) applyRowCounts(result);
+  } catch {
+    if (request !== rowCountsRequest || sync !== SYNC) return;
+    setTableRowText('src', 'rows unavailable');
+    for (const node of Object.values(TARGET_NODES)) setTableRowText(node, 'rows unavailable');
+  }
+}
 let telemetryGeneration = 0;
 let cancelTargetWatch = null;
 let telemetryNoteEntry = null;
@@ -688,7 +715,15 @@ function syncTargetFlows() {
     const observation = telemetryView.getTarget(name);
     const edges = [...(TARGET_EDGES[name] || [])];
     if (SYNC_ENCODING[SYNC] === 'avro' && TARGET_REGISTRY_EDGES[name]) edges.push(TARGET_REGISTRY_EDGES[name]);
-    workingFlow(edges, !settled && ['catching_up', 'delivered'].includes(observation?.state));
+    const stopped = targetMotionStopped.has(name);
+    workingFlow(edges, !settled && !stopped && ['catching_up', 'delivered'].includes(observation?.state));
+    if (stopped) {
+      for (const traveler of [...activeTravelers]) {
+        if (!edges.includes(traveler.dataset.edge)) continue;
+        traveler.remove();
+        activeTravelers.delete(traveler);
+      }
+    }
   }
 }
 
@@ -724,6 +759,7 @@ function syncOperationNote() {
 
 function cancelTelemetrySession() {
   telemetryGeneration += 1;
+  targetMotionStopped.clear();
   if (cancelTargetWatch) cancelTargetWatch();
   cancelTargetWatch = null;
   clearTimeout(deliveryCardTimer);
@@ -764,10 +800,13 @@ function applyTargetObservation(generation, name, observation, previousObservati
   // setup initialization gate remains final for its run.
   if (previous?.state === 'delivered' && previous.verification !== 'row_count' && observation.state !== 'delivered') return;
   telemetryView.setTarget(name, observation);
+  if (Number.isFinite(observation.target_rows)) targetMotionStopped.add(name);
   syncTargetFlows();
   syncOperationNote();
   const node = TARGET_NODES[name];
   if (!node) return;
+  if (Number.isFinite(observation.source_rows)) setTableRows('src', observation.source_rows);
+  if (Number.isFinite(observation.target_rows)) setTableRows(node, observation.target_rows);
   const badge = observation.state === 'delivered' ? 'done' : observation.state === 'failed' ? 'fail' : observation.state === 'catching_up' ? 'running' : 'pending';
   stagesRun([node], badge, true, { [node]: observation.target_rows });
   if (telemetryView.hasDelivery() && Number.isFinite(observation.source_rows)) {
@@ -777,7 +816,7 @@ function applyTargetObservation(generation, name, observation, previousObservati
     const edges = [...(TARGET_EDGES[name] || [])];
     if (SYNC_ENCODING[SYNC] === 'avro' && TARGET_REGISTRY_EDGES[name]) edges.push(TARGET_REGISTRY_EDGES[name]);
     showDeliveryCard(generation);
-    spawnTravelers(edges);
+    if (!targetMotionStopped.has(name)) spawnTravelers(edges);
   }
 }
 
@@ -948,6 +987,7 @@ async function run(label, body, out = $('result'), plan = null, btn = null) {
       clearInterval(phaseTimer); edgesLive(false); capRun(null);
       const ok = s.status === 'SUCCESS';
       if (ok && body.action === 'change' && Number.isFinite(s.source_rows)) {
+        setTableRows('src', s.source_rows);
         stagesRun(['src'], 'done', true, { src: s.source_rows });
       }
       if (batchDriven) {
@@ -1266,6 +1306,7 @@ syncSelect.onchange = () => {
   setStateBackend(SYNC);
   setChangeGroup();
   applyEncoding();
+  refreshRowCounts();
   $('bar-msg').textContent = helper ? 'helper connected · sync: ' + SYNC : $('bar-msg').textContent;
   $('result').textContent = '';
   costSession.warehouse = 0;
@@ -1298,7 +1339,7 @@ async function refreshHelperPill() {
 }
 refreshHelperPill();
 setInterval(refreshHelperPill, 10000);
-show(0); setSourceSubtitle(SYNC); setStateBackend(SYNC); setChangeGroup(); applyEncoding();
+show(0); setSourceSubtitle(SYNC); setStateBackend(SYNC); setChangeGroup(); applyEncoding(); refreshRowCounts();
 </script>
 </body>
 </html>

@@ -97,7 +97,7 @@ orchestration/defs/reverse_etl_{avro,cdf,company,delta,orders}/defs.yaml
 
 | # | Source file | Lines | SHA-256 (first 12) |
 |---:|---|---:|---|
-| 46 | `scripts/reverse_etl_demo_server.py` | 1385 | `0945501bef10` |
+| 46 | `scripts/reverse_etl_demo_server.py` | 1433 | `844251cec648` |
 | 47 | `bin/3_run_reverse_etl_demo.sh` | 159 | `2ba46c820074` |
 | 48 | `bin/2_recover_demo_state.sh` | 581 | `3a90c851e46e` |
 | 49 | `bin/3_rebuild_reverse_etl.sh` | 106 | `e0c9fbca1250` |
@@ -11923,7 +11923,7 @@ The UI and shell entry points, warm interactive launch path, container runtime c
 
 ### 46. `scripts/reverse_etl_demo_server.py`
 
-**Lines:** 1385 · **SHA-256:** `0945501bef10`
+**Lines:** 1433 · **SHA-256:** `844251cec648`
 
 ````python
 """Helper for the reverse-ETL animation (docs/poc/reverse_etl_data_flow.html) and the
@@ -11937,6 +11937,7 @@ localhost only.
                             {"sync": "jobotron", "action": "setup|publish|consume", "market": "cy|gr|ro", "dry_run": bool}
   GET  /api/run/<run_id>    status and duration of a launched run
   GET  /api/run/<run_id>?telemetry=1&cursor=...   cursor-based batch/delivery events
+  GET  /api/counts/<sync>    current source/target row counts for the table labels
   GET  /api/check/<sync>/delivery/<target>   independent target delivery evidence
   GET  /api/check/<sync>/readers | postgres | starrocks   (CDF syncs; starrocks = delta only)
   GET  /api/check/<sync>/federation   (delta only: StarRocks reading the source in place)
@@ -12603,6 +12604,50 @@ def _source_row_count(cfg) -> int:
     return int(response["result"]["data_array"][0][0])
 
 
+def _target_row_count(cfg, target: str) -> int:
+    if target == "postgres":
+        table = cfg.postgres_table
+        conn = psycopg2.connect(
+            host="localhost", port=5432, dbname="postgres", connect_timeout=5,
+            user=os.environ.get("POSTGRES_USER", "postgres"),
+            password=os.environ.get("POSTGRES_PASSWORD", ""),
+        )
+    elif target == "risingwave":
+        from orchestration.assets.reverse_etl_config import risingwave_target_config
+
+        rw_cfg = risingwave_target_config(
+            cfg.targets_config(), source_fqn=cfg.source_fqn, read_engine=cfg.read_engine
+        )
+        table = rw_cfg.risingwave_table
+        conn = psycopg2.connect(
+            host="localhost", port=4566, user="root", dbname="dev",
+            password=os.environ.get("RISINGWAVE_PASSWORD", ""), connect_timeout=5,
+        )
+    elif target == "starrocks":
+        import pymysql
+
+        from orchestration.assets.reverse_etl_config import starrocks_target_config
+
+        sr_cfg = starrocks_target_config(
+            cfg.targets_config(), source_fqn=cfg.source_fqn, read_engine=cfg.read_engine
+        )
+        table = sr_cfg.starrocks_table
+        conn = pymysql.connect(
+            host=os.environ.get("STARROCKS_HOST", "127.0.0.1"),
+            port=int(os.environ.get("STARROCKS_PORT", "9030")),
+            user=os.environ.get("STARROCKS_USER", "root"),
+            database=sr_cfg.starrocks_database,
+            connect_timeout=5,
+            read_timeout=10,
+        )
+    else:
+        raise ValueError(f"unknown row-count target {target!r}")
+    try:
+        return int(_rows(conn, f"SELECT COUNT(*) FROM {table}")[0][0])
+    finally:
+        conn.close()
+
+
 def _row_count_observation(target: str, source_rows: int, target_rows: int, **evidence) -> dict:
     counts_match = target_rows == source_rows
     label = {"postgres": "Postgres", "risingwave": "RisingWave", "starrocks": "StarRocks"}[target]
@@ -12625,20 +12670,8 @@ def check_delivery(sync: str, target: str) -> dict:
         raise ValueError(f"target {target!r} is not configured for {sync}")
     try:
         if target == "risingwave":
-            from orchestration.assets.reverse_etl_config import risingwave_target_config
-
             source_rows = _source_row_count(cfg)
-            rw_cfg = risingwave_target_config(
-                cfg.targets_config(), source_fqn=cfg.source_fqn, read_engine=cfg.read_engine
-            )
-            conn = psycopg2.connect(
-                host="localhost", port=4566, user="root", dbname="dev",
-                password=os.environ.get("RISINGWAVE_PASSWORD", ""), connect_timeout=5,
-            )
-            try:
-                target_rows = int(_rows(conn, f"SELECT COUNT(*) FROM {rw_cfg.risingwave_table}")[0][0])
-            finally:
-                conn.close()
+            target_rows = _target_row_count(cfg, target)
             return _row_count_observation(target, source_rows, target_rows)
 
         if target == "postgres":
@@ -12674,15 +12707,7 @@ def check_delivery(sync: str, target: str) -> dict:
                     "detail": f"{lag} messages are not committed yet",
                 }
             source_rows = _source_row_count(cfg)
-            conn = psycopg2.connect(
-                host="localhost", port=5432, dbname="postgres", connect_timeout=5,
-                user=os.environ.get("POSTGRES_USER", "postgres"),
-                password=os.environ.get("POSTGRES_PASSWORD", ""),
-            )
-            try:
-                target_rows = int(_rows(conn, f"SELECT COUNT(*) FROM {cfg.postgres_table}")[0][0])
-            finally:
-                conn.close()
+            target_rows = _target_row_count(cfg, target)
             return _row_count_observation(
                 target, source_rows, target_rows, lag=lag, connector_states=states
             )
@@ -12750,6 +12775,27 @@ def _rows(conn, sql: str) -> list[list[str]]:
     with conn.cursor() as cur:
         cur.execute(sql)
         return [[str(v) for v in row] for row in cur.fetchall()]
+
+
+def row_counts(sync: str) -> dict:
+    """Independent current counts for the initial table labels and later refreshes."""
+    cfg = _demo_sync_config(sync)
+    targets = [name for name in ("postgres", "risingwave", "starrocks") if name in cfg.targets]
+
+    def count(name):
+        try:
+            rows = _source_row_count(cfg) if name == "source" else _target_row_count(cfg, name)
+            return name, {"rows": rows}
+        except Exception as error:
+            return name, {"error": type(error).__name__}
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=1 + len(targets)) as pool:
+        results = dict(pool.map(count, ["source", *targets]))
+    return {
+        "observed_at": time.time(),
+        "source": results.pop("source"),
+        "targets": {name: results[name] for name in targets},
+    }
 
 
 def check_readers(sync: str) -> dict:
@@ -13234,6 +13280,8 @@ class Handler(BaseHTTPRequestHandler):
                 market = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query).get("market", [""])[0]
                 check = check_jobotron_topics if m.group(1) == "topics" else check_jobotron_postgres
                 return self._json(200, check(market))
+            if m := re.fullmatch(r"/api/counts/(\w+)", urllib.parse.urlparse(self.path).path):
+                return self._json(200, row_counts(m.group(1)))
             if m := re.fullmatch(r"/api/check/(\w+)/delivery/(postgres|risingwave|starrocks)", urllib.parse.urlparse(self.path).path):
                 return self._json(200, check_delivery(m.group(1), m.group(2)))
             if m := re.fullmatch(r"/api/check/(\w+)/(readers|postgres|starrocks|federation|flight|duckdb)", self.path):

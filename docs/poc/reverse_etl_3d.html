@@ -29,6 +29,7 @@
   .nlabel { transform: translate(-50%, -50%); text-align: center; pointer-events: none; user-select: none; }
   .nlabel .th { font-size: 15px; font-weight: 650; letter-spacing: .02em; text-shadow: 0 1px 6px #000c, 0 0 2px #000; }
   .nlabel .ts { font-size: 11px; color: var(--muted); text-shadow: 0 1px 4px #000c; }
+  .nlabel .tr { font-size: 11px; color: #4ade80; font-weight: 600; text-shadow: 0 1px 4px #000c; }
   .nlabel.dim { opacity: .68; transition: opacity .35s; }
   .nlabel.pending { opacity: .45; transition: opacity .35s; }
   .nlabel.lit .th { color: var(--active); }
@@ -399,7 +400,8 @@ const pickables = [];
 function labelSprite(nodeId, node) {
   const el = document.createElement("div");
   el.className = "nlabel";
-  el.innerHTML = `<div class="th">${node.label}</div><div class="ts">${node.sub}</div>`;
+  const rows = ["src", "pg", "rw", "sr"].includes(nodeId) ? '<div class="tr">Loading row count…</div>' : "";
+  el.innerHTML = `<div class="th">${node.label}</div><div class="ts">${node.sub}</div>${rows}`;
   const obj = new CSS2DObject(el);
   obj.position.set(0, node.shape === "core" ? 2.9 : 2.05, 0);
   return { el, obj };
@@ -810,10 +812,8 @@ function stagesRun(names, state, rowCounts = {}) {
       el.className = "badge";
       el.innerHTML = '<span class="arc"></span><span>working</span>';
     } else if (state === "done") {
-      const count = stageCounts.get(name);
-      const rows = Number.isFinite(count) ? ` · ${count.toLocaleString("en-US")} rows` : "";
       el.className = "badge ok";
-      el.innerHTML = `<span class="mark-ok">✓</span><span>done${rows}</span>`;
+      el.innerHTML = '<span class="mark-ok">✓</span><span>done</span>';
     } else if (state === "unknown") {
       el.className = "badge pending";
       el.innerHTML = '<span>unknown</span>';
@@ -1129,6 +1129,39 @@ const TARGET_NODES = { postgres: "pg", risingwave: "rw", starrocks: "sr" };
 const TARGET_EDGES = { postgres: ["e5", "e6"], risingwave: ["e7"], starrocks: ["e12"] };
 const TARGET_REGISTRY_EDGES = { postgres: "e9", risingwave: "e10", starrocks: "e11" };
 const BATCH_DOTS = 8;
+let rowCountsRequest = 0;
+const targetMotionStopped = new Set();
+
+function setTableRowText(node, text) {
+  const label = nodes[node]?.labelEl.querySelector(".tr");
+  if (label) label.textContent = text;
+}
+function setTableRows(node, rows) {
+  setTableRowText(node, Number.isFinite(rows) ? `${rows.toLocaleString("en-US")} rows` : "rows unavailable");
+}
+function applyRowCounts(result) {
+  setTableRows("src", result.source?.rows);
+  for (const [name, node] of Object.entries(TARGET_NODES)) {
+    const observation = result.targets?.[name];
+    if (!observation) setTableRowText(node, "not configured");
+    else setTableRows(node, observation.rows);
+  }
+}
+async function refreshRowCounts() {
+  targetMotionStopped.clear();
+  const request = ++rowCountsRequest;
+  const sync = SYNC;
+  setTableRowText("src", "Loading row count…");
+  for (const node of Object.values(TARGET_NODES)) setTableRowText(node, "Loading row count…");
+  try {
+    const result = await get(`/api/counts/${encodeURIComponent(sync)}`);
+    if (request === rowCountsRequest && sync === SYNC) applyRowCounts(result);
+  } catch {
+    if (request !== rowCountsRequest || sync !== SYNC) return;
+    setTableRowText("src", "rows unavailable");
+    for (const node of Object.values(TARGET_NODES)) setTableRowText(node, "rows unavailable");
+  }
+}
 let telemetryGeneration = 0;
 let cancelTargetWatch = null;
 const WATERMARK_CARD_MS = 2400;
@@ -1144,6 +1177,7 @@ function syncOperationNote() {
 
 function cancelTelemetrySession() {
   telemetryGeneration += 1;
+  targetMotionStopped.clear();
   if (cancelTargetWatch) cancelTargetWatch();
   cancelTargetWatch = null;
   clearTimeout(deliveryCardTimer);
@@ -1162,8 +1196,17 @@ function syncTargetEmission() {
     const observation = telemetryView.getTarget(name);
     const edges = [...(TARGET_EDGES[name] || [])];
     if (["avro", "delta"].includes(SYNC) && TARGET_REGISTRY_EDGES[name]) edges.push(TARGET_REGISTRY_EDGES[name]);
-    const active = !settled && !reducedMotion && ["catching_up", "delivered"].includes(observation?.state);
-    for (const edge of edges) edgeEmission[edge] = active ? 26 : 0;
+    const stopped = targetMotionStopped.has(name);
+    const active = !settled && !stopped && !reducedMotion && ["catching_up", "delivered"].includes(observation?.state);
+    for (const edge of edges) {
+      edgeEmission[edge] = active ? 26 : 0;
+      if (stopped) emitCarry[edge] = 0;
+    }
+    if (stopped) {
+      for (const p of pState) {
+        if (edges.includes(p.edge)) { p.edge = -1; p.delay = 0; }
+      }
+    }
   }
 }
 
@@ -1202,10 +1245,13 @@ function applyTargetObservation(generation, name, observation, previousObservati
   // setup initialization gate remains final for its run.
   if (previous?.state === "delivered" && previous.verification !== "row_count" && observation.state !== "delivered") return;
   telemetryView.setTarget(name, observation);
+  if (Number.isFinite(observation.target_rows)) targetMotionStopped.add(name);
   syncTargetEmission();
   syncOperationNote();
   const node = TARGET_NODES[name];
   if (!node) return;
+  if (Number.isFinite(observation.source_rows)) setTableRows("src", observation.source_rows);
+  if (Number.isFinite(observation.target_rows)) setTableRows(node, observation.target_rows);
   const badge = observation.state === "delivered" ? "done" : observation.state === "failed" ? "fail" : observation.state === "catching_up" ? "running" : "unknown";
   stagesRun([node], badge, { [node]: observation.target_rows });
   if (telemetryView.hasDelivery() && Number.isFinite(observation.source_rows)) {
@@ -1215,7 +1261,7 @@ function applyTargetObservation(generation, name, observation, previousObservati
     const edges = [...(TARGET_EDGES[name] || [])];
     if (["avro", "delta"].includes(SYNC) && TARGET_REGISTRY_EDGES[name]) edges.push(TARGET_REGISTRY_EDGES[name]);
     showDeliveryCard(generation);
-    spawnObservedTravelers(edges);
+    if (!targetMotionStopped.has(name)) spawnObservedTravelers(edges);
   }
 }
 
@@ -1472,6 +1518,7 @@ function run(label, body, plan, btn, adopt = null) {
         for (const t of downTimers) clearTimeout(t);
         downTimers = [];
         const ok = st.status === "SUCCESS";
+        if (ok && action === "change" && Number.isFinite(st.source_rows)) setTableRows("src", st.source_rows);
         if (btn) btn.classList.remove("running");
         lock(false);
         if (batchDriven) {
@@ -1551,7 +1598,7 @@ async function post(body) {
   return resp.json();
 }
 
-$("sync-select").onchange = () => { SYNC = $("sync-select").value; };
+$("sync-select").onchange = () => { SYNC = $("sync-select").value; refreshRowCounts(); };
 $("change-select").onchange = () => {
   $("bulk-rows").style.display = $("change-select").value === "bulk_1m" ? "block" : "none";
 };
@@ -1830,6 +1877,7 @@ let helper = false;
 })();
 
 // ── the frame loop ────────────────────────────────────────────────────────────
+refreshRowCounts();
 function frame() {
   requestAnimationFrame(frame);
   const dt = Math.min(clock.getDelta(), 0.05);

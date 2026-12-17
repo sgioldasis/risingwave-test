@@ -308,6 +308,44 @@ def test_target_selection_comes_from_the_real_yaml():
     assert server._configured_targets("avro") == ["risingwave", "postgres"]
 
 
+def test_row_counts_return_each_table_independently(monkeypatch):
+    from tests.fakes import make_config
+
+    cfg = make_config(
+        targets=["postgres", "risingwave", "starrocks"],
+        starrocks_table="reverse_etl_unittest_target",
+        encoding="avro",
+        schema_registry_url="http://registry.invalid",
+    )
+    monkeypatch.setattr(server, "_demo_sync_config", lambda sync: cfg)
+    monkeypatch.setattr(server, "_source_row_count", lambda cfg: 10)
+
+    def target_count(cfg, target):
+        if target == "risingwave":
+            raise RuntimeError("target unavailable")
+        return {"postgres": 9, "starrocks": 10}[target]
+
+    monkeypatch.setattr(server, "_target_row_count", target_count)
+    result = server.row_counts("delta")
+    assert result["source"] == {"rows": 10}
+    assert result["targets"] == {
+        "postgres": {"rows": 9},
+        "risingwave": {"error": "RuntimeError"},
+        "starrocks": {"rows": 10},
+    }
+
+
+def test_row_counts_omit_unconfigured_targets(monkeypatch):
+    from tests.fakes import make_config
+
+    monkeypatch.setattr(server, "_demo_sync_config", lambda sync: make_config(targets=["postgres"]))
+    monkeypatch.setattr(server, "_source_row_count", lambda cfg: 3)
+    monkeypatch.setattr(server, "_target_row_count", lambda cfg, target: 2)
+    result = server.row_counts("avro")
+    assert result["source"] == {"rows": 3}
+    assert result["targets"] == {"postgres": {"rows": 2}}
+
+
 def test_demo_config_restores_the_script_entrypoints_repo_import_path(monkeypatch):
     root = Path(server.__file__).resolve().parent.parent
     monkeypatch.setattr(sys, "path", [p for p in sys.path if p not in ("", str(root))])

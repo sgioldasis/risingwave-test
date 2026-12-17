@@ -163,8 +163,8 @@ bright, staggered travelers represents an observed batch; dots are visual sample
 Zero-event runs produce no source, Kafka, or target data motion (the real state lookup still animates), and
 reduced-motion mode keeps the same compact textual evidence without travelers. While the source and Kafka nodes show
 `working`, those edges also emit continuously to show ongoing activity; that emission stops at Kafka delivery
-confirmation or run completion. Target edges flow throughout the parallel delivery phase once their reader reports
-catching up or delivered, including readers that finish before their peers, and stop when all selected readers settle.
+confirmation or run completion. Target edges flow during parallel delivery and stop independently as soon as their own fresh
+target row count is displayed, removing in-flight dots; other readers continue until their counts arrive.
 Continuous activity is distinct from the exact observed-batch counts in the text.
 
 State → sync animates with finite travelers from the accepted sync launch through Dagster startup/active polling;
@@ -189,11 +189,12 @@ The labels are deliberate:
   from the first non-empty batch, so target checks can overlap continued production. The final Kafka flush refreshes
   their observation window for long runs, and a fresh count mismatch can return an ordinary `done` badge to `working`.
   Target row counts are never compared with event counts.
-- **Count equality is a necessary delivery check, not proof of every changed key or a consumer offset.** Each verified
-  target's done badge includes its target row count, and the source's done badge includes the Databricks count returned
-  by that verification. The source count also refreshes after every successful, non-skipped Databricks change and
-  remains visible until the next action. RisingWave uses the same source/target count comparison. Setup/rebuild retains the stronger
-  initialization gate: it checks the
+- **Count equality is a necessary delivery check, not proof of every changed key or a consumer offset.** Source and
+  data-target labels always display green row counts. Initial loads and sync selection show `Loading row count…` while fetching
+  `/api/counts/<sync>`; change observations and delivery observations with numeric counts refresh them; incomplete observations preserve the
+  last known values. A failed count refresh shows `rows unavailable`; an unconfigured target shows `not configured`. These
+  labels persist through badge cleanup and working states. Done badges stay count-free; source counts refresh after successful, non-skipped Databricks changes. RisingWave uses
+  the same source/target count comparison. Setup/rebuild retains the stronger initialization gate: it checks the
   expected fresh snapshot, JDBC lag, and Routine Load progress, so its `Initialization verified` event remains final
   for that run and can confirm every selected target.
 
