@@ -1245,7 +1245,8 @@ function applyTargetObservation(generation, name, observation, previousObservati
   // setup initialization gate remains final for its run.
   if (previous?.state === "delivered" && previous.verification !== "row_count" && observation.state !== "delivered") return;
   telemetryView.setTarget(name, observation);
-  if (Number.isFinite(observation.target_rows)) targetMotionStopped.add(name);
+  if (observation.state === "catching_up") targetMotionStopped.delete(name);
+  else if (observation.state === "delivered" && Number.isFinite(observation.target_rows)) targetMotionStopped.add(name);
   syncTargetEmission();
   syncOperationNote();
   const node = TARGET_NODES[name];
@@ -1282,6 +1283,9 @@ function processTelemetryEvent(event, status, runId, generation) {
     setPhase(["state", "sync"], ["e2"], false);
     stagesRun(["state", "sync"], "running");
     spawnObservedTravelers(["e2"]);
+  } else if (event.type === "source_seeded") {
+    if (Number.isFinite(event.source_rows)) setTableRows("src", event.source_rows);
+    stagesRun(["src"], "done");
   } else if (event.type === "source_read") {
     showStep("3");
     for (const p of pState) {
@@ -1349,6 +1353,7 @@ function run(label, body, plan, btn, adopt = null) {
   downTimers = [];
   stagesClear();
   stagesRun(plan?.phases?.[0]?.nodes || [], "pending");
+  if (["setup", "rebuild"].includes(action) && SYNC !== "company") stagesRun(["src"], "running");
   if (btn) btn.classList.add("running");
   const phases = plan ? plan.phases : null;
   let idx = -1;
@@ -1637,6 +1642,7 @@ async function runRebuildChain(actions, adopt = null) {
       cancelTelemetrySession();
       const generation = telemetryGeneration;
       telemetryView.reset();
+      if (SYNC !== "company") stagesRun(["src"], "running");
       live.begin(action === "rebuild" ? "Reset and set up" : `Reset and set up · ${action}`, "");
       let started;
       if (i === 0 && adopt) {

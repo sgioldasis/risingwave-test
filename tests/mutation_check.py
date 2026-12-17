@@ -192,6 +192,12 @@ MUTATIONS = [
         "tests/test_demo_server.py",
     ),
     Mutation(
+        "animation", "seed completion does not refresh source count", "scripts/reverse_etl_demo_server.py",
+        '                if event["type"] != "source_seeded":\n                    continue',
+        '                if True:\n                    continue',
+        "tests/test_demo_server.py",
+    ),
+    Mutation(
         "animation", "target count mismatch accepted as delivered", "scripts/reverse_etl_demo_server.py",
         '    counts_match = target_rows == source_rows',
         '    counts_match = target_rows >= 0',

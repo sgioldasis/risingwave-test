@@ -212,6 +212,19 @@ def test_animation_event_recognizes_the_source_read_boundary():
     assert snapshot["version_from"] == snapshot["version_to"] == 4
 
 
+def test_animation_event_recognizes_seed_completion():
+    event = server._animation_event(RUN_ID, message_event(
+        "Ran 1 seed statement(s) against de_dev.risingwave_poc.reverse_etl_delta_source"
+    ))
+    assert event == {
+        "id": f"{RUN_ID}:source-seeded",
+        "type": "source_seeded",
+        "statements": 1,
+        "recorded_at": 1760000000.123,
+        "step_key": "reverse_etl_delta_to_kafka",
+    }
+
+
 def test_animation_event_separates_delivery_and_initialization():
     delivery = server._animation_event(RUN_ID, message_event(
         "Kafka delivery confirmed: final producer flush completed"
@@ -275,6 +288,30 @@ def test_run_status_drains_terminal_telemetry_and_returns_configured_targets(mon
     assert result["telemetry"][0]["id"] == "late"
     assert result["telemetry_cursor"] == "last"
     assert result["targets"] == ["risingwave", "postgres", "starrocks"]
+
+
+def test_run_status_counts_source_at_seed_boundary_before_source_read(monkeypatch):
+    info = {
+        "status": "RUNNING", "startTime": 10.0, "endTime": None,
+        "assetMaterializations": [],
+    }
+    monkeypatch.setattr(server, "gql", lambda *args: {"runOrError": info})
+    monkeypatch.setattr(server, "_ACTIVE_RUNS", {RUN_ID: {"sync": "delta"}})
+    monkeypatch.setattr(server, "_animation_feed", lambda *args: {
+        "telemetry": [
+            {"id": "seeded", "type": "source_seeded"},
+            {"id": "read", "type": "source_read"},
+        ],
+        "telemetry_cursor": "last",
+    })
+    monkeypatch.setattr(server, "_demo_sync_config", lambda sync: "source-config")
+    calls = []
+    monkeypatch.setattr(server, "_source_row_count", lambda cfg: calls.append(cfg) or 2)
+    result = server.run_status(RUN_ID, telemetry=True)
+    assert [event["type"] for event in result["telemetry"]] == ["source_seeded", "source_read"]
+    assert result["telemetry"][0]["source_rows"] == 2
+    assert "source_rows" not in result["telemetry"][1]
+    assert calls == ["source-config"]
 
 
 @pytest.mark.parametrize(

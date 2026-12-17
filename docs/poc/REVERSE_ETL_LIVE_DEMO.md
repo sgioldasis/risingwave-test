@@ -163,9 +163,10 @@ bright, staggered travelers represents an observed batch; dots are visual sample
 Zero-event runs produce no source, Kafka, or target data motion (the real state lookup still animates), and
 reduced-motion mode keeps the same compact textual evidence without travelers. While the source and Kafka nodes show
 `working`, those edges also emit continuously to show ongoing activity; that emission stops at Kafka delivery
-confirmation or run completion. Target edges flow during parallel delivery and stop independently as soon as their own fresh
-target row count is displayed, removing in-flight dots; other readers continue until their counts arrive.
-Continuous activity is distinct from the exact observed-batch counts in the text.
+confirmation or run completion. Seeded reset/setup runs mark the Databricks source working immediately; seed completion
+refreshes its count before `source_read`. The untouched company source stays inactive. Target edges flow while readers are working,
+including when intermediate counts change, and stop independently when their verified done count arrives; other readers continue
+until their own completion. If a fresher mismatch returns a target to working, its dots resume. Continuous activity is distinct from the exact observed-batch counts in the text.
 
 State → sync animates with finite travelers from the accepted sync launch through Dagster startup/active polling;
 the hook's watermark-read event marks the completed startup lookup. Source → sync follows on the separate source-read

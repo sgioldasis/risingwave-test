@@ -427,6 +427,7 @@ _SOURCE_READ_LOG = re.compile(
     r"^Reading table versions? (?P<start>\d+)(?:-(?P<end>\d+))? of (?P<current>\d+) \("
 )
 _FIRST_SNAPSHOT_LOG = re.compile(r"^First run for .* -- reading .*current snapshot \((?P<current>\d+)\) as inserts;")
+_SEED_LOG = re.compile(r"^Ran (?P<statements>\d+) seed statement\(s\) against .+$")
 
 
 def _animation_event(run_id: str, event: dict) -> dict | None:
@@ -445,6 +446,13 @@ def _animation_event(run_id: str, event: dict) -> dict | None:
     except (KeyError, TypeError, ValueError):
         return None
     base = {"recorded_at": recorded_at, "step_key": step}
+    if match := _SEED_LOG.fullmatch(message):
+        return {
+            **base,
+            "id": f"{run_id}:source-seeded",
+            "type": "source_seeded",
+            "statements": int(match.group("statements")),
+        }
     if message == "Watermark read confirmed: startup state lookup completed":
         return {**base, "id": f"{run_id}:watermark-read", "type": "watermark_read"}
     if match := (_SOURCE_READ_LOG.match(message) or _FIRST_SNAPSHOT_LOG.match(message)):
@@ -539,7 +547,16 @@ def run_status(run_id: str, telemetry_cursor: str | None = None, adopt: bool = F
         active = _ACTIVE_RUNS.get(run_id) or {}
         out["sync"] = active.get("sync")
         out["targets"] = active.get("targets") or []
-        out.update(_animation_feed(run_id, telemetry_cursor, adopt))
+        feed = _animation_feed(run_id, telemetry_cursor, adopt)
+        if active.get("sync"):
+            for event in feed["telemetry"]:
+                if event["type"] != "source_seeded":
+                    continue
+                try:
+                    event["source_rows"] = _source_row_count(_demo_sync_config(active["sync"]))
+                except Exception as error:
+                    event["source_rows_error"] = type(error).__name__
+        out.update(feed)
 
     # While the run is live, hand the page its step's log lines: the sync's
     # per-chunk heartbeats ("Chunk 2/6: versions 2-2, 2 rows, 1 events (total
