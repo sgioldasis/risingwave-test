@@ -70,7 +70,7 @@ overridden via `SUPERSET_ADMIN_USERNAME`/`SUPERSET_ADMIN_PASSWORD`).
 
 ## 2. Start the stack
 
-**Script Runner → 🚀 Start Services** (`1_up.sh`).
+**Script Runner → 🚀 Start all services** (`1_up.sh`).
 
 Brings up every container: RisingWave, Redpanda, StarRocks, Lakekeeper,
 MinIO, Dagster, Trino, Grafana, Postgres, Superset. Takes 30-90s depending

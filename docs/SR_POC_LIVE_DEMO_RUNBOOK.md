@@ -72,8 +72,8 @@ adds in on top of it.
 
 ### Step 1 — Start the stack
 
-**Action:** Script Runner (http://localhost:4001) → click **🚀 Start
-Services** (`1_up.sh`).
+**Action:** Script Runner (http://localhost:4001) → click **🚀 Start all
+services** (`1_up.sh`).
 
 **Purpose:** bring up every container from nothing — RisingWave, Redpanda,
 StarRocks, Lakekeeper, MinIO, Dagster, Trino, Grafana, Postgres.
@@ -382,7 +382,7 @@ assets all failing together, right after a fresh `1_up.sh`. Check
 1. Stop Script Runner (Ctrl-C in its terminal).
 2. `exit` the old devbox shell.
 3. Open a **new** devbox shell, then `./bin/0_script_runner.sh` from there.
-4. Re-run **🚀 Start Services** (`1_up.sh`) from the fresh Script Runner.
+4. Re-run **🚀 Start all services** (`1_up.sh`) from the fresh Script Runner.
 5. Verify before moving on:
    ```bash
    docker logs starrocks-init

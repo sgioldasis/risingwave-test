@@ -83,7 +83,7 @@ All the objects below are in the StarRocks database `sr_local_db`.
 | Job `starrocks_demo_setup_job` | **Builds everything for all the parts in one run.** It is the union of the two jobs below. Run it before starting any producer. |
 | Job `modern_dashboard_setup_job` | RisingWave sources and sinks, the catalogs, all `dbt_starrocks` models, `funnel_daily_totals_agg` and the first refresh of the rewrite MV. |
 | Job `wallet_pipeline_setup_job` | The wallet source, sink and the five wallet tables and jobs. |
-| Script Runner (http://localhost:4001) | Buttons: **Start Services**, **Start Producer**, **Start Wallet Producer**, **Run Modern Dashboard**, **Stop Everything**. |
+| Script Runner (http://localhost:4001) | Buttons (in display order): **Stop Everything**, **Start all services**, **Start Producer**, **Start Wallet Producer**, **Run Modern Dashboard**. |
 | Modern dashboard (http://localhost:4000) | **Queries** tab with an **Architecture** toggle (Live (zero-copy) or Cached); endpoint `/api/serving/status`. |
 | Superset (http://localhost:3002) | Dashboards `funnel-dashboard`, `query-rewrite-demo` and `wallet-upsert-demo`, imported on every stack start from `superset/assets/export/`. |
 
@@ -115,7 +115,7 @@ All the objects below are in the StarRocks database `sr_local_db`.
 
 ## 1. Start the stack and build everything (skip if already built)
 
-1. Script Runner -> **Start Services**. Check that everything is `Up` or `healthy`:
+1. Script Runner -> **Start all services**. Check that everything is `Up` or `healthy`:
    ```
    docker ps --format 'table {{.Names}}\t{{.Status}}'
    ```
@@ -382,7 +382,7 @@ The MinIO console (http://localhost:9400) shows the objects StarRocks wrote unde
 | Symptom | Cause and fix |
 |---|---|
 | Setup job fails with `Kafka topic 'funnel' is unavailable` | The preflight needs the topic before the sink creates it. Create it: `docker exec redpanda rpk topic create funnel --brokers redpanda:9092`, then re-run. |
-| Several StarRocks-catalog assets fail together after `Start Services` | `docker logs starrocks-init`: a `must be set` error means Script Runner was started from an old devbox shell. Stop Script Runner, open a new devbox shell, start Script Runner from it, run **Start Services** again, then check `SHOW CATALOGS`. |
+| Several StarRocks-catalog assets fail together after `Start all services` | `docker logs starrocks-init`: a `must be set` error means Script Runner was started from an old devbox shell. Stop Script Runner, open a new devbox shell, start Script Runner from it, run **Start all services** again, then check `SHOW CATALOGS`. |
 | Setup job fails dropping `wallet_transactions` | A producer or Routine Load job has transactions in flight. Nothing is lost; stop the wallet producer and retry. |
 | Queries tab shows an error with a message about the planner time | The planner timeout (`new_planner_optimize_timeout`, set to 15000 ms by `init_catalog.sh`) was reset. `sr -e "SET GLOBAL new_planner_optimize_timeout = 15000"`. |
 | `QUERY_REWRITE_STATUS` is not `VALID`, or `EXPLAIN` shows `IcebergScanNode` with rewrite on | The MV is inactive or was never refreshed: `sr -e "REFRESH MATERIALIZED VIEW sr_local_db.mv_funnel_daily_country_rollup WITH SYNC MODE"`. |

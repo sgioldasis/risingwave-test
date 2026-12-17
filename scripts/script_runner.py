@@ -36,7 +36,9 @@ BIN_DIR = PROJECT_ROOT / "bin"
 
 # Scripts configuration (in order)
 SCRIPTS = [
-    ("1_up.sh", "🚀 Start Services", "Start Docker Compose services and install dependencies", None,
+    # --- Stop everything (first for quick access) -------------------------
+    ("6_down.sh", "⛔ Stop Everything", "Stop all services and cleanup"),
+    ("1_up.sh", "🚀 Start all services", "Start Docker Compose services and install dependencies", None,
      [{"label": "Offline (skip Dagster build, reuse cached image)", "flag": "--offline"}]),
     ("3_run_reverse_etl_demo.sh", "🔁 Reverse-ETL Demo", "Serve the reverse-ETL animation with buttons that launch each step (port 4002). Starts the StarRocks serving stack too", None,
      [{"label": "Start Jobotron too (runs the cy warm-up cycle so the panel comes up green)", "flag": "--jobotron"}]),
@@ -71,8 +73,6 @@ SCRIPTS = [
     ("set_source_rate_limit.sh", "🎚️ Set Source Rate Limit",
      "Set source_rate_limit on both Casino sources (0=pause, -1=unlimited)",
      "Rate limit (0=pause, -1=unlimited, default 1)"),
-    # --- Stop everything (kept last so it's hard to misclick) -------------
-    ("6_down.sh", "⛔ Stop Everything", "Stop all services and cleanup"),
 ]
 
 # Global state - track per-script

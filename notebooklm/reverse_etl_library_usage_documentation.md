@@ -5594,7 +5594,7 @@ the reset job (14.3).
 1. Start the script runner from a **devbox shell** so the environment is loaded: `./bin/0_script_runner.sh`
    (port 4001). The shell must export `KAFKA_OUTPUT_SASL_USERNAME` and `KAFKA_OUTPUT_SASL_PASSWORD`, because
    compose passes them to the Connect container, and it starts host Postgres.
-2. Script runner: **Start Services** (`1_up.sh`). Tick **Offline** if on VPN; this skips the rebuild and reuses
+2. Script runner: **Start all services** (`1_up.sh`). Tick **Offline** if on VPN; this skips the rebuild and reuses
    the locally built images, including `risingwave-test-kafka-connect`. Wait about a minute for `kafka-connect`
    to be healthy (`docker compose ps kafka-connect`).
 3. Dagster (http://localhost:3000), Jobs, `reverse_etl_cdf_setup_job`, Launch. This creates the Databricks

@@ -4,8 +4,8 @@ This guide shows exactly what to click in the Script Runner for a live ML predic
 
 ## Quick Demo (3 minutes)
 
-### Step 1: Start Services (if not running)
-**Click:** `🚀 Start Services` ([`1_up.sh`](bin/1_up.sh:1))
+### Step 1: Start all services (if not running)
+**Click:** `🚀 Start all services` ([`1_up.sh`](bin/1_up.sh:1))
 - Wait for all containers to start
 - Look for green checkmarks in the output
 - Takes ~30-60 seconds
@@ -32,8 +32,8 @@ This guide shows exactly what to click in the Script Runner for a live ML predic
 
 If you want to explain each step:
 
-### Step 1: Start Services
-**Click:** `🚀 Start Services`
+### Step 1: Start all services
+**Click:** `🚀 Start all services`
 
 ### Step 2: Run dbt
 **Click:** `📊 Run dbt`
@@ -96,7 +96,7 @@ If you want to explain each step:
 
 | Order | Script | When to Click | Duration |
 |-------|--------|---------------|----------|
-| 1 | 🚀 Start Services | First | 1 min |
+| 1 | 🚀 Start all services | First | 1 min |
 | 2 | 📊 Run dbt | After services | 30 sec |
 | 3 | 🚀 Start Producer | After dbt | 3-5 min |
 | 4 | ✨ Run Modern Dashboard | After data | Ongoing |

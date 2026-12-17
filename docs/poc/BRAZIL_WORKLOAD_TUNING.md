@@ -577,7 +577,7 @@ Docker volume** mounted at the same path on all four nodes, giving one coherent 
 
 **Clean slate:** switching the backend abandons the old MinIO-resident Hummock state; the meta store
 (`postgres-0`, SQL-backed) must reset with it. "⛔ Stop Everything" (`bin/6_down.sh`) already removes
-`postgres-0` + all volumes, so the flow is just **Stop Everything → Start Services → run the casino
+`postgres-0` + all volumes, so the flow is just **Stop Everything → Start all services → run the casino
 job**.
 
 **Measured (2026-06-01) — ✅ decisive win.** ~10 min sustained at **~770–800/s** (the rate-limit
