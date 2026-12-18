@@ -199,7 +199,7 @@
         <option value="drop_column">drop a column</option>
         <option value="bulk_1m">bulk insert rows</option>
       </select>
-      <input id="bulk-rows" type="number" min="1" max="10000000" step="1000" value="1000000" title="Total rows for the bulk insert (delta only)" style="display:none">
+      <input id="bulk-rows" type="number" min="1" max="10000000" step="1000" value="1000000" title="Total rows for the bulk insert" style="display:none">
       <button id="act-change">Make change in Databricks</button>
       <p class="hint">One change = one new table version. Run a sync afterwards to flow it downstream.</p>
     </div>
@@ -1211,7 +1211,7 @@ $('act-duckdb').onclick = () => check('duckdb', d => {
   const fmt = n => Number(n).toLocaleString('en-US');
   const subs = [
     { text: 'The pairing the Arrow wire makes possible: StarRocks computes, the result arrives as Arrow record batches over Flight, and DuckDB scans those buffers in place — zero copy, zero conversion, on either side. This ran from the demo server\'s own process on the host (' + d.endpoint + ').', },
-    { text: 'Pulled ' + fmt(d.rows) + ' rows from the Databricks source — read in place through databricks_uc (UniForm\'s Iceberg REST) — in ' + d.seconds + 's, ' + d.mib + ' MiB, still in Arrow format (the same rows through the MySQL protocol would cost ~10x the client-side bytes).', strong: true },
+    { text: 'Pulled ' + fmt(d.rows) + ' rows from the Databricks avro source (reverse_etl_avro_source — the UniForm sibling still in the databricks_uc catalog; the delta source left it) — read in place through UC\'s Iceberg REST — in ' + d.seconds + 's, ' + d.mib + ' MiB, still in Arrow format (the same rows through the MySQL protocol would cost ~10x the client-side bytes).', strong: true },
     { text: 'DuckDB SQL StarRocks never precomputed — the make-up of the source:', strong: true },
     { table: { columns: d.makeup.columns, rows: d.makeup.rows } },
     { text: 'An analytic cut over a filter:', strong: true },

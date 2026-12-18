@@ -11942,7 +11942,7 @@ The UI and shell entry points, warm interactive launch path, container runtime c
 
 ### 46. `scripts/reverse_etl_demo_server.py`
 
-**Lines:** 1462 · **SHA-256:** `7769c9101f91`
+**Lines:** 1462 · **SHA-256:** `af9f4d204150`
 
 ````python
 """Helper for the reverse-ETL animation (docs/poc/reverse_etl_data_flow.html) and the
@@ -11961,8 +11961,8 @@ localhost only.
   GET  /api/check/<sync>/delivery/<target>   independent target delivery evidence
   GET  /api/check/<sync>/readers | postgres | starrocks   (CDF syncs; StarRocks MV demo = delta only)
   GET  /api/check/<sync>/federation   (delta only: StarRocks reading the source in place)
-  GET  /api/check/<sync>/flight       (delta only: Arrow Flight SQL vs MySQL benchmark)
-  GET  /api/check/<sync>/duckdb       (delta only: DuckDB over Flight, zero-copy Arrow)
+  GET  /api/check/<sync>/flight       Arrow Flight SQL vs MySQL benchmark
+  GET  /api/check/<sync>/duckdb       DuckDB over Flight, zero-copy Arrow
   GET  /api/check/jobotron/topics|postgres?market=<m>   (the instance's topic / mirror)
   GET  /api/schema/<sync>
 
@@ -13203,9 +13203,9 @@ def check_flight(sync: str) -> dict:
     which only resolves on the compose network, and the container already has
     pymysql + pyarrow (the ADBC driver is (re)installed into its writable layer
     here, same as bin/5_starrocks_flight_benchmark.sh). ~40s: 3 streamed pulls of
-    the 420k-row federated source + 200 point lookups each way."""
-    if sync != "delta":
-        return {"error": f"no flight benchmark for sync '{sync}' — the benchmark pulls the delta source"}
+    the avro sibling source (whatever it holds — the UI's bulk insert grows it)
+    + 200 point lookups each way. The sync argument is accepted for check-card
+    symmetry; the benchmark always reads reverse_etl_avro_source."""
     cmd = [
         "docker", "exec", "dagster-webserver", "python", "/workspace/scripts/starrocks_flight_benchmark.py", "--json",
     ]
@@ -13234,9 +13234,9 @@ def check_duckdb(sync: str) -> dict:
     demo server's host venv already has duckdb + adbc-driver-flightsql, and
     the /etc/hosts 'starrocks' entry makes the FE's advertised endpoint
     resolvable from the host. If the venv lacks a dependency, the error says
-    so (uv sync / uv pip install adbc-driver-flightsql)."""
-    if sync != "delta":
-        return {"error": f"no DuckDB demo for sync '{sync}' — it pulls the delta source"}
+    so (uv sync / uv pip install adbc-driver-flightsql). The sync argument is
+    accepted for check-card symmetry; the demo always reads
+    reverse_etl_avro_source (the UniForm sibling still in the catalog)."""
     try:
         import starrocks_duckdb_demo
     except ImportError as e:
