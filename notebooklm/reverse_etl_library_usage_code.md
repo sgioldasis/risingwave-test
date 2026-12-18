@@ -59,11 +59,11 @@ orchestration/defs/reverse_etl_{avro,cdf,company,delta,orders}/defs.yaml
 | 15 | `dagster-workspace/libraries/kaizen-dagster-reverse-etl/src/kaizen_dagster_reverse_etl/components/cdf_sync/component.py` | 135 | `25949e8f031c` |
 | 16 | `dagster-workspace/libraries/kaizen-dagster-reverse-etl/src/kaizen_dagster_reverse_etl/components/cdf_sync/config.py` | 188 | `a09775ba8ec7` |
 | 17 | `dagster-workspace/libraries/kaizen-dagster-reverse-etl/src/kaizen_dagster_reverse_etl/components/cdf_sync/naming.py` | 58 | `c451ac1f2569` |
-| 18 | `dagster-workspace/libraries/kaizen-dagster-reverse-etl/src/kaizen_dagster_reverse_etl/components/cdf_sync/sync.py` | 1446 | `6f4f3cb394db` |
+| 18 | `dagster-workspace/libraries/kaizen-dagster-reverse-etl/src/kaizen_dagster_reverse_etl/components/cdf_sync/sync.py` | 1442 | `570426879547` |
 | 19 | `dagster-workspace/libraries/kaizen-dagster-reverse-etl/src/kaizen_dagster_reverse_etl/core/connections.py` | 525 | `839cf65012bc` |
-| 20 | `dagster-workspace/libraries/kaizen-dagster-reverse-etl/src/kaizen_dagster_reverse_etl/core/delta_reader.py` | 964 | `200c24a460e6` |
+| 20 | `dagster-workspace/libraries/kaizen-dagster-reverse-etl/src/kaizen_dagster_reverse_etl/core/delta_reader.py` | 964 | `190d438a70be` |
 | 21 | `dagster-workspace/libraries/kaizen-dagster-reverse-etl/src/kaizen_dagster_reverse_etl/core/databricks_sql_reader.py` | 500 | `2862941cea18` |
-| 22 | `dagster-workspace/libraries/kaizen-dagster-reverse-etl/src/kaizen_dagster_reverse_etl/core/sharing_reader.py` | 280 | `b7da280a7471` |
+| 22 | `dagster-workspace/libraries/kaizen-dagster-reverse-etl/src/kaizen_dagster_reverse_etl/core/sharing_reader.py` | 286 | `f47f5afb9da8` |
 | 23 | `dagster-workspace/libraries/kaizen-dagster-reverse-etl/src/kaizen_dagster_reverse_etl/core/state.py` | 733 | `de38f2f335a5` |
 | 24 | `dagster-workspace/libraries/kaizen-dagster-reverse-etl/src/kaizen_dagster_reverse_etl/core/wire.py` | 679 | `136b1800d365` |
 | 25 | `dagster-workspace/libraries/kaizen-dagster-reverse-etl/src/kaizen_dagster_reverse_etl/core/warehouse_meter.py` | 42 | `70cccdfee00d` |
@@ -115,7 +115,7 @@ orchestration/defs/reverse_etl_{avro,cdf,company,delta,orders}/defs.yaml
 |---:|---|---:|---|
 | 57 | `dagster-workspace/libraries/kaizen-dagster-reverse-etl/tests/__init__.py` | 1 | `e3b0c44298fc` |
 | 58 | `dagster-workspace/libraries/kaizen-dagster-reverse-etl/tests/conftest.py` | 244 | `f735dd5a6834` |
-| 59 | `dagster-workspace/libraries/kaizen-dagster-reverse-etl/tests/mutation_check.py` | 612 | `bd3decb1aacb` |
+| 59 | `dagster-workspace/libraries/kaizen-dagster-reverse-etl/tests/mutation_check.py` | 612 | `477b7a767a9a` |
 | 60 | `dagster-workspace/libraries/kaizen-dagster-reverse-etl/tests/reverse_etl_fakes.py` | 593 | `3e0911440327` |
 | 61 | `dagster-workspace/libraries/kaizen-dagster-reverse-etl/tests/support.py` | 338 | `97cb07b3ea0c` |
 | 62 | `dagster-workspace/libraries/kaizen-dagster-reverse-etl/tests/test_asset_key_prefix.py` | 116 | `4afe1bf84c3f` |
@@ -2791,7 +2791,7 @@ def validate_asset_key_prefix(prefix: object) -> tuple[str, ...]:
 
 ### 18. `dagster-workspace/libraries/kaizen-dagster-reverse-etl/src/kaizen_dagster_reverse_etl/components/cdf_sync/sync.py`
 
-**Lines:** 1446 · **SHA-256:** `6f4f3cb394db`
+**Lines:** 1442 · **SHA-256:** `570426879547`
 
 ````python
 """The sync asset: one Dagster asset that moves a Delta table's changes to a Kafka topic
@@ -3922,9 +3922,7 @@ def build_sync_asset(
                         # it through the row keys; never envelope those rows under the
                         # cached schema. Preserve the existing snapshot rescue.
                         chunk_row_fields = (
-                            sql_reader.get_row_fields(
-                                databricks, token, cfg.source_fqn
-                            )
+                            sql_reader.get_row_fields(databricks, token, cfg.source_fqn)
                             if sql_engine
                             else sharing_reader.get_row_fields(cfg)
                         )
@@ -4166,9 +4164,7 @@ def build_sync_asset(
                     row_fields = event_row_fields
                 else:
                     row_fields = (
-                        sql_reader.get_row_fields(
-                            databricks, token, cfg.source_fqn
-                        )
+                        sql_reader.get_row_fields(databricks, token, cfg.source_fqn)
                         if sql_engine
                         else sharing_reader.get_row_fields(cfg)
                     )
@@ -4776,7 +4772,7 @@ def registry() -> SchemaRegistry:
 
 ### 20. `dagster-workspace/libraries/kaizen-dagster-reverse-etl/src/kaizen_dagster_reverse_etl/core/delta_reader.py`
 
-**Lines:** 964 · **SHA-256:** `200c24a460e6`
+**Lines:** 964 · **SHA-256:** `190d438a70be`
 
 ````python
 """delta-rs backend for the reverse-ETL syncs: the change feed reconstructed from
@@ -5232,7 +5228,7 @@ def _read_files_as_rows(
             file_table = file_table.rename_columns(
                 [rename.get(name, name) for name in file_table.column_names]
             )
-        file_table = file_table.select(  # pyright: ignore[reportUnknownMemberType] -- pyarrow-stubs
+        file_table = file_table.select(
             [name for name in logical_order if name in file_table.column_names]
         )
         if partition_values:
@@ -5242,7 +5238,7 @@ def _read_files_as_rows(
                     if name not in file_table.column_names:
                         file_table = file_table.append_column(
                             name,
-                            pa.array([value] * file_table.num_rows),  # pyright: ignore[reportUnknownMemberType, reportCallIssue, reportArgumentType, reportUnknownArgumentType]
+                            pa.array([value] * file_table.num_rows),  # pyright: ignore[reportCallIssue, reportArgumentType, reportUnknownArgumentType]
                         )
         if masks:
             mask = masks.get(uri)
@@ -5251,7 +5247,7 @@ def _read_files_as_rows(
                     raise RuntimeError(
                         f"deletion vector mask for {uri} has {len(mask)} entries but the file has {file_table.num_rows} rows -- the mask and the file are out of sync"
                     )
-                file_table = file_table.filter(pa.array(mask))  # pyright: ignore[reportUnknownMemberType] -- pyarrow-stubs
+                file_table = file_table.filter(pa.array(mask))
         tables.append(file_table)
     # Files written by different operations record different column nullability
     # (e.g. the CDF sidecar columns on an UPDATE's rewrite); promote merges them.
@@ -5303,7 +5299,7 @@ def _file_paths(delta: DeltaTable) -> set[str]:
         str(action["path"])
         for action in cast(
             "list[dict[str, object]]",
-            pa.table(delta.get_add_actions(flatten=True)).to_pylist(),  # pyright: ignore[reportUnknownMemberType] -- pyarrow-stubs
+            pa.table(delta.get_add_actions(flatten=True)).to_pylist(),
         )
         if action.get("path")
     }
@@ -5350,7 +5346,7 @@ def _dv_masks(delta: DeltaTable) -> dict[str, list[bool]]:
     masks: dict[str, list[bool]] = {}
     for row in cast(
         "list[dict[str, object]]",
-        pa.table(reader.read_all()).to_pylist(),  # pyright: ignore[reportUnknownMemberType] -- pyarrow-stubs
+        pa.table(reader.read_all()).to_pylist(),
     ):
         mask = row.get("selection_vector")
         if mask is not None:
@@ -5370,7 +5366,7 @@ def _partition_values(delta: DeltaTable, root: str) -> dict[str, dict[str, objec
     out: dict[str, dict[str, object]] = {}
     for action in cast(
         "list[dict[str, object]]",
-        pa.table(delta.get_add_actions(flatten=True)).to_pylist(),  # pyright: ignore[reportUnknownMemberType] -- pyarrow-stubs
+        pa.table(delta.get_add_actions(flatten=True)).to_pylist(),
     ):
         uri = f"{root}/{action['path']}"
         values = {
@@ -6254,7 +6250,7 @@ def snapshot_rows(
 
 ### 22. `dagster-workspace/libraries/kaizen-dagster-reverse-etl/src/kaizen_dagster_reverse_etl/core/sharing_reader.py`
 
-**Lines:** 280 · **SHA-256:** `b7da280a7471`
+**Lines:** 286 · **SHA-256:** `f47f5afb9da8`
 
 ````python
 """The Delta Sharing read engine: CDF over the sharing protocol — zero DBU, no storage
@@ -6430,16 +6426,24 @@ def _as_cdf_rows(table: pa.Table) -> list[CdfRow]:
                     k: _coerce_value(v)
                     for k, v in row.items()
                     if k
-                    not in (CHANGE_TYPE_COLUMN, COMMIT_VERSION_COLUMN, COMMIT_TIMESTAMP_COLUMN)
+                    not in (
+                        CHANGE_TYPE_COLUMN,
+                        COMMIT_VERSION_COLUMN,
+                        COMMIT_TIMESTAMP_COLUMN,
+                    )
                 },
                 CHANGE_TYPE_COLUMN: row.get(CHANGE_TYPE_COLUMN),
                 COMMIT_VERSION_COLUMN: int(cast("int", version))
                 if version is not None
                 else None,
-                COMMIT_TIMESTAMP_COLUMN: _coerce_value(row.get(COMMIT_TIMESTAMP_COLUMN)),
+                COMMIT_TIMESTAMP_COLUMN: _coerce_value(
+                    row.get(COMMIT_TIMESTAMP_COLUMN)
+                ),
             }
         )
-    out.sort(key=lambda row: (row[COMMIT_VERSION_COLUMN] is None, row[COMMIT_VERSION_COLUMN]))
+    out.sort(
+        key=lambda row: (row[COMMIT_VERSION_COLUMN] is None, row[COMMIT_VERSION_COLUMN])
+    )
     return out
 
 
@@ -6470,9 +6474,7 @@ def get_row_fields(cfg: CdfSyncConfig) -> list[RowField]:
     (recorded as None downstream — renames are drop + add, the same trade-off the
     SQL engine documents)."""
     metadata = cast(Metadata, _guarded(cfg, get_table_metadata_call, _uri(cfg)))
-    schema = cast(
-        "dict[str, object]", json.loads(metadata.schema_string or "{}")
-    )
+    schema = cast("dict[str, object]", json.loads(metadata.schema_string or "{}"))
     fields = cast("list[dict[str, object]]", schema["fields"])
     return [
         (
@@ -16328,7 +16330,7 @@ def sync(
 
 ### 59. `dagster-workspace/libraries/kaizen-dagster-reverse-etl/tests/mutation_check.py`
 
-**Lines:** 612 · **SHA-256:** `bd3decb1aacb`
+**Lines:** 612 · **SHA-256:** `477b7a767a9a`
 
 ````python
 """Mutation checks for the library source (ported from the risingwave-test demo harness when
@@ -16817,7 +16819,7 @@ MUTATIONS: list[Mutation] = [
         "sharing",
         "rows not ordered by commit version",
         "{SRC}/core/sharing_reader.py",
-        'out.sort(key=lambda row: (row[COMMIT_VERSION_COLUMN] is None, row[COMMIT_VERSION_COLUMN]))',
+        "out.sort(key=lambda row: (row[COMMIT_VERSION_COLUMN] is None, row[COMMIT_VERSION_COLUMN]))",
         "pass",
         "tests/test_delta_sharing_engine.py",
     ),
