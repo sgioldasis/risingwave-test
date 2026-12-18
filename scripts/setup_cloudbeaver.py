@@ -49,6 +49,27 @@ CONNECTIONS = [
     {"name": "RisingWave", "driverId": "postgresql:postgres-jdbc",
      "host": "frontend-node-0", "port": "4566", "databaseName": "dev",
      "credentials": {"userName": "root", "password": ""}},
+    # Trino — no authenticator is configured, but Trino still requires a user
+    # identity on every request (X-Trino-User) — without one it rejects with
+    # "Basic authentication or X-Trino-Original-User or X-Trino-User must be
+    # sent" (found live 2026-12-18: metadata calls without credentials failed
+    # while the CLI, which auto-sends the OS user, worked). The explicit
+    # userName makes the JDBC driver send X-Trino-User; the empty password
+    # stays unsent. The databricks_share catalog reads the open Delta Sharing
+    # share's Iceberg face (vended SAS, zero DBU); the databricks catalog
+    # (UC IRC, the SP's own storage identity) lists the whole de_dev
+    # metastore but data reads on managed tables fail — the SP has no RBAC on
+    # UC's system-managed __unitystorage paths by design (APR-351) — so the
+    # connection description steers browsing to databricks_share.
+    {"name": "Trino", "driverId": "generic:trino_jdbc",
+     "host": "trino", "port": "8080",
+     "credentials": {"userName": "cloudbeaver", "password": ""},
+     "description": ("Browse demo tables under databricks_share (working read path: "
+                     "server-vended SAS, zero DBU). The databricks catalog lists the whole "
+                     "de_dev metastore, but data reads on managed tables fail with "
+                     "[84148225] 'Error accessing metadata file' — our SP has no RBAC on "
+                     "UC's system-managed storage by design (APR-351). Tables on "
+                     "customer-managed storage would read there.")},
 ]
 
 

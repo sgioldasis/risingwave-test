@@ -1177,6 +1177,28 @@ now waits up to 120s for the scheduler before judging, and re-probes the row cou
 afterwards — the demo's cached UI counts (the stale "3 rows") and "SR unknown"
 delivery checks clear on the next poll/sync run.
 
+The share also restored Trino's Databricks read path the same day. Trino cannot
+vend UC credentials (trinodb/trino#23238), so its `databricks` catalog (UC IRC +
+the SP's own ADLS identity) could list the whole `de_dev` metastore but read no
+managed-table data — every query died with `[84148225] Error accessing metadata
+file` on UC's system-managed `__unitystorage` paths, and `rw_poc`'s objects are
+views with no Iceberg face. The new **`databricks_share`** catalog connects to the
+share's Iceberg REST endpoint with the recipient bearer token and
+`iceberg.rest-catalog.vended-credentials-enabled=true` + `fs.azure.enabled=true`
+(Trino's own module validation demands a native cloud fs to receive vends): the
+data files are read with **server-vended Azure SAS tokens** — no storage identity
+of ours anywhere, zero DBU. One discovery along the way: the share's Iceberg face
+vends SAS credentials rather than serving pre-signed URLs, unlike what the
+PyIceberg path suggested. The dead `databricks` catalog was removed and
+`TRINO_FEDERATION.md` carries the dated supersession note. Trino also joined the
+reverse-ETL startup (`DEMO_SERVICES` + a parallel `wait_trino` gate probing a real
+`SELECT 1`), and CloudBeaver got the connection — where two live quirks were
+baked into `scripts/setup_cloudbeaver.py`: Trino rejects credential-less JDBC
+calls (`X-Trino-User` must be sent even with no authenticator — the explicit
+`userName: cloudbeaver` fixes it), and the connection description now steers
+browsing to `databricks_share` with the `[84148225]` explanation so the
+breadth-but-unreadable `databricks` mistake can't recur.
+
 ---
 
 ## 14. Alternatives considered and rejected

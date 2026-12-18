@@ -10,8 +10,10 @@
 # cluster (KAFKA_OUTPUT_*), so local Redpanda runs only as the kafka-connect
 # worker's cluster (its internal topics — the connector's consumer overrides
 # its bootstrap to staging). redpanda-init (casino topics) and the console
-# stay out, as does hms (Trino-only). The rest of the stack (Trino, Superset,
-# Grafana, Prometheus) stays down. It then runs
+# stay out, as does hms. Trino joins the set (2026-12-18: it serves the
+# databricks_share catalog — the open Delta Sharing share's Iceberg face);
+# hms stays down (Trino's delta.properties HMS catalog is unused by the demo).
+# The rest of the stack (Superset, Grafana, Prometheus) stays down. It then runs
 # bin/2_recover_demo_state.sh full, which restores whatever a fresh start
 # wiped (CN registration, the five syncs, the
 # StarRocks serving table) so the demo works right away, even straight after
@@ -54,7 +56,7 @@ log "Dagster code location: $DAGSTER_CODE_LOCATION"
 # STAGING cluster via KAFKA_OUTPUT_*, which is the demo's data-path Kafka).
 # redpanda-init (casino topics) and the console stay out. Lakekeeper and hms
 # are also intentionally not started — the sync demo never touches them.
-DEMO_SERVICES="redpanda kafka-connect meta-node-0 compute-node-0 frontend-node-0 compactor-0 dagster-webserver dagster-daemon starrocks starrocks-cn starrocks-reverse-etl-init cloudbeaver"
+DEMO_SERVICES="redpanda kafka-connect meta-node-0 compute-node-0 frontend-node-0 compactor-0 dagster-webserver dagster-daemon starrocks starrocks-cn starrocks-reverse-etl-init cloudbeaver trino"
 if ! ENABLE_LAKEKEEPER=0 docker compose up -d $DEMO_SERVICES; then
     echo "❌ Container start failed — are the images built? Run ./bin/1_up.sh once" \
          "on a working network (VPN off) to build/pull them, then retry." >&2
@@ -103,12 +105,32 @@ wait_starrocks() {
         sleep 2
     done
 }
-log "=== Waiting for Dagster and StarRocks readiness (in parallel) ==="
+wait_trino() {
+    # The JVM serves /v1/info before the coordinator accepts queries (~25-40s
+    # after start); a real SELECT is the definitive ready signal. Trino serves
+    # the demo's databricks_share catalog (the open Delta Sharing share).
+    for i in $(seq 1 60); do
+        if docker exec trino bash -c 'echo "SELECT 1" | trino --output-format CSV' 2>/dev/null | grep -q '^"1"$'; then
+            log "✅ Trino is ready."
+            return 0
+        fi
+        if [ "$i" -eq 60 ]; then
+            log "❌ trino did not answer queries after 2 minutes:" >&2
+            docker compose ps trino >&2
+            docker logs --tail 40 trino >&2 || true
+            return 1
+        fi
+        sleep 2
+    done
+}
+log "=== Waiting for Dagster, StarRocks and Trino readiness (in parallel) ==="
 wait_dagster & W_DAGSTER=$!
 wait_starrocks & W_SR=$!
+wait_trino & W_TRINO=$!
 WAIT_FAIL=0
 wait $W_DAGSTER || WAIT_FAIL=1
 wait $W_SR || WAIT_FAIL=1
+wait $W_TRINO || WAIT_FAIL=1
 if [ "$WAIT_FAIL" -ne 0 ]; then exit 1; fi
 
 log "=== Recovering demo state (everything the demo needs) ==="

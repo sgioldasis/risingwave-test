@@ -1,10 +1,20 @@
 # Trino Federation — Batch/Stream Unification
 
+> **2026-12-18 — the `databricks` catalog was removed.** It could list the whole
+> `de_dev` metastore but read no managed-table data: our SP has no RBAC on UC's
+> system-managed `__unitystorage` paths (the APR-351 boundary), so every data
+> query failed with `[84148225] Error accessing metadata file`, and `rw_poc`'s
+> objects are views with no Iceberg face. The working Databricks read path in
+> Trino is the **`databricks_share`** catalog — Infra's open Delta Sharing share
+> (server-vended SAS, zero DBU), which serves exactly the tables this doc's
+> federation demo used. The doc below stands as history; substitute
+> `databricks_share.sr_poc_vented_test2` for the `databricks` catalog's tables.
+
 Trino acts as the cross-catalog query layer in this stack. It federates three independent data sources in a single SQL query:
 
 | Catalog | Connector | What it holds |
 |---|---|---|
-| `databricks` | Iceberg (UC IRC) | Databricks Unity Catalog — Iceberg tables + UniForm Delta tables |
+| ~~`databricks`~~ | Iceberg (UC IRC) | *removed 2026-12-18 — see the note above* |
 | `risingwave` | PostgreSQL | RisingWave materialized views — continuously updated by stream processing |
 | `datalake` | Iceberg (REST) | Lakekeeper / MinIO — append-only raw event sinks from RisingWave |
 
