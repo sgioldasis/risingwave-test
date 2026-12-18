@@ -1226,6 +1226,16 @@ delivery check reports "RW unknown" on the same path. Fixed with the fields
 passed like every other call site, plus a regression test that fails on the old
 code and pins the exact count SQL.
 
+Two small features closed the share arc: **token-expiry visibility** — the
+demo server parses the recipient profile's `expirationTime` best-effort
+and surfaces it in `/api/ping` (the helper pill shows a permanent
+"share token 29d" countdown), the share card, and the startup script's
+log line, so the 2027-01-17 rotation never sneaks up — and the
+**sync-aware share card**: the DuckDB-over-share card now reads the
+selected sync's own source with per-shape queries (`_SHARE_SPECS`: the
+demo trio's id/value/updated_at vs the company source's capitalized
+schema), labeled as the same path the sync engine reads.
+
 ---
 
 ## 14. Alternatives considered and rejected

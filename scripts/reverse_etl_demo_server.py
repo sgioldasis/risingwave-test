@@ -33,6 +33,7 @@ it demonstrated; this panel drives the new instances directly.)
 import ast
 import concurrent.futures
 import json
+from datetime import datetime
 import os
 import re
 import socket
@@ -1306,32 +1307,67 @@ def check_duckdb(sync: str) -> dict:
         return {"error": f"{type(e).__name__}: {e}"}
 
 
-def _share_duckdb_report(load_arrow, table_uri: str, profile: str) -> dict:
+_SHARE_SPECS: dict = {
+    # The card's DuckDB queries follow the selected sync's source shape: the
+    # demo trio (avro/cdf/orders/delta) carries id/value/updated_at, the
+    # changeless company source has its own capitalized schema and no
+    # updated_at column.
+    "company": {"key": "Company_ID", "makeup": "Company_Brand", "time": None},
+}
+_DEFAULT_SHARE_SPEC = {"key": "id", "makeup": "value", "time": "updated_at"}
+
+
+def _share_token_expiry() -> dict:
+    """The recipient profile's expirationTime as a visibility dict, for the
+    helper pill and the share card — best-effort, never an error (an absent
+    or unparseable profile yields {})."""
+    profile = os.environ.get(
+        "DATABRICKS_SHARING_PROFILE",
+        str(Path.home() / ".databricks" / "shares" / "open_sharing_test.share"),
+    )
+    try:
+        expires = json.loads(Path(profile).read_text()).get("expirationTime")
+        dt = datetime.fromisoformat(expires.replace("Z", "+00:00"))
+        days = (dt - datetime.now(dt.tzinfo)).days
+        return {"expires_at": dt.strftime("%Y-%m-%d"), "days_left": days}
+    except Exception:
+        return {}
+
+
+def _share_duckdb_report(load_arrow, table_uri: str, profile: str, spec: dict) -> dict:
     """The share check's core, split out for service-free tests: one
     load_as_arrow call over the share, then DuckDB SQL over the zero-copy
-    Arrow table — no StarRocks, no warehouse, no storage identity."""
+    Arrow table — no StarRocks, no warehouse, no storage identity. The
+    queries follow the sync's source shape (`spec`)."""
     import duckdb
 
     t0 = time.perf_counter()
     arrow = load_arrow(table_uri)
     seconds = round(time.perf_counter() - t0, 2)
     ddb = duckdb.connect()
-    ddb.register("company", arrow)
+    ddb.register("share_src", arrow)
+    bucket = f"COALESCE(NULLIF(TRIM({spec['makeup']}), ''), '(none)')"
     makeup = ddb.sql(
-        "SELECT COALESCE(NULLIF(TRIM(Company_Brand), ''), '(none)') AS brand, "
-        "COUNT(*) AS sources FROM company GROUP BY 1 ORDER BY sources DESC, brand"
+        f"SELECT {bucket} AS bucket, COUNT(*) AS rows FROM share_src "
+        "GROUP BY 1 ORDER BY rows DESC, bucket"
     )
-    stats = ddb.sql(
-        "SELECT COUNT(*) AS rows, COUNT(DISTINCT Company_ID) AS distinct_ids, "
-        "COUNT(DISTINCT Company_Brand) AS brands, "
-        "COUNT(DISTINCT Company_CountryCode) AS countries FROM company"
-    )
+    if spec["time"]:
+        stats = ddb.sql(
+            f"SELECT COUNT(*) AS rows, COUNT(DISTINCT {spec['key']}) AS distinct_ids, "
+            f"MIN({spec['time']}) AS first_updated, MAX({spec['time']}) AS last_updated "
+            "FROM share_src"
+        )
+    else:
+        stats = ddb.sql(
+            f"SELECT COUNT(*) AS rows, COUNT(DISTINCT {spec['key']}) AS distinct_ids, "
+            f"COUNT(DISTINCT {spec['makeup']}) AS distinct_buckets FROM share_src"
+        )
     return {
         "table": table_uri.rsplit(".", 1)[-1],
         "rows": arrow.num_rows,
         "mib": round(arrow.nbytes / 1024 / 1024, 2),
         "seconds": seconds,
-        "profile": table_uri.split("#", 1)[0],
+        "profile": profile,
         "makeup": {"columns": makeup.columns, "rows": [[str(v) for v in r] for r in makeup.fetchall()]},
         "stats": {"columns": stats.columns, "rows": [[str(v) for v in r] for r in stats.fetchall()]},
     }
@@ -1341,13 +1377,12 @@ def check_share(sync: str) -> dict:
     """DuckDB analytics over the Delta Sharing share, in-process: the demo
     server's host venv already has delta-sharing + duckdb, and the recipient
     profile under ~/.databricks/shares is the only credential involved — no
-    StarRocks, no warehouse, zero DBU. The sync argument is accepted for
-    check-card symmetry; the card is fixed on the company source (33 rows,
-    a real brand breakdown). funnel_summary_historical is deliberately not
-    probed: its typewidening table feature 400s on both sharing read
+    StarRocks, no warehouse, zero DBU. The card reads the SELECTED sync's
+    source (queries follow the sync's shape via _SHARE_SPECS) and reports
+    the profile's token expiry. funnel_summary_historical is deliberately
+    not probed: its typewidening table feature 400s on both sharing read
     formats — its Iceberg face serves it instead (the StarRocks/federation
     cards read it through databricks_share)."""
-    del sync  # fixed on the company source
     try:
         from delta_sharing import load_as_arrow
     except ImportError as e:
@@ -1358,9 +1393,12 @@ def check_share(sync: str) -> dict:
     )
     if not Path(profile).is_file():
         return {"error": f"sharing profile not found at {profile} — download it from the recipient's activation link"}
-    table_uri = f"{profile}#open_sharing_test.sr_poc_vented_test2.reverse_etl_company_source"
+    table_uri = f"{profile}#open_sharing_test.sr_poc_vented_test2.reverse_etl_{sync}_source"
+    spec = _SHARE_SPECS.get(sync, _DEFAULT_SHARE_SPEC)
     try:
-        return _share_duckdb_report(load_as_arrow, table_uri, profile)
+        report = _share_duckdb_report(load_as_arrow, table_uri, profile, spec)
+        report.update(_share_token_expiry())
+        return report
     except Exception as e:
         text = str(e)
         if "401" in text or "403" in text or "FORBIDDEN" in text.upper():
@@ -1415,7 +1453,7 @@ class Handler(BaseHTTPRequestHandler):
                     raise ValueError("not found")
                 return self._send(200, f.read_bytes(), ctype)
             if self.path == "/api/ping":
-                return self._json(200, {"ok": True, "dagster": dagster_health()})
+                return self._json(200, {"ok": True, "dagster": dagster_health(), **_share_token_expiry()})
             if m := re.fullmatch(r"/api/run/([^/]+)", urllib.parse.urlparse(self.path).path):
                 params = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
                 return self._json(200, run_status(

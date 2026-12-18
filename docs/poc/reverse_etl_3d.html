@@ -1905,11 +1905,12 @@ function formatShare(d) {
   if (d.error) return card("Share read failed: " + d.error, [], false);
   const subs = [
     { text: "The analytics recipe with no engine in the middle: the delta-sharing client pulls the table as one Arrow table over Infra's open share, DuckDB registers and scans it in place — no StarRocks, no warehouse, no storage identity. The recipient profile (" + d.profile + ") is the only credential involved; a rotated token lands on the next click with no restart." },
-    { text: "Loaded " + fmtN(d.rows) + " rows from reverse_etl_company_source over the share in " + d.seconds + "s (" + d.mib + " MiB, still Arrow) — this ran from the demo server's own process on the host.", strong: true },
+    { text: "Loaded " + fmtN(d.rows) + " rows from " + d.table + " — this sync's own source, the same path its sync engine reads — over the share in " + d.seconds + "s (" + d.mib + " MiB, still Arrow); this ran from the demo server's own process on the host.", strong: true },
     { text: "DuckDB SQL over the Arrow table — the make-up of the source:", strong: true },
     { table: { columns: d.makeup.columns, rows: d.makeup.rows } },
     { text: "An analytic cut:", strong: true },
     { table: { columns: d.stats.columns, rows: d.stats.rows } },
+    ...(d.expires_at ? [{ text: "The recipient token expires " + d.expires_at + " (" + d.days_left + " days) — the helper pill keeps the countdown; a rotated profile lands on the next read with no restart." }] : []),
     { text: "Two boundaries probed 2026-12-18: funnel_summary_historical is unreadable on the sharing protocol (the SR-written table carries the typewidening feature — both read formats 400; its Iceberg face serves it, which is what the StarRocks reads Databricks card uses), and the endpoint serves no server-side pushdown (limit hints 400, predicates silently ignored) — snapshots pull the whole table." },
     { text: "Recipe: the 2026-12-18 addendum in notebooklm/reverse_etl_library_usage_documentation.md; the library's delta_sharing engine is the sync-grade version of this read." },
   ];
@@ -1936,7 +1937,9 @@ let helper = false;
     const d = await get("/api/ping");
     helper = !!d.ok;
     $("helper-pill").classList.toggle("ok", !!d.ok);
-    $("bar-msg").textContent = d.ok ? "demo helper connected" : "demo helper unreachable";
+    $("bar-msg").textContent = d.ok
+      ? "demo helper connected" + (d.days_left != null ? " · share token " + d.days_left + "d" : "")
+      : "demo helper unreachable";
   } catch {
     $("bar-msg").textContent = "demo helper unreachable";
   }

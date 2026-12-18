@@ -639,19 +639,65 @@ class TestShareCheck:
             "Company_Brand": pa.array(["BTN", "BTN", "EUR"]),
             "Company_CountryCode": pa.array(["GR", "DE", "GR"]),
         })
+        spec = server._SHARE_SPECS["company"]
         report = server._share_duckdb_report(
-            lambda uri: table, f"{tmp_path}/p.share#open_sharing_test.s.reverse_etl_company_source", f"{tmp_path}/p.share"
+            lambda uri: table,
+            f"{tmp_path}/p.share#open_sharing_test.s.reverse_etl_company_source",
+            f"{tmp_path}/p.share",
+            spec,
         )
         assert report["rows"] == 3
         assert report["table"] == "reverse_etl_company_source"
         assert report["profile"] == f"{tmp_path}/p.share"
-        assert report["makeup"]["columns"] == ["brand", "sources"]
+        assert report["makeup"]["columns"] == ["bucket", "rows"]
         assert report["makeup"]["rows"] == [["BTN", "2"], ["EUR", "1"]]
-        assert report["stats"]["columns"] == [
-            "rows", "distinct_ids", "brands", "countries",
-        ]
-        assert report["stats"]["rows"][0][:2] == ["3", "3"]
+        assert report["stats"]["columns"] == ["rows", "distinct_ids", "distinct_buckets"]
+        assert report["stats"]["rows"][0] == ["3", "3", "2"]
         assert report["seconds"] >= 0
+
+    def test_the_trio_syncs_get_the_generic_shape_and_the_time_cut(self, tmp_path):
+        import pyarrow as pa
+
+        table = pa.table({
+            "id": pa.array([1, 2, 3, 4], pa.int64()),
+            "value": pa.array(["a", "a", "b", None]),
+            "updated_at": pa.array(["2026-12-18 09:00:00", "2026-12-18 09:00:01", "2026-12-18 09:00:02", "2026-12-18 09:00:03"]),
+        })
+        report = server._share_duckdb_report(
+            lambda uri: table,
+            f"{tmp_path}/p.share#open_sharing_test.s.reverse_etl_avro_source",
+            f"{tmp_path}/p.share",
+            server._DEFAULT_SHARE_SPEC,
+        )
+        assert report["table"] == "reverse_etl_avro_source"
+        # None buckets as '(none)'; '(none)' sorts before 'b' in ASCII.
+        assert report["makeup"]["rows"] == [["a", "2"], ["(none)", "1"], ["b", "1"]]
+        assert report["stats"]["columns"] == ["rows", "distinct_ids", "first_updated", "last_updated"]
+        assert report["stats"]["rows"][0] == ["4", "4", "2026-12-18 09:00:00", "2026-12-18 09:00:03"]
+
+    def test_check_share_targets_the_selected_syncs_source_and_carries_the_expiry(self, monkeypatch, tmp_path):
+        import delta_sharing
+        import pyarrow as pa
+
+        profile = tmp_path / "p.share"
+        profile.write_text(json.dumps({"expirationTime": "2099-01-17T00:00:00Z"}))
+        monkeypatch.setenv("DATABRICKS_SHARING_PROFILE", str(profile))
+        seen = {}
+
+        def fake_load(uri):
+            seen["uri"] = uri
+            return pa.table({"id": pa.array([1], pa.int64()), "value": pa.array(["x"]), "updated_at": pa.array(["2026-12-18 09:00:00"])})
+
+        monkeypatch.setattr(delta_sharing, "load_as_arrow", fake_load)
+        result = server.check_share("orders")
+        assert seen["uri"].endswith("#open_sharing_test.sr_poc_vented_test2.reverse_etl_orders_source")
+        assert result["table"] == "reverse_etl_orders_source"
+        assert result["expires_at"] == "2099-01-17"
+        assert result["days_left"] > 0
+
+    def test_the_token_expiry_is_best_effort(self, monkeypatch):
+        monkeypatch.setenv("DATABRICKS_SHARING_PROFILE", "/nonexistent/p.share")
+        assert server._share_token_expiry() == {}
 
     def test_a_missing_profile_hints_at_the_activation_link(self, monkeypatch):
         monkeypatch.setenv("DATABRICKS_SHARING_PROFILE", "/nonexistent/p.share")

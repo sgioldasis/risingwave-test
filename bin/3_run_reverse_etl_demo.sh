@@ -133,6 +133,22 @@ wait $W_SR || WAIT_FAIL=1
 wait $W_TRINO || WAIT_FAIL=1
 if [ "$WAIT_FAIL" -ne 0 ]; then exit 1; fi
 
+# The share token's expiry, visible at every start (the profile carries it;
+# the helper pill keeps the countdown live). Best-effort — no profile, no line.
+if [ -f "$HOME/.databricks/shares/open_sharing_test.share" ]; then
+    python3 - <<'PY' 2>/dev/null
+import datetime
+import json
+import pathlib
+
+profile = pathlib.Path.home() / ".databricks" / "shares" / "open_sharing_test.share"
+expires = json.loads(profile.read_text()).get("expirationTime")
+dt = datetime.datetime.fromisoformat(expires.replace("Z", "+00:00"))
+days = (dt - datetime.datetime.now(dt.tzinfo)).days
+print(f"ℹ️  share token expires {dt:%Y-%m-%d} ({days} days) — a rotated profile in ~/.databricks/shares lands on the next sync")
+PY
+fi
+
 log "=== Recovering demo state (everything the demo needs) ==="
 # 'full' mode: probes first, rebuilds only what a fresh start wiped (CN
 # registration, federation catalog, the five syncs, the StarRocks serving
