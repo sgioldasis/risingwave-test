@@ -16,6 +16,7 @@
     --card: #2c2c2acc; --card-border: #444441; --active: #ef9f27;
     --coral: #e07a3f; --purple: #9279f0; --teal: #1eb472; --blue: #5a9cf5;
     --ok: #5dcaa5; --fail: #e8834e;
+    --yaml-key: #79c0ff; --yaml-string: #7ee787; --yaml-number: #d2a8ff; --yaml-literal: #ffa657; --yaml-comment: #8b949e;
     color-scheme: dark;
   }
   * { box-sizing: border-box; }
@@ -156,6 +157,13 @@
   #info .sub.mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 10.5px;
     white-space: pre-wrap; word-break: break-all; color: var(--muted); }
   #info .sub.strong { font-weight: 600; }
+  #info .sub.yaml-code { margin-top: 8px; padding: 10px 12px; border: 1px solid var(--card-border); border-radius: 8px;
+    background: rgba(255,255,255,0.025); white-space: pre; word-break: normal; overflow-x: auto; }
+  .yaml-code .hljs-attr { color: var(--yaml-key); }
+  .yaml-code .hljs-string { color: var(--yaml-string); }
+  .yaml-code .hljs-number { color: var(--yaml-number); }
+  .yaml-code .hljs-literal, .yaml-code .hljs-bullet { color: var(--yaml-literal); }
+  .yaml-code .hljs-comment { color: var(--yaml-comment); }
   #info table.rows-table { border-collapse: collapse; font-size: 11px; margin: 6px 0; width: 100%; }
   #info .rows-table th, #info .rows-table td { border: 1px solid rgba(255,255,255,0.1); padding: 3px 7px; text-align: left; }
   #info .rows-table th { color: var(--muted); font-weight: 600; background: rgba(255,255,255,0.04); }
@@ -165,6 +173,8 @@
     backdrop-filter: blur(6px); display: none; }
   #info-head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
   #info-body { max-height: 28vh; overflow-y: auto; scrollbar-width: thin; }
+  #info.tall { top: 58px; bottom: 12px; }
+  #info.tall #info-body { max-height: calc(100vh - 128px); overflow: auto; }
   #info h2 { font-size: 14px; margin: 0 0 6px; }
   #info .num { color: var(--active); font-family: ui-monospace, Menlo, monospace; margin-right: 6px; }
   #info p { font-size: 12.5px; color: var(--text); margin: 0; }
@@ -224,6 +234,7 @@
   </div>
   <div class="sgroup">
     <div class="slabel">Inspect</div>
+    <button id="act-yaml">Show YAML</button>
     <button id="act-postgres">Show Postgres rows</button>
     <button id="act-schema">Schemas in Apicurio</button>
     <button id="act-readers">Check readers</button>
@@ -260,6 +271,8 @@
 { "imports": { "three": "./js/three.module.js" } }
 </script>
 <script src="/js/reverse_etl_sync_telemetry.js"></script>
+<script src="/js/highlight.min.js"></script>
+<script src="/js/highlight.yaml.min.js"></script>
 <script type="module">
 import * as THREE from "three";
 import { OrbitControls } from "./js/OrbitControls.js";
@@ -882,6 +895,7 @@ function showInfo(step) {
       d: "The sync produces one Debezium-formatted JSON message per change, with the schema embedded in every message. This sync never touches the registry.",
     };
   }
+  $("info").classList.toggle("tall", Boolean(step.tall));
   $("info").style.display = "block";
   $("info").querySelector("h2").innerHTML = (step.num ? `<span class="num">${step.num}</span>` : "") + step.t;
   $("info").querySelector("p").innerHTML = step.d;
@@ -1603,7 +1617,11 @@ async function post(body) {
   return resp.json();
 }
 
-$("sync-select").onchange = () => { SYNC = $("sync-select").value; refreshRowCounts(); };
+$("sync-select").onchange = () => {
+  SYNC = $("sync-select").value;
+  $("info").style.display = "none";
+  refreshRowCounts();
+};
 $("change-select").onchange = () => {
   $("bulk-rows").style.display = $("change-select").value === "bulk_1m" ? "block" : "none";
 };
@@ -1698,28 +1716,44 @@ function subsHtml(subs) {
       return '<table class="rows-table"><thead><tr>' + t.columns.map((c) => `<th>${c}</th>`).join("") +
         "</tr></thead><tbody>" + t.rows.map((r) => "<tr>" + r.map((v) => `<td>${v}</td>`).join("") + "</tr>").join("") + "</tbody></table>";
     }
+    if (s.yaml !== undefined) {
+      return `<div class="sub mono yaml-code">${hljs.highlight(s.yaml, { language: "yaml", ignoreIllegals: true }).value}</div>`;
+    }
     return `<div class="sub${s.mono ? " mono" : ""}${s.strong ? " strong" : ""}">${s.text}</div>`;
   }).join("");
 }
 function card(headline, subs, ok) {
   return `<div class="card-head ${ok ? "ok" : "fail"}">${headline}</div>` + subsHtml(subs);
 }
+const escapeHtml = (value) => String(value).replace(/[&<>"']/g, (c) => ({
+  "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
+}[c]));
 const fmtN = (n) => Number(n).toLocaleString("en-US");
 
-async function inspect(btn, url, num = "3", format = null) {
+async function inspect(btn, url, num = "3", format = null, { passive = false, tall = false } = {}) {
   if (busy) return;
-  cancelTelemetrySession();
+  const requestSync = SYNC;
+  if (!passive) cancelTelemetrySession();
   lock(true);
   btn.classList.add("running");
-  showInfo({ num, t: btn.textContent.trim(), d: '<p class="hint">running…</p>' });
+  showInfo({ num, t: btn.textContent.trim(), d: '<p class="hint">running…</p>', tall });
   try {
     const d = await get(url).catch((e) => ({ error: e.message }));
+    if (requestSync !== SYNC) return;
     const body = format ? format(d) : '<pre style="font-size:11px;overflow:auto">' + JSON.stringify(d, null, 2) + "</pre>";
-    showInfo({ num, t: btn.textContent.trim(), d: body });
+    showInfo({ num, t: btn.textContent.trim(), d: body, tall });
   } finally {
     btn.classList.remove("running");
     lock(false);
   }
+}
+
+function formatYaml(d) {
+  if (d.error) return card("YAML fetch failed: " + escapeHtml(d.error), [], false);
+  return card("Exact configuration for " + escapeHtml(d.sync) + ":", [
+    { text: escapeHtml(d.path), mono: true, strong: true },
+    { yaml: d.yaml },
+  ], true);
 }
 
 function formatSchema(d) {
@@ -1850,6 +1884,7 @@ function formatDuckdb(d) {
   return card("DuckDB over Arrow Flight SQL — StarRocks " + d.version + ":", subs, true);
 }
 
+$("act-yaml").onclick = () => inspect($("act-yaml"), "/api/yaml/" + SYNC, null, formatYaml, { passive: true, tall: true });
 $("act-schema").onclick = () => inspect($("act-schema"), "/api/schema/" + SYNC, null, formatSchema);
 $("act-readers").onclick = () => inspect($("act-readers"), "/api/check/" + SYNC + "/readers", null, formatReaders);
 $("act-postgres").onclick = () => inspect($("act-postgres"), "/api/check/" + SYNC + "/postgres", null, formatPostgres);

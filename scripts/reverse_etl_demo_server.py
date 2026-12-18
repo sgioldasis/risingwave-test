@@ -10,6 +10,7 @@ localhost only.
   GET  /api/run/<run_id>    status and duration of a launched run
   GET  /api/run/<run_id>?telemetry=1&cursor=...   cursor-based batch/delivery events
   GET  /api/counts/<sync>    current source/target row counts for the table labels
+  GET  /api/yaml/<sync>      exact defs.yaml for the selected sync
   GET  /api/check/<sync>/delivery/<target>   independent target delivery evidence
   GET  /api/check/<sync>/readers | postgres | starrocks   (CDF syncs; starrocks = delta only)
   GET  /api/check/<sync>/federation   (delta only: StarRocks reading the source in place)
@@ -203,12 +204,24 @@ def gql(query: str, variables: dict | None = None, _retried: bool = False) -> di
         raise RuntimeError(f"Dagster GraphQL {e.code}: {body[:300]}") from e
 
 
+def _sync_defs_path(sync: str) -> Path:
+    if sync not in SYNCS:
+        raise ValueError("unknown sync")
+    return Path(__file__).resolve().parent.parent / "orchestration" / "defs" / f"reverse_etl_{sync}" / "defs.yaml"
+
+
+def yaml_info(sync: str) -> dict:
+    """The selected sync's exact, reviewed configuration file."""
+    path = _sync_defs_path(sync)
+    root = Path(__file__).resolve().parent.parent
+    return {"sync": sync, "path": path.relative_to(root).as_posix(), "yaml": path.read_text()}
+
+
 def _configured_targets(sync: str) -> list[str]:
     """The YAML's target selection, with the component's documented default."""
+    path = _sync_defs_path(sync)
     import yaml
 
-    root = Path(__file__).resolve().parent.parent
-    path = root / "orchestration" / "defs" / f"reverse_etl_{sync}" / "defs.yaml"
     document = yaml.safe_load(path.read_text()) or {}
     attributes = document.get("attributes") or {}
     selected = (attributes.get("targets") or {}).get("targets") or ["risingwave", "postgres"]
@@ -661,8 +674,7 @@ def run_status(run_id: str, telemetry_cursor: str | None = None, adopt: bool = F
 
 def _demo_sync_config(sync: str):
     """The real YAML composition, without building Dagster definitions."""
-    if sync not in SYNCS:
-        raise ValueError("unknown sync")
+    path = _sync_defs_path(sync)
     import yaml
 
     root = Path(__file__).resolve().parent.parent
@@ -672,7 +684,6 @@ def _demo_sync_config(sync: str):
         sys.path.insert(0, str(root))
     from orchestration.components.reverse_etl_cdf_demo import ReverseEtlCdfDemo
 
-    path = root / "orchestration" / "defs" / f"reverse_etl_{sync}" / "defs.yaml"
     document = yaml.safe_load(path.read_text()) or {}
     component = ReverseEtlCdfDemo.from_attributes_dict(attributes=document["attributes"])
     return component.to_config()
@@ -1371,6 +1382,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(200, check(market))
             if m := re.fullmatch(r"/api/counts/(\w+)", urllib.parse.urlparse(self.path).path):
                 return self._json(200, row_counts(m.group(1)))
+            if m := re.fullmatch(r"/api/yaml/(\w+)", urllib.parse.urlparse(self.path).path):
+                return self._json(200, yaml_info(m.group(1)))
             if m := re.fullmatch(r"/api/check/(\w+)/delivery/(postgres|risingwave|starrocks)", urllib.parse.urlparse(self.path).path):
                 return self._json(200, check_delivery(m.group(1), m.group(2)))
             if m := re.fullmatch(r"/api/check/(\w+)/(readers|postgres|starrocks|federation|flight|duckdb)", self.path):
@@ -1415,11 +1428,10 @@ class Handler(BaseHTTPRequestHandler):
 if __name__ == "__main__":
     # bin/3_run_reverse_etl_demo.sh prints the complete one-URL-per-line summary
     # before starting this supervised server; do not duplicate its demo/Dagster links.
-    class DualStackHTTPServer(ThreadingHTTPServer):
-        """Listens on both IPv6 and IPv4 loopback: browsers resolve `localhost` to
-        ::1 first on modern macOS, and the old IPv4-only bind refused them — Zen
-        showed "Unable to connect" while curl reached the server by silently
-        falling back to IPv4 (2026-12-12)."""
+    class LoopbackHTTPServer(ThreadingHTTPServer):
+        """Prefer IPv6 loopback because browsers resolve `localhost` to ::1 first
+        on modern macOS. The IPv4-only fallback below covers kernels without IPv6;
+        neither bind exposes the demo's raw configuration on other interfaces."""
 
         address_family = socket.AF_INET6
 
@@ -1427,11 +1439,11 @@ if __name__ == "__main__":
             try:
                 self.socket.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
             except OSError:
-                pass  # no dual-stack on this kernel: :: still serves IPv6 loopback
+                pass  # no dual-stack on this kernel: ::1 still serves IPv6 loopback
             super().server_bind()
 
     try:
-        server = DualStackHTTPServer(("::", PORT), Handler)
+        server = LoopbackHTTPServer(("::1", PORT), Handler)
     except OSError:
         server = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
     # daemon_threads: if the accept loop (main thread) dies for any reason, the

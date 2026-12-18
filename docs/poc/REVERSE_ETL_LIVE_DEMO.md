@@ -140,7 +140,12 @@ column drop in Databricks, steps 2–5 run the sync — one Dagster run, so they
 separately, on the named `reverse_etl_<sync>_sync_job` (in-process: no per-step subprocess re-imports, roughly
 4× faster than the old default; it runs the topic asset first, so a topic deleted on the staging cluster
 self-heals on the next sync — missing source/state tables still need a reset-and-set-up). Step 6 follows the
-independent target deliveries, while the inspect buttons only check Kafka Connect, RisingWave and Postgres.
+independent target deliveries, while the other Inspect buttons perform their named read-only checks. **Show YAML**
+displays the exact raw contents and repository-relative path of `orchestration/defs/reverse_etl_<sync>/defs.yaml`
+for the selected sync, preserving comments and indentation. Both viewers use locally vendored highlight.js for YAML
+syntax colors; 3D opens a nearly viewport-height panel, while 2D keeps the code full-length with horizontal overflow.
+It launches no run, resets no telemetry, and adds no operation-history or session-cost entry; changing the sync clears
+the 3D inspection panel so old YAML cannot remain visible.
 The Reset and set up button at the top launches **one** run,
 the `reverse_etl_<sync>_rebuild_job` (in-process): teardown → validate/reuse the Databricks tables → topic →
 target setup and `TRUNCATE` + final seed rows where the sync owns seed data → a forced current-version snapshot →

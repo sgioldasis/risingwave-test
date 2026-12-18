@@ -345,6 +345,59 @@ def test_target_selection_comes_from_the_real_yaml():
     assert server._configured_targets("avro") == ["risingwave", "postgres"]
 
 
+@pytest.mark.parametrize("sync", server.SYNCS)
+def test_yaml_info_returns_the_exact_selected_file(sync):
+    root = Path(server.__file__).resolve().parent.parent
+    relative = f"orchestration/defs/reverse_etl_{sync}/defs.yaml"
+    assert server.yaml_info(sync) == {
+        "sync": sync,
+        "path": relative,
+        "yaml": (root / relative).read_text(),
+    }
+
+
+@pytest.mark.parametrize(
+    "sync",
+    ["unknown", "../delta", "delta/../company", "delta%2F..%2Fcompany", "company_drt", "jobotron", "avro.yaml"],
+)
+def test_yaml_info_rejects_names_outside_the_allowlist_before_reading(monkeypatch, sync):
+    def unexpected_read(*args, **kwargs):
+        raise AssertionError("an unapproved YAML path was read")
+
+    monkeypatch.setattr(Path, "read_text", unexpected_read)
+    with pytest.raises(ValueError, match="unknown sync"):
+        server.yaml_info(sync)
+
+
+def test_yaml_info_propagates_read_failures(monkeypatch):
+    def unreadable(*args, **kwargs):
+        raise OSError("configuration unreadable")
+
+    monkeypatch.setattr(Path, "read_text", unreadable)
+    with pytest.raises(OSError, match="configuration unreadable"):
+        server.yaml_info("avro")
+
+
+def test_yaml_info_preserves_raw_blocks_without_run_or_config_side_effects(monkeypatch):
+    raw = "# literal <topic>-key & markup\nattributes:\n  seed_sql: |\n    INSERT INTO demo\n    VALUES (1);\n"
+    monkeypatch.setattr(Path, "read_text", lambda *args, **kwargs: raw)
+    history = [{"runId": "existing", "status": "SUCCESS"}]
+    active = {"existing": {"sync": "delta"}}
+    cost = {"runs": 1, "dbu": 0.25}
+    monkeypatch.setattr(server, "OPS_LOG", history)
+    monkeypatch.setattr(server, "_ACTIVE_RUNS", active)
+    monkeypatch.setattr(server, "SESSION_COST", cost)
+
+    def unexpected_side_effect(*args, **kwargs):
+        raise AssertionError("YAML viewing touched run or component state")
+
+    monkeypatch.setattr(server, "_demo_sync_config", unexpected_side_effect)
+    monkeypatch.setattr(server, "gql", unexpected_side_effect)
+    before = copy.deepcopy((history, active, cost))
+    assert server.yaml_info("avro")["yaml"] == raw
+    assert (history, active, cost) == before
+
+
 def test_row_counts_return_each_table_independently(monkeypatch):
     from tests.fakes import make_config
 

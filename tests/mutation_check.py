@@ -154,6 +154,12 @@ MUTATIONS = [
         '    if False:',
         "tests/test_demo_server.py",
     ),
+    # --- read-only reverse-ETL YAML inspection ---
+    Mutation(
+        "yaml", "YAML path allowlist disabled", "scripts/reverse_etl_demo_server.py",
+        "def _sync_defs_path(sync: str) -> Path:\n    if sync not in SYNCS:",
+        "def _sync_defs_path(sync: str) -> Path:\n    if False:", "tests/test_demo_server.py",
+    ),
     # --- batch-accurate reverse-ETL animation telemetry ---
     Mutation(
         "animation", "watermark-read boundary lost", f"{ASSETS}/reverse_etl_demo_hooks.py",

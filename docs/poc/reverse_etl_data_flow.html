@@ -9,6 +9,7 @@
   :root {
     --bg: #ffffff; --text: #1f1e1d; --muted: #5f5e5a; --line: #b4b2a9; --card: #f5f4ee; --card-border: #d3d1c7; --active: #ef9f27;
     --rows: #166534;
+    --yaml-key: #005cc5; --yaml-string: #116329; --yaml-number: #6f42c1; --yaml-literal: #9c4221; --yaml-comment: #6a737d;
     --coral-f: #faece7; --coral-s: #993c1d; --coral-t: #712b13; --coral-u: #993c1d;
     --purple-f: #eeedfe; --purple-s: #534ab7; --purple-t: #3c3489; --purple-u: #534ab7;
     --teal-f: #e1f5ee; --teal-s: #0f6e56; --teal-t: #085041; --teal-u: #0f6e56;
@@ -18,6 +19,7 @@
     :root {
       --bg: #1f1e1d; --text: #f1efe8; --muted: #b4b2a9; --line: #5f5e5a; --card: #2c2c2a; --card-border: #444441;
       --rows: #4ade80;
+      --yaml-key: #79c0ff; --yaml-string: #7ee787; --yaml-number: #d2a8ff; --yaml-literal: #ffa657; --yaml-comment: #8b949e;
       --coral-f: #712b13; --coral-s: #f0997b; --coral-t: #faece7; --coral-u: #f5c4b3;
       --purple-f: #3c3489; --purple-s: #afa9ec; --purple-t: #eeedfe; --purple-u: #cecbf6;
       --teal-f: #085041; --teal-s: #5dcaa5; --teal-t: #e1f5ee; --teal-u: #9fe1cb;
@@ -64,6 +66,13 @@
   .rentry .rsub { margin-top: 4px; overflow-wrap: anywhere; }
   .rentry .rsub.mono { font-family: ui-monospace, Menlo, monospace; font-size: 12.5px; color: var(--muted); white-space: pre-wrap; }
   .rentry .rsub.strong { color: var(--text); font-weight: 600; }
+  .rentry .rsub.yaml-code { padding: 12px; border: 0.5px solid var(--card-border); border-radius: 8px;
+    background: var(--card); white-space: pre; overflow-x: auto; overflow-wrap: normal; }
+  .yaml-code .hljs-attr { color: var(--yaml-key); }
+  .yaml-code .hljs-string { color: var(--yaml-string); }
+  .yaml-code .hljs-number { color: var(--yaml-number); }
+  .yaml-code .hljs-literal, .yaml-code .hljs-bullet { color: var(--yaml-literal); }
+  .yaml-code .hljs-comment { color: var(--yaml-comment); }
   .rentry .rtablewrap { margin-top: 6px; max-width: 100%; max-height: 340px; overflow: auto; border: 0.5px solid var(--card-border); border-radius: 8px; background: var(--card); }
   .rentry .rtable { border-collapse: collapse; font-family: ui-monospace, Menlo, monospace; font-size: 12px; white-space: nowrap; }
   .rentry .rtable th, .rentry .rtable td { padding: 4px 10px; text-align: left; border-bottom: 0.5px solid var(--card-border); }
@@ -201,6 +210,7 @@
     </div>
     <div class="sgroup">
       <div class="slabel">Inspect</div>
+      <button id="act-yaml">Show YAML</button>
       <button id="act-postgres">Show Postgres rows</button>
       <button id="act-schema">Schemas in Apicurio</button>
       <button id="act-readers">Check readers</button>
@@ -346,6 +356,8 @@ TBLPROPERTIES (
 </section>
 
 <script src="/js/reverse_etl_sync_telemetry.js"></script>
+<script src="/js/highlight.min.js"></script>
+<script src="/js/highlight.yaml.min.js"></script>
 <script>
 const S = [
   { num: '1', t: 'Rows change in Databricks', a: 'change', d: 'Each commit creates one new version of the Databricks table, however many rows it changes. Adding, renaming or dropping a column is a commit too. The source keeps Change Data Feed on: the delta sync reads the feed\'s changes with delta-rs over storage under a per-run vended credential (zero DBU, no storage identity), and the notebook comparison path reads the same function — nothing has to be precomputed.', n: ['src'], e: [] },
@@ -522,7 +534,8 @@ function say(text, url, state, r = $('result'), subs = null, entry = null) {
     }
     const d = document.createElement('div');
     d.className = 'rsub' + (s.mono ? ' mono' : '') + (s.strong ? ' strong' : '') + (s.cls ? ' ' + s.cls : '');
-    d.textContent = s.text;
+    if (s.yaml !== undefined) d.innerHTML = hljs.highlight(s.yaml, { language: 'yaml', ignoreIllegals: true }).value;
+    else d.textContent = s.text;
     e.append(d);
   }
   return e;
@@ -1084,6 +1097,21 @@ const syncRows = () => { $('bulk-rows').style.display = $('change-select').value
 $('change-select').onchange = syncRows; syncRows();
 
 $('act-sync').onclick = e => run('Sync', { action: 'sync' }, $('result'), SYNC_PLAN, e.currentTarget);
+
+$('act-yaml').onclick = async () => {
+  const sync = SYNC;
+  stop(); lock(true);
+  const entry = say('Loading ' + sync + ' YAML...', null, 'run');
+  try {
+    const d = await get('/api/yaml/' + sync);
+    say('YAML for ' + sync, null, 'ok', $('result'), [
+      { text: d.path, mono: true, strong: true },
+      { yaml: d.yaml, mono: true, cls: 'yaml-code' },
+    ], entry);
+  } catch (e) {
+    say('YAML fetch failed: ' + e.message, null, 'fail', $('result'), null, entry);
+  } finally { lock(false); }
+};
 
 $('act-schema').onclick = async () => {
   stop(); lock(true);
