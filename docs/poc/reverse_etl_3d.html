@@ -221,7 +221,7 @@
       <option value="add_column">add a column</option>
       <option value="rename_column">rename a column</option>
       <option value="drop_column">drop a column</option>
-      <option value="bulk_1m">bulk insert rows (delta)</option>
+      <option value="bulk_1m">bulk insert rows</option>
     </select>
     <input id="bulk-rows" type="number" min="1" max="10000000" step="1000" value="1000000" title="Total rows for the bulk insert (delta only)" style="display:none">
     <button id="act-change">Make change in Databricks</button>
@@ -1591,12 +1591,31 @@ async function post(body) {
     method: "POST", headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
   });
-  if (!resp.ok) throw new Error(`${resp.status} ${resp.statusText}`);
-  return resp.json();
+  // surface the helper's error message (a refused launch explains itself);
+  // the bare status text would read as a Dagster failure that never happened
+  const data = await resp.json().catch(() => null);
+  if (!resp.ok) throw new Error((data && data.error) || `${resp.status} ${resp.statusText}`);
+  return data;
 }
 
+// The source node's sub-label per sync, matching the 2D page's SOURCE_SUBTITLES:
+// delta reads plain Delta over vended credentials; the other four are UniForm
+// Delta tables read through the warehouse's table_changes.
+const SOURCE_SUBTITLES = {
+  avro: "Delta + Iceberg (UniForm)",
+  cdf: "Delta + Iceberg (UniForm)",
+  orders: "Delta + Iceberg (UniForm)",
+  delta: "Plain Delta · CDF (vended reads)",
+  company: "Delta + Iceberg (UniForm)",
+};
+function setSourceSubtitle(name) {
+  const el = nodes.src?.labelEl?.querySelector(".ts");
+  if (el) el.textContent = SOURCE_SUBTITLES[name] || "";
+}
+setSourceSubtitle(SYNC);
 $("sync-select").onchange = () => {
   SYNC = $("sync-select").value;
+  setSourceSubtitle(SYNC);
   $("reset-hint").textContent = SYNC === "company"
     ? "Keeps the external source table; rebuilds this sync's watermark, topic and selected targets. Other syncs are untouched."
     : "Drops and recreates this sync's source, topic and selected targets — other syncs' watermarks are untouched.";
@@ -1837,13 +1856,13 @@ function formatFlight(d) {
   const speedup = (sc.mysql_best_s / sc.flight_best_s).toFixed(1);
   const subs = [
     { text: "Same queries, two wire formats. MySQL converts every row on both ends of the socket; Arrow Flight SQL streams columnar record batches — the format DuckDB, pandas and pyarrow consume natively — with zero conversion. The client talks to the FE's Flight port (8010); the FE plans, the CN computes, and the batches are proxied back over gRPC." },
-    { text: "1) Full pull of the Databricks source, read in place through databricks_uc (" + fmtN(sc.rows) + " rows, streamed, best of " + sc.repetitions + "):", strong: true },
+    { text: "1) Full pull of the Databricks avro source (reverse_etl_avro_source — the UniForm sibling still in the databricks_uc catalog; the delta source left it and StarRocks cannot read it in place), read through UC (" + fmtN(sc.rows) + " rows, streamed, best of " + sc.repetitions + "):", strong: true },
     { table: { columns: ["protocol", "best", "throughput"], rows: [
       ["MySQL", sc.mysql_best_s + "s", fmtN(Math.round(sc.rows / sc.mysql_best_s)) + " rows/s"],
       ["Flight (Arrow)", sc.flight_best_s + "s", fmtN(Math.round(sc.rows / sc.flight_best_s)) + " rows/s"],
     ] } },
     ...(sc.rows < 10000 ? [{
-      text: "The Databricks source — read in place through databricks_uc — currently holds only " + fmtN(sc.rows) + " rows (a reset/rebuild seeds it with a handful), so this pull comparison measures per-query overhead, not throughput — 0.4x here is rounding noise on a tiny table, not a verdict. Grow the source first — make-change bulk_1m (rows ≈ 500000), no sync needed: this benchmark reads the source's storage in place, and StarRocks picks up the new files within ~5s. (A sync is only for the serving path — Kafka → RisingWave/Postgres.) Then re-run to see the real gap.",
+      text: "The avro source — read in place through databricks_uc — currently holds only " + fmtN(sc.rows) + " rows (a reset/rebuild seeds it with a handful), so this pull comparison measures per-query overhead, not throughput — " + speedup + "x here is rounding noise on a tiny table, not a verdict. To grow the table this benchmark reads, select the avro sync, then make-change bulk_1m (rows ≈ 500000) — no sync needed. UniForm publishes the new Iceberg metadata asynchronously (a moment after a million-row insert), and the benchmark's own REFRESH EXTERNAL TABLE picks it up. (A sync is only for the serving path — Kafka → RisingWave/Postgres.) Then re-run to see the real gap.",
     }] : [{
       text: speedup + "x faster — this is the workload Flight exists for: BI extracts, notebook pulls, DuckDB clients reading large result sets.", strong: true,
     }]),

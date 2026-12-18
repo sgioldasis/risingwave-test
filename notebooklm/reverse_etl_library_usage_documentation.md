@@ -1234,6 +1234,17 @@ of the proven size. The reset flow clears the table when the demo is done.
   Recovery discovers every configured target and reuses `_routine_load_ddl`;
   it no longer carries a Delta-only Avro copy. The optional `description`/`updated_at` MV-rewrite
   demo remains Delta-only; company has no synthetic rollup MV.
+- **The bulk generator serves every sourced sync** (2026-12-18): `bulk_1m` was delta-only by
+  guards, not by code — the generator already derived its key and value shapes from each sync's
+  `source_columns` (strings one distinct value per commit-chunk, timestamps `current_timestamp()`,
+  numerics a decimal literal). Both guards are gone, and a type guard now names column families it
+  cannot write (integer would truncate the decimal silently) instead of emitting broken SQL. The UI
+  option reads "bulk insert rows", the 3D source label is per-sync (delta: plain Delta with vended
+  reads; avro/cdf/orders/company: UniForm Delta), and 3D launch errors surface the helper's message
+  instead of the bare status text. The stale rid-identity comments in the four demo `defs.yaml`
+  files were corrected (rid retired 2026-12-12). Measured on the current `databricks_uc` path:
+  a 1M-row pull runs 3.10s over MySQL vs 0.70s over Flight (~4.4x; point lookups stay ~2.5x slower
+  on Flight) — see `docs/SR_POC_ARROW_FLIGHT_SQL_DEMO.md`.
 - **The StarRocks serving load pins offsets 0 on a fresh create** (2026-12-13): a
   fresh Routine Load without explicit offsets starts at the topic END, which can skip
   existing or future snapshot events depending on step order. With no old job to learn
@@ -2285,10 +2296,14 @@ land as drop + add — run one sync first so the state picks up the ids. Renamin
 `RENAME COLUMN value TO description`) also needs the sync's `source_columns`/seed in its `defs.yaml` renamed
 with it, since the change ops build their SQL from it.
 
-#### 5d. Bulk-load rows (delta sync)
+#### 5d. Bulk-load rows (every sync with source_columns)
 
-The page's change dropdown has "bulk insert rows (delta)" — selecting it reveals a **row-count input**
-(default 1,000,000), with the 3D rail's standard 5px spacing before **Make change in Databricks**. One click runs the make_change job, which executes **one INSERT statement per commit of at
+The page's change dropdown has "bulk insert rows" — selecting it reveals a **row-count input**
+(default 1,000,000), with the 3D rail's standard 5px spacing before **Make change in Databricks**. The
+generator derives its key and value shapes from the selected sync's own `source_columns`, so avro/cdf/orders/delta
+all take it (company has no make-change jobs — its external source is changed with SQL). A column family the
+generator cannot write (integer, boolean, date) is named in the error instead of emitted as broken SQL. One
+click runs the make_change job, which executes **one INSERT statement per commit of at
 most 100,000 rows** (so 1,000,000 rows = ten statements; each commit chains off the previous one's `max(id)` via
 a scalar subquery, so repeated loads append after the last bulk row and the op works on a fresh table too). The
 per-commit ceiling is the point: with `REVERSE_ETL_CDF_CHUNK_VERSIONS=1` the sync reads one commit per chunk, and

@@ -921,6 +921,17 @@ of the proven size. The reset flow clears the table when the demo is done.
   Recovery discovers every configured target and reuses `_routine_load_ddl`;
   it no longer carries a Delta-only Avro copy. The optional `description`/`updated_at` MV-rewrite
   demo remains Delta-only; company has no synthetic rollup MV.
+- **The bulk generator serves every sourced sync** (2026-12-18): `bulk_1m` was delta-only by
+  guards, not by code — the generator already derived its key and value shapes from each sync's
+  `source_columns` (strings one distinct value per commit-chunk, timestamps `current_timestamp()`,
+  numerics a decimal literal). Both guards are gone, and a type guard now names column families it
+  cannot write (integer would truncate the decimal silently) instead of emitting broken SQL. The UI
+  option reads "bulk insert rows", the 3D source label is per-sync (delta: plain Delta with vended
+  reads; avro/cdf/orders/company: UniForm Delta), and 3D launch errors surface the helper's message
+  instead of the bare status text. The stale rid-identity comments in the four demo `defs.yaml`
+  files were corrected (rid retired 2026-12-12). Measured on the current `databricks_uc` path:
+  a 1M-row pull runs 3.10s over MySQL vs 0.70s over Flight (~4.4x; point lookups stay ~2.5x slower
+  on Flight) — see `docs/SR_POC_ARROW_FLIGHT_SQL_DEMO.md`.
 - **The StarRocks serving load pins offsets 0 on a fresh create** (2026-12-13): a
   fresh Routine Load without explicit offsets starts at the topic END, which can skip
   existing or future snapshot events depending on step order. With no old job to learn

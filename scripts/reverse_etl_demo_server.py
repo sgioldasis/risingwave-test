@@ -255,8 +255,6 @@ def launch(
             raise ValueError("company's source is an existing table: change it with SQL in Databricks (no make-change jobs)")
         if change not in CHANGES:
             raise ValueError(f"change for {sync} must be one of {CHANGES}")
-        if change == "bulk_1m" and sync != "delta":
-            raise ValueError("bulk_1m is only available for the delta sync (its 1M-row load generator)")
         config: dict = {"change": change}
         if change == "bulk_1m":
             # Optional total row count for the bulk generator (default 1,000,000).

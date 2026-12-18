@@ -35,6 +35,11 @@ KEY = "id"
 BULK_COMMIT_ROWS = 100_000
 # Sanity cap for one demo bulk load.
 BULK_MAX_ROWS = 10_000_000
+# The bulk generator writes per-column values through _value: strings get the per-chunk
+# bulk-<version> form, timestamps current_timestamp(), and the numeric family a decimal
+# literal. An integer column would truncate the decimal silently, so anything outside
+# these families is named in the error instead of emitted as broken SQL.
+_BULK_VALUE_TYPES = {"STRING", "TIMESTAMP", "FLOAT", "DOUBLE", "DECIMAL"}
 
 
 class DemoChangeSkip(ValueError):
@@ -140,18 +145,21 @@ def change_statements(
             )
         return [f"ALTER TABLE {table} DROP COLUMN {demo_column[0]}"]
     if change == "bulk_1m":
-        # The delta sync's bulk load generator, parameterized by total rows
-        # (config.rows, default 1,000,000 -- the name bulk_1m is historical).
-        # Rows are split into commits of at most BULK_COMMIT_ROWS each: with
-        # REVERSE_ETL_CDF_CHUNK_VERSIONS=1 the sync reads one commit per chunk,
-        # so per-commit size (not the total) is what must stay ~<=100k. Each
-        # commit chains off the previous one's max(id) via a scalar subquery, so
-        # no pre-read is needed and repeated loads append after the last bulk
-        # row (the reset flow clears the table when the demo is done).
-        if cfg.sync_name != "reverse_etl_delta":
+        # The bulk load generator, parameterized by total rows (config.rows,
+        # default 1,000,000 -- the name bulk_1m is historical). Works for every
+        # sync with source_columns: the key and value shapes come from the sync's
+        # own columns. Rows are split into commits of at most BULK_COMMIT_ROWS
+        # each: with REVERSE_ETL_CDF_CHUNK_VERSIONS=1 the sync reads one commit
+        # per chunk, so per-commit size (not the total) is what must stay
+        # ~<=100k. Each commit chains off the previous one's max(id) via a
+        # scalar subquery, so no pre-read is needed and repeated loads append
+        # after the last bulk row (the reset flow clears the table when the
+        # demo is done).
+        unsupported = [f"{name} {sql_type}" for name, sql_type in columns if sql_type not in _BULK_VALUE_TYPES]
+        if unsupported:
             raise ValueError(
-                "bulk_1m is the delta sync's bulk load generator (id/description/updated_at); "
-                f"{cfg.sync_name} has a different schema — use the row-level ops"
+                "bulk_1m has no value generator for " + ", ".join(unsupported)
+                + " (supported: string, timestamp, float/double/decimal) — use the row-level ops"
             )
         if rows < 1 or rows > BULK_MAX_ROWS:
             raise ValueError(f"rows must be between 1 and {BULK_MAX_ROWS:,}, got {rows:,}")
@@ -163,10 +171,11 @@ def change_statements(
             values = ", ".join(
                 ["base + 1 + j"]
                 + [
-                    # One description per commit-chunk (constant across the
-                    # chunk's rows, distinct across chunks): the MV-rewrite
-                    # demo groups by description, so per-row names would make
-                    # every rollup group a single row.
+                    # One string value per commit-chunk (constant across the
+                    # chunk's rows, distinct across chunks): delta's MV-rewrite
+                    # demo groups by its string column, so per-row names would
+                    # make every rollup group a single row. Other syncs get the
+                    # same stable, dedupable strings.
                     f"'bulk-' || CAST(base + {chunk} AS STRING)" if sql_type == "STRING" else _value(sql_type)
                     for _, sql_type in columns
                 ]
@@ -194,7 +203,7 @@ def change_statements(
 def build_change_asset(cfg: ReverseEtlSyncConfig):
     @asset(
         name=f"{cfg.sync_name}_make_change",
-        description=f"Change {cfg.source_fqn}: insert/update/delete a row, add/rename/drop a column, or bulk-load 1,000,000 rows (delta sync). Not synced until {cfg.sync_asset} runs.",
+        description=f"Change {cfg.source_fqn}: insert/update/delete a row, add/rename/drop a column, or bulk-load rows (default 1,000,000). Not synced until {cfg.sync_asset} runs.",
     )
     def make_change(context: AssetExecutionContext, config: ChangeConfig):
         databricks = connections.databricks()

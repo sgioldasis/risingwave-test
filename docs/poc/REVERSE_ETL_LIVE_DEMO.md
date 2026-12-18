@@ -588,10 +588,14 @@ land as drop + add — run one sync first so the state picks up the ids. Renamin
 `RENAME COLUMN value TO description`) also needs the sync's `source_columns`/seed in its `defs.yaml` renamed
 with it, since the change ops build their SQL from it.
 
-## 5d. Bulk-load rows (delta sync)
+## 5d. Bulk-load rows (every sync with source_columns)
 
-The page's change dropdown has "bulk insert rows (delta)" — selecting it reveals a **row-count input**
-(default 1,000,000), with the 3D rail's standard 5px spacing before **Make change in Databricks**. One click runs the make_change job, which executes **one INSERT statement per commit of at
+The page's change dropdown has "bulk insert rows" — selecting it reveals a **row-count input**
+(default 1,000,000), with the 3D rail's standard 5px spacing before **Make change in Databricks**. The
+generator derives its key and value shapes from the selected sync's own `source_columns`, so avro/cdf/orders/delta
+all take it (company has no make-change jobs — its external source is changed with SQL). A column family the
+generator cannot write (integer, boolean, date) is named in the error instead of emitted as broken SQL. One
+click runs the make_change job, which executes **one INSERT statement per commit of at
 most 100,000 rows** (so 1,000,000 rows = ten statements; each commit chains off the previous one's `max(id)` via
 a scalar subquery, so repeated loads append after the last bulk row and the op works on a fresh table too). The
 per-commit ceiling is the point: with `REVERSE_ETL_CDF_CHUNK_VERSIONS=1` the sync reads one commit per chunk, and

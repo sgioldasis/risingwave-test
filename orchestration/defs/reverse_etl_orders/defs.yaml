@@ -39,8 +39,8 @@ attributes:
     # here.
     catalog: de_dev
     schema_name: sr_poc_vented_test2
-    # Column DDL the setup asset creates the source table with (the component adds
-    # the identity key `rid` itself -- the key everywhere downstream). Used only
+    # Column DDL the setup asset creates the source table with (the sync keys on
+    # the source's `id` -- the old rid identity key retired 2026-12-12). Used only
     # when the table has to be created; never applied to an existing table.
     source_columns:
       - "id BIGINT NOT NULL"

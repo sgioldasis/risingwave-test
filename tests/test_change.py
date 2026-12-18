@@ -118,9 +118,26 @@ class TestBulkLoad:
         with pytest.raises(ValueError, match="rows must be between"):
             change_statements(delta_cfg(), "bulk_1m", rows=rows)
 
-    def test_only_the_delta_sync_has_a_bulk_load(self, cfg):
-        with pytest.raises(ValueError, match="delta sync's bulk load generator"):
-            change_statements(cfg, "bulk_1m", rows=10)
+    def test_the_generator_works_for_every_sourced_sync_shape(self):
+        # avro/cdf (id + value + updated_at), orders (id + description + total
+        # + updated_at): the value shapes come from each sync's own columns, so
+        # the same generator covers all of them — no delta-only guard anymore.
+        avro = make_config(
+            source_columns=("id BIGINT", "value STRING", "updated_at TIMESTAMP"),
+            key_column="id", sync_name="reverse_etl_avro",
+        )
+        (statement,) = change_statements(avro, "bulk_1m", rows=10)
+        assert f"INSERT INTO {TABLE} (id, value, updated_at)" in statement
+        assert "'bulk-' || CAST(base + 10 AS STRING)" in statement
+        assert "current_timestamp()" in statement
+
+    def test_the_generator_names_columns_it_cannot_generate(self):
+        # _value emits a decimal literal for the numeric family; an integer
+        # column would truncate silently, so unsupported families are named
+        # instead of emitted as broken SQL.
+        typed = make_config(source_columns=("id BIGINT", "flag BOOLEAN"), key_column="id")
+        with pytest.raises(ValueError, match="no value generator for flag BOOLEAN"):
+            change_statements(typed, "bulk_1m", rows=10)
 
 
 def run_change(cfg, monkeypatch, resources, change, **options):

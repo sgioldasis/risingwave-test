@@ -82,7 +82,7 @@ orchestration/defs/reverse_etl_{avro,cdf,company,delta,orders}/defs.yaml
 | 33 | `orchestration/assets/databricks_cost_meter.py` | 48 | `b613810ae24f` |
 | 34 | `orchestration/assets/reverse_etl_initialized.py` | 193 | `89550998fd8e` |
 | 35 | `orchestration/assets/reverse_etl_reset.py` | 197 | `0a4fbf021ac5` |
-| 36 | `orchestration/assets/reverse_etl_change.py` | 264 | `c219dab5e9bf` |
+| 36 | `orchestration/assets/reverse_etl_change.py` | 273 | `c219dab5e9bf` |
 | 37 | `orchestration/assets/reverse_etl_risingwave_setup.py` | 366 | `a018a153bb5b` |
 | 38 | `orchestration/assets/reverse_etl_postgres_setup.py` | 110 | `44b4f082e955` |
 | 39 | `orchestration/assets/reverse_etl_debezium_sink.py` | 151 | `7ac076ff1d30` |
@@ -97,7 +97,7 @@ orchestration/defs/reverse_etl_{avro,cdf,company,delta,orders}/defs.yaml
 
 | # | Source file | Lines | SHA-256 (first 12) |
 |---:|---|---:|---|
-| 46 | `scripts/reverse_etl_demo_server.py` | 1464 | `7a6433bdf26a` |
+| 46 | `scripts/reverse_etl_demo_server.py` | 1462 | `7a6433bdf26a` |
 | 47 | `bin/3_run_reverse_etl_demo.sh` | 159 | `2ba46c820074` |
 | 48 | `bin/2_recover_demo_state.sh` | 571 | `c5f26ca9e65d` |
 | 49 | `bin/3_rebuild_reverse_etl.sh` | 106 | `e0c9fbca1250` |
@@ -326,7 +326,7 @@ ignore = ["E501"]
 
 ### 2. `orchestration/defs/reverse_etl_avro/defs.yaml`
 
-**Lines:** 72 · **SHA-256:** `49c1ce7253a0`
+**Lines:** 72 · **SHA-256:** `4a8bdaa4eb5f`
 
 ````yaml
 # The Avro trial: the same data as the cdf sync, with the messages in Avro (Confluent wire format,
@@ -375,8 +375,8 @@ attributes:
     # here.
     catalog: de_dev
     schema_name: sr_poc_vented_test2
-    # Column DDL the setup asset creates the source table with (the component adds
-    # the identity key `rid` itself -- the key everywhere downstream). Used only
+    # Column DDL the setup asset creates the source table with (the sync keys on
+    # the source's `id` -- the old rid identity key retired 2026-12-12). Used only
     # when the table has to be created; never applied to an existing table.
     source_columns:
       - "id BIGINT NOT NULL"
@@ -405,7 +405,7 @@ attributes:
 
 ### 3. `orchestration/defs/reverse_etl_cdf/defs.yaml`
 
-**Lines:** 65 · **SHA-256:** `0b3e4cbba7e7`
+**Lines:** 65 · **SHA-256:** `86d5b4427118`
 
 ````yaml
 # The demo sync. Every name is derived from `name`: reverse_etl_cdf_source,
@@ -447,8 +447,8 @@ attributes:
     # here.
     catalog: de_dev
     schema_name: sr_poc_vented_test2
-    # Column DDL the setup asset creates the source table with (the component adds
-    # the identity key `rid` itself -- the key everywhere downstream). Used only
+    # Column DDL the setup asset creates the source table with (the sync keys on
+    # the source's `id` -- the old rid identity key retired 2026-12-12). Used only
     # when the table has to be created; never applied to an existing table.
     source_columns:
       - "id BIGINT NOT NULL"
@@ -524,7 +524,7 @@ attributes:
 
 ### 5. `orchestration/defs/reverse_etl_delta/defs.yaml`
 
-**Lines:** 100 · **SHA-256:** `50114b71bf14`
+**Lines:** 100 · **SHA-256:** `baf8a637b8ba`
 
 ````yaml
 # The zero-DBU, no-storage-identity trial: the same pipeline and data as the avro
@@ -595,8 +595,8 @@ attributes:
     # here.
     catalog: de_dev
     schema_name: sr_poc_vented_test2
-    # Column DDL the setup asset creates the source table with (the component adds
-    # the identity key `rid` itself -- the key everywhere downstream). Used only
+    # Column DDL the setup asset creates the source table with (the sync keys on
+    # the source's `id` -- the old rid identity key retired 2026-12-12). Used only
     # when the table has to be created; never applied to an existing table.
     source_columns:
       - "id BIGINT NOT NULL"
@@ -631,7 +631,7 @@ attributes:
 
 ### 6. `orchestration/defs/reverse_etl_orders/defs.yaml`
 
-**Lines:** 68 · **SHA-256:** `20ac171feee4`
+**Lines:** 68 · **SHA-256:** `ffc41638369f`
 
 ````yaml
 # The orders-shaped sync: the same pipeline as cdf, with a different table shape
@@ -675,8 +675,8 @@ attributes:
     # here.
     catalog: de_dev
     schema_name: sr_poc_vented_test2
-    # Column DDL the setup asset creates the source table with (the component adds
-    # the identity key `rid` itself -- the key everywhere downstream). Used only
+    # Column DDL the setup asset creates the source table with (the sync keys on
+    # the source's `id` -- the old rid identity key retired 2026-12-12). Used only
     # when the table has to be created; never applied to an existing table.
     source_columns:
       - "id BIGINT NOT NULL"
@@ -9585,7 +9585,7 @@ def build_reset_asset(cfg: ReverseEtlSyncConfig):
 
 ### 36. `orchestration/assets/reverse_etl_change.py`
 
-**Lines:** 264 · **SHA-256:** `c219dab5e9bf`
+**Lines:** 273 · **SHA-256:** `2b13b5494100`
 
 ````python
 """One demo change (insert, update, delete, add, rename or drop a column) against a reverse-ETL sync's source table.
@@ -9625,6 +9625,11 @@ KEY = "id"
 BULK_COMMIT_ROWS = 100_000
 # Sanity cap for one demo bulk load.
 BULK_MAX_ROWS = 10_000_000
+# The bulk generator writes per-column values through _value: strings get the per-chunk
+# bulk-<version> form, timestamps current_timestamp(), and the numeric family a decimal
+# literal. An integer column would truncate the decimal silently, so anything outside
+# these families is named in the error instead of emitted as broken SQL.
+_BULK_VALUE_TYPES = {"STRING", "TIMESTAMP", "FLOAT", "DOUBLE", "DECIMAL"}
 
 
 class DemoChangeSkip(ValueError):
@@ -9730,18 +9735,21 @@ def change_statements(
             )
         return [f"ALTER TABLE {table} DROP COLUMN {demo_column[0]}"]
     if change == "bulk_1m":
-        # The delta sync's bulk load generator, parameterized by total rows
-        # (config.rows, default 1,000,000 -- the name bulk_1m is historical).
-        # Rows are split into commits of at most BULK_COMMIT_ROWS each: with
-        # REVERSE_ETL_CDF_CHUNK_VERSIONS=1 the sync reads one commit per chunk,
-        # so per-commit size (not the total) is what must stay ~<=100k. Each
-        # commit chains off the previous one's max(id) via a scalar subquery, so
-        # no pre-read is needed and repeated loads append after the last bulk
-        # row (the reset flow clears the table when the demo is done).
-        if cfg.sync_name != "reverse_etl_delta":
+        # The bulk load generator, parameterized by total rows (config.rows,
+        # default 1,000,000 -- the name bulk_1m is historical). Works for every
+        # sync with source_columns: the key and value shapes come from the sync's
+        # own columns. Rows are split into commits of at most BULK_COMMIT_ROWS
+        # each: with REVERSE_ETL_CDF_CHUNK_VERSIONS=1 the sync reads one commit
+        # per chunk, so per-commit size (not the total) is what must stay
+        # ~<=100k. Each commit chains off the previous one's max(id) via a
+        # scalar subquery, so no pre-read is needed and repeated loads append
+        # after the last bulk row (the reset flow clears the table when the
+        # demo is done).
+        unsupported = [f"{name} {sql_type}" for name, sql_type in columns if sql_type not in _BULK_VALUE_TYPES]
+        if unsupported:
             raise ValueError(
-                "bulk_1m is the delta sync's bulk load generator (id/description/updated_at); "
-                f"{cfg.sync_name} has a different schema — use the row-level ops"
+                "bulk_1m has no value generator for " + ", ".join(unsupported)
+                + " (supported: string, timestamp, float/double/decimal) — use the row-level ops"
             )
         if rows < 1 or rows > BULK_MAX_ROWS:
             raise ValueError(f"rows must be between 1 and {BULK_MAX_ROWS:,}, got {rows:,}")
@@ -9753,10 +9761,11 @@ def change_statements(
             values = ", ".join(
                 ["base + 1 + j"]
                 + [
-                    # One description per commit-chunk (constant across the
-                    # chunk's rows, distinct across chunks): the MV-rewrite
-                    # demo groups by description, so per-row names would make
-                    # every rollup group a single row.
+                    # One string value per commit-chunk (constant across the
+                    # chunk's rows, distinct across chunks): delta's MV-rewrite
+                    # demo groups by its string column, so per-row names would
+                    # make every rollup group a single row. Other syncs get the
+                    # same stable, dedupable strings.
                     f"'bulk-' || CAST(base + {chunk} AS STRING)" if sql_type == "STRING" else _value(sql_type)
                     for _, sql_type in columns
                 ]
@@ -9784,7 +9793,7 @@ def change_statements(
 def build_change_asset(cfg: ReverseEtlSyncConfig):
     @asset(
         name=f"{cfg.sync_name}_make_change",
-        description=f"Change {cfg.source_fqn}: insert/update/delete a row, add/rename/drop a column, or bulk-load 1,000,000 rows (delta sync). Not synced until {cfg.sync_asset} runs.",
+        description=f"Change {cfg.source_fqn}: insert/update/delete a row, add/rename/drop a column, or bulk-load rows (default 1,000,000). Not synced until {cfg.sync_asset} runs.",
     )
     def make_change(context: AssetExecutionContext, config: ChangeConfig):
         databricks = connections.databricks()
@@ -11933,7 +11942,7 @@ The UI and shell entry points, warm interactive launch path, container runtime c
 
 ### 46. `scripts/reverse_etl_demo_server.py`
 
-**Lines:** 1464 · **SHA-256:** `7a6433bdf26a`
+**Lines:** 1462 · **SHA-256:** `7769c9101f91`
 
 ````python
 """Helper for the reverse-ETL animation (docs/poc/reverse_etl_data_flow.html) and the
@@ -12193,8 +12202,6 @@ def launch(
             raise ValueError("company's source is an existing table: change it with SQL in Databricks (no make-change jobs)")
         if change not in CHANGES:
             raise ValueError(f"change for {sync} must be one of {CHANGES}")
-        if change == "bulk_1m" and sync != "delta":
-            raise ValueError("bulk_1m is only available for the delta sync (its 1M-row load generator)")
         config: dict = {"change": change}
         if change == "bulk_1m":
             # Optional total row count for the bulk generator (default 1,000,000).

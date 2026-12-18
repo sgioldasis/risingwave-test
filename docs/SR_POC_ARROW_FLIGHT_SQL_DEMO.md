@@ -23,6 +23,13 @@ point lookups passed through ADBC Flight SQL. The historical large-pull benchmar
 below remains the performance baseline; the two-row upgrade smoke test is not a
 comparable throughput measurement.
 
+**Current-path baseline (2026-12-18, FE/CN 4.2.0, `databricks_uc`):** full pull of the
+**1,000,002-row** avro source (volume loaded with the demo UI's bulk insert — `bulk_1m`
+now works for every sync with `source_columns`): **MySQL 3.10s vs Flight 0.70s — ~4.4x**
+(1.4M rows/s at best). Point lookups: MySQL 4.00 ms vs Flight 10.08 ms (~2.5x slower).
+This is the measured baseline for today's `databricks_uc` read path; the ~10x below rode
+the retired HMS federation catalog and is order-of-magnitude context only.
+
 ## The setup (what makes it work on this stack)
 
 Three config pieces, all in the entrypoint scripts (idempotent append-on-start
