@@ -181,9 +181,12 @@ Zero-event runs produce no source, Kafka, or target data motion (the real state 
 reduced-motion mode keeps the same compact textual evidence without travelers. While the source and Kafka nodes show
 `working`, those edges also emit continuously to show ongoing activity; that emission stops at Kafka delivery
 confirmation or run completion. Seeded reset/setup runs mark the Databricks source working immediately; seed completion
-refreshes its count before `source_read`. The untouched company source stays inactive. Target edges flow while readers are working,
-including when intermediate counts change, and stop independently when their verified done count arrives; other readers continue
-until their own completion. If a fresher mismatch returns a target to working, its dots resume. Continuous activity is distinct from the exact observed-batch counts in the text.
+refreshes its count before `source_read`. Company also shows its source working during setup validation and snapshot
+production, while the reset copy makes clear that the external table is preserved. Target edges flow while readers are working,
+including when intermediate counts change, and continuous emission stops independently when their verified done count arrives;
+other readers continue until their own completion. Every newly delivered target also emits one finite burst, even when its first
+observation is already delivered (the usual fast Postgres case), and that burst finishes naturally instead of being deleted.
+If a fresher mismatch returns a target to working, its dots resume. Continuous activity is distinct from the exact observed-batch counts in the text.
 
 State → sync animates with finite travelers from the accepted sync launch through Dagster startup/active polling;
 the hook's watermark-read event marks the completed startup lookup. Source → sync follows on the separate source-read
@@ -214,7 +217,10 @@ The labels are deliberate:
   labels persist through badge cleanup and working states. Done badges stay count-free; source counts refresh after successful, non-skipped Databricks changes. RisingWave uses
   the same source/target count comparison. Setup/rebuild retains the stronger initialization gate: it checks the
   expected fresh snapshot, JDBC lag, and Routine Load progress, so its `Initialization verified` event remains final
-  for that run and can confirm every selected target.
+  for that run and can confirm every selected target. A preserved-watermark company rebuild can produce a forced snapshot
+  without changing the source version, so `after_delivery` does not run and no Kafka-flush event is emitted. Initialization
+  then supplies the terminal delivery evidence: Source and Kafka settle to done instead of staying `working`, and the history
+  says `Initialization verified` rather than claiming a Kafka confirmation that did not occur.
 
 Refreshing adopts the current cursor without replaying old motion and labels the skipped earlier history in the
 operation card. A new run or reset/rebuild cancels the previous

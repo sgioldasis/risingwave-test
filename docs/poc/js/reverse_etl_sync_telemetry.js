@@ -92,6 +92,7 @@
     const batches = new Map();
     const targets = new Map();
     let kafka = null;
+    let initialization = null;
     let sourceRows = null;
     let adopted = false;
 
@@ -118,6 +119,7 @@
         parts.push(`${countLabel(ordered.length, "batch")} · ${countLabel(totalEvents(), "event")} · latest ${versionLabel(ordered[ordered.length - 1])}`);
       }
       if (kafka) parts.push("Kafka confirmed");
+      else if (initialization) parts.push("Initialization verified");
       const shortNames = { postgres: "PG", risingwave: "RW", starrocks: "SR" };
       for (const [name, observation] of targets) {
         const state = String(observation.state || "unknown").replaceAll("_", " ");
@@ -131,6 +133,7 @@
         batches.clear();
         targets.clear();
         kafka = null;
+        initialization = null;
         sourceRows = null;
         adopted = false;
       },
@@ -157,6 +160,10 @@
       getTarget(name) { return targets.get(name) || null; },
       getSourceRows() { return sourceRows; },
       applyInitialization(event, onTarget) {
+        // A preserved-watermark rebuild can skip after_delivery when its forced
+        // snapshot has the same version as the watermark. Initialization is the
+        // stronger terminal proof: every selected target matched the snapshot.
+        initialization = { ...event };
         for (const [name, rows] of Object.entries(event.target_rows || {})) {
           const observation = {
             state: "delivered",
@@ -174,7 +181,7 @@
       },
       totalEvents,
       targetsSettled,
-      hasDelivery() { return Boolean(kafka); },
+      hasDelivery() { return Boolean(kafka || initialization); },
       summary,
     };
   }

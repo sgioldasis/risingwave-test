@@ -730,13 +730,6 @@ function syncTargetFlows() {
     if (SYNC_ENCODING[SYNC] === 'avro' && TARGET_REGISTRY_EDGES[name]) edges.push(TARGET_REGISTRY_EDGES[name]);
     const stopped = targetMotionStopped.has(name);
     workingFlow(edges, !settled && !stopped && ['catching_up', 'delivered'].includes(observation?.state));
-    if (stopped) {
-      for (const traveler of [...activeTravelers]) {
-        if (!edges.includes(traveler.dataset.edge)) continue;
-        traveler.remove();
-        activeTravelers.delete(traveler);
-      }
-    }
   }
 }
 
@@ -830,7 +823,9 @@ function applyTargetObservation(generation, name, observation, previousObservati
     const edges = [...(TARGET_EDGES[name] || [])];
     if (SYNC_ENCODING[SYNC] === 'avro' && TARGET_REGISTRY_EDGES[name]) edges.push(TARGET_REGISTRY_EDGES[name]);
     showDeliveryCard(generation);
-    if (!targetMotionStopped.has(name)) spawnTravelers(edges);
+    // Stop continuous flow, but let the delivered observation's finite burst finish.
+    // This also covers targets whose FIRST observation is already delivered (fast Postgres).
+    spawnTravelers(edges);
   }
 }
 
@@ -857,7 +852,7 @@ async function run(label, body, out = $('result'), plan = null, btn = null) {
   else if (body.action === 'change') showObservedStep(0);
   clearTimeout(badgeTimer); clearInterval(phaseTimer); stagesClear();
   stagesRun(plan?.phases?.[0]?.nodes || [], 'pending');
-  if (['setup', 'rebuild'].includes(body.action) && !CHANGELESS_SYNCS.has(SYNC)) stagesRun(['src'], 'running', true);
+  if (['setup', 'rebuild'].includes(body.action)) stagesRun(['src'], 'running', true);
   if (btn) btn.classList.add('running');
   const phases = plan ? plan.phases : null;
   let idx = -1;

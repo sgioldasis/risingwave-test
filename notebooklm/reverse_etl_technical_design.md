@@ -890,6 +890,15 @@ of the proven size. The reset flow clears the table when the demo is done.
   lowering the 12s Kafka timeout was measured to have no startup benefit).
   A wrong count or stuck consumer times out instead of letting the
   startup script announce an empty demo.
+- **Animation completion uses terminal delivery evidence correctly** (2026-12-18): a
+  preserved-watermark company rebuild can emit a forced snapshot without advancing the source
+  version, so the library skips `after_delivery` and no Kafka-flush event exists. The stronger
+  `Initialization verified` event now satisfies the UI's delivery gate, settles Source/Kafka to
+  done, and appears under its own name rather than being mislabeled Kafka confirmation. Company
+  shows its source working during setup even though the reset preserves it. Target delivery also
+  emits one finite burst when first observed as delivered—previously fast Postgres was marked
+  stopped before its burst and its particles were deleted. Continuous emission still stops, repeated
+  delivered polls do not duplicate bursts, and in-flight particles finish naturally in both 2D and 3D.
 - **StarRocks Routine Load accepts both demo encodings** (2026-12-18): Avro keeps
   `$.after` / `$.before` / `$.op` and epoch-microsecond timestamps. Connect JSON nests the
   envelope under `payload`, uses no registry, parses six-digit ISO timestamps with

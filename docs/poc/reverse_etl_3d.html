@@ -1216,11 +1216,6 @@ function syncTargetEmission() {
       edgeEmission[edge] = active ? 26 : 0;
       if (stopped) emitCarry[edge] = 0;
     }
-    if (stopped) {
-      for (const p of pState) {
-        if (edges.includes(p.edge)) { p.edge = -1; p.delay = 0; }
-      }
-    }
   }
 }
 
@@ -1276,7 +1271,9 @@ function applyTargetObservation(generation, name, observation, previousObservati
     const edges = [...(TARGET_EDGES[name] || [])];
     if (["avro", "delta"].includes(SYNC) && TARGET_REGISTRY_EDGES[name]) edges.push(TARGET_REGISTRY_EDGES[name]);
     showDeliveryCard(generation);
-    if (!targetMotionStopped.has(name)) spawnObservedTravelers(edges);
+    // Stop continuous emission, but let the delivered observation's finite burst finish.
+    // This also covers targets whose FIRST observation is already delivered (fast Postgres).
+    spawnObservedTravelers(edges);
   }
 }
 
@@ -1367,7 +1364,7 @@ function run(label, body, plan, btn, adopt = null) {
   downTimers = [];
   stagesClear();
   stagesRun(plan?.phases?.[0]?.nodes || [], "pending");
-  if (["setup", "rebuild"].includes(action) && SYNC !== "company") stagesRun(["src"], "running");
+  if (["setup", "rebuild"].includes(action)) stagesRun(["src"], "running");
   if (btn) btn.classList.add("running");
   const phases = plan ? plan.phases : null;
   let idx = -1;
@@ -1663,7 +1660,7 @@ async function runRebuildChain(actions, adopt = null) {
       cancelTelemetrySession();
       const generation = telemetryGeneration;
       telemetryView.reset();
-      if (SYNC !== "company") stagesRun(["src"], "running");
+      stagesRun(["src"], "running");
       live.begin(action === "rebuild" ? "Reset and set up" : `Reset and set up · ${action}`, "");
       let started;
       if (i === 0 && adopt) {
