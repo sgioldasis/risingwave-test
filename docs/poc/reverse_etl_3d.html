@@ -229,7 +229,7 @@
   </div>
   <div class="sgroup">
     <div class="slabel">Pipeline</div>
-    <button id="act-sync">Run sync (steps 2 – 6)</button>
+    <button id="act-sync">Run sync (steps 2 – 5)</button>
     <p class="hint" id="sync-hint">Reads the new commits and fans them out to this sync's selected targets.</p>
   </div>
   <div class="sgroup">
@@ -316,10 +316,9 @@ const EDGES = {
 const STEPS = [
   { num: "1", t: "Rows change in Databricks", node: "src", d: "Each commit creates one new version of the Databricks table, however many rows it changes. Adding, renaming or dropping a column is a commit too. The source keeps Change Data Feed on: the delta sync reads the feed&#39;s changes with delta-rs over storage under a per-run vended credential (zero DBU, no storage identity), and the notebook comparison path reads the same function — nothing has to be precomputed." },
   { num: "2", t: "The sync reads the watermark", node: "state", d: "The sync is always triggered from Dagster, but the processing can run in Dagster (as an asset) or in Databricks (as a notebook, started by a Dagster job). The steps are the same. It asks the state table which table version was already synced — every demo sync keeps its watermark in a UC Iceberg table (one per sync, sr_poc_vented_test2.reverse_etl_&lt;label&gt;_state) read and written with pyiceberg through UC&#39;s Iceberg REST catalog with vended credentials; the library also ships a Postgres backend for deployments that prefer it. On the first run that is empty." },
-  { num: "3", t: "The sync reads the changes", node: "src", d: "The sync reads the Change Data Feed since the watermark. The delta sync reads it with delta-rs over storage under a per-run vended credential (UC&#39;s temporary table credentials — a user-delegation SAS scoped to the table&#39;s own path): the change feed is reconstructed by diffing per-version snapshots, the same thing Spark&#39;s readChangeFeed does internally — zero DBU, no storage identity, and a schema change inside the window is handled per version, so renames stay renames. The UniForm syncs read the same rows through the SQL warehouse&#39;s table_changes() instead — they must (delta-rs cannot read a catalogManaged table), and their warehouse cost is the price of StarRocks reading them in place. An update arrives as pre- and post-images and the sync joins them into one event with before, after and op; deletes arrive as tombstones. A read that fails fails the whole run — the watermark does not move, and the next run replays." },
-  { num: "4", t: "Schemas go to Registry. Events go to Kafka", node: "kafka", d: "For Avro syncs, both key and value schemas are checked against the registry before any message uses them. The sync then produces one Debezium-formatted Avro message per change — before, after, op and source — carrying only a schema id. The observed batch animates these paths together." },
-  { num: "5", t: "The watermark moves", node: "state", d: "Only after the messages are produced does the sync append the new version to its UC Iceberg state table (the library&#39;s postgres backend writes a plain INSERT instead) — no Databricks compute either way. The next run starts after it." },
-  { num: "6", t: "Three readers deliver to the targets", node: "connect", d: "Kafka Connect upserts or deletes in Postgres through its Debezium JDBC sink. RisingWave and StarRocks consume the same topic independently and apply each change to their own tables. Avro readers fetch the schema from the registry; JSON readers use the embedded schema. Each target animates from its own delivery observations and appears done only when its checks pass and its row count matches Databricks." },
+  { num: "3", t: "The sync reads the changes", node: "src", d: "The sync reads the Change Data Feed since the watermark. Reset and set up instead reads the current table snapshot as inserts, without replaying historical CDF. The delta sync reads it with delta-rs over storage under a per-run vended credential (UC&#39;s temporary table credentials — a user-delegation SAS scoped to the table&#39;s own path): the change feed is reconstructed by diffing per-version snapshots, the same thing Spark&#39;s readChangeFeed does internally — zero DBU, no storage identity, and a schema change inside the window is handled per version, so renames stay renames. The UniForm syncs read the same rows through the SQL warehouse&#39;s table_changes() instead — they must (delta-rs cannot read a catalogManaged table), and their warehouse cost is the price of StarRocks reading them in place. An update arrives as pre- and post-images and the sync joins them into one event with before, after and op; deletes arrive as tombstones. A read that fails fails the whole run — the watermark does not move, and the next run replays." },
+  { num: "4", t: "Events go to Kafka; readers deliver independently", node: "kafka", d: "Each change becomes a Debezium event in Kafka. Avro syncs register key/value schemas first; JSON syncs carry embedded schemas. Kafka Connect, RisingWave and StarRocks consume the topic independently while production continues. Kafka confirmation and target delivery are separate: each reader appears done only after its own checks pass and its row count matches Databricks." },
+  { num: "5", t: "The watermark moves", node: "state", d: "Only after the messages are produced does the sync append the new version to its UC Iceberg state table (the library&#39;s postgres backend writes a plain INSERT instead) — no Databricks compute either way. The next run starts after it. If a forced snapshot leaves the watermark at the same source version, this step is skipped." },
 ];
 
 // The run narration: the same phases the 2D page walks, mapped to nodes + edges.
@@ -332,7 +331,6 @@ const SYNC_PLAN = {
   loopFrom: 1,
   doneWalk: [
     { step: 4, nodes: ["sync", "state"], edges: ["e8"], card: "5" },
-    { step: 5, nodes: ["kafka", "reg", "connect", "pg", "rw", "sr"], edges: ["e5", "e6", "e7", "e9", "e10", "e11", "e12"], card: "6" },
   ],
   doneNodes: ["sync", "connect", "pg", "rw", "sr"],
   failStep: 4,
@@ -891,8 +889,8 @@ function showInfo(step) {
   if (step?.num === "4" && !["avro", "delta"].includes(SYNC)) {
     step = {
       ...step,
-      t: "Events go to Kafka — no registry",
-      d: "The sync produces one Debezium-formatted JSON message per change, with the schema embedded in every message. This sync never touches the registry.",
+      t: "Events go to Kafka; readers deliver independently",
+      d: "Each change becomes one Debezium-formatted JSON message with its schema embedded—no registry. Kafka Connect, RisingWave and StarRocks consume the topic independently while production continues. Kafka confirmation and target delivery are separate: each reader appears done only after its own checks pass and its row count matches Databricks.",
     };
   }
   $("info").classList.toggle("tall", Boolean(step.tall));
@@ -1178,11 +1176,7 @@ async function refreshRowCounts() {
 }
 let telemetryGeneration = 0;
 let cancelTargetWatch = null;
-const WATERMARK_CARD_MS = 2400;
-const DELIVERY_CARD_MS = 2400;
-let watermarkCardShown = false;
-let watermarkCardUntil = 0;
-let deliveryCardTimer = null;
+const TERMINAL_CARD_MS = 2400;
 let infoCloseTimer = null;
 
 function syncOperationNote() {
@@ -1194,12 +1188,8 @@ function cancelTelemetrySession() {
   targetMotionStopped.clear();
   if (cancelTargetWatch) cancelTargetWatch();
   cancelTargetWatch = null;
-  clearTimeout(deliveryCardTimer);
   clearTimeout(infoCloseTimer);
-  deliveryCardTimer = null;
   infoCloseTimer = null;
-  watermarkCardShown = false;
-  watermarkCardUntil = 0;
   for (const p of pState) { p.edge = -1; p.delay = 0; }
   for (const edge of Object.keys(edgeEmission)) edgeEmission[edge] = 0;
 }
@@ -1211,7 +1201,7 @@ function syncTargetEmission() {
     const edges = [...(TARGET_EDGES[name] || [])];
     if (["avro", "delta"].includes(SYNC) && TARGET_REGISTRY_EDGES[name]) edges.push(TARGET_REGISTRY_EDGES[name]);
     const stopped = targetMotionStopped.has(name);
-    const active = !settled && !stopped && !reducedMotion && ["catching_up", "delivered"].includes(observation?.state);
+    const active = !settled && !stopped && !reducedMotion && ["checking", "catching_up", "delivered"].includes(observation?.state);
     for (const edge of edges) {
       edgeEmission[edge] = active ? 26 : 0;
       if (stopped) emitCarry[edge] = 0;
@@ -1227,24 +1217,15 @@ function spawnObservedTravelers(edges) {
   }
 }
 
-function showDeliveryAndClose(generation) {
+function showTerminalAndClose(generation, num) {
   if (generation !== telemetryGeneration) return;
-  showStep("6");
+  showStep(num);
   clearTimeout(infoCloseTimer);
   infoCloseTimer = setTimeout(() => {
     if (generation !== telemetryGeneration) return;
     const box = $("info");
-    if (box.querySelector("h2 .num")?.textContent === "6") box.style.display = "none";
-  }, DELIVERY_CARD_MS);
-}
-
-function showDeliveryCard(generation) {
-  if (generation !== telemetryGeneration || !watermarkCardShown) return;
-  clearTimeout(deliveryCardTimer);
-  const delay = Math.max(0, watermarkCardUntil - Date.now());
-  if (delay > 0) {
-    deliveryCardTimer = setTimeout(() => showDeliveryAndClose(generation), delay);
-  } else showDeliveryAndClose(generation);
+    if (box.querySelector("h2 .num")?.textContent === num) box.style.display = "none";
+  }, TERMINAL_CARD_MS);
 }
 
 function applyTargetObservation(generation, name, observation, previousObservation = null) {
@@ -1270,7 +1251,6 @@ function applyTargetObservation(generation, name, observation, previousObservati
   if (observation.state === "delivered" && previous?.state !== "delivered") {
     const edges = [...(TARGET_EDGES[name] || [])];
     if (["avro", "delta"].includes(SYNC) && TARGET_REGISTRY_EDGES[name]) edges.push(TARGET_REGISTRY_EDGES[name]);
-    showDeliveryCard(generation);
     // Stop continuous emission, but let the delivered observation's finite burst finish.
     // This also covers targets whose FIRST observation is already delivered (fast Postgres).
     spawnObservedTravelers(edges);
@@ -1281,6 +1261,7 @@ function startTargetWatch(status, runId, generation) {
   if (cancelTargetWatch || !telemetryView.totalEvents() || !status.sync) return;
   const targets = status.targets || [];
   telemetryView.beginTargets(targets);
+  syncTargetEmission();
   syncOperationNote();
   cancelTargetWatch = ReverseEtlTelemetry.watchTargets({
     runId, sync: status.sync, targets,
@@ -1539,12 +1520,12 @@ function run(label, body, plan, btn, adopt = null) {
         lock(false);
         if (batchDriven) {
           if (ok && telemetryView.hasDelivery()) {
-            watermarkCardShown = true;
-            watermarkCardUntil = Date.now() + WATERMARK_CARD_MS;
-            showStep("5");
-            showDeliveryCard(generation);
-            setPhase(["sync", "state"], ["e8"], false);
-            spawnObservedTravelers(["e8"]);
+            const watermarkAdvanced = telemetryView.hasKafkaDelivery();
+            showTerminalAndClose(generation, watermarkAdvanced ? "5" : "4");
+            if (watermarkAdvanced) {
+              setPhase(["sync", "state"], ["e8"], false);
+              spawnObservedTravelers(["e8"]);
+            }
             stagesRun(["src", "state", "sync", "kafka"], "done");
           } else {
             $("info").style.display = "none";
@@ -1680,19 +1661,26 @@ async function runRebuildChain(actions, adopt = null) {
         renderSession(st.session_cost);
         if (!["SUCCESS", "FAILURE", "CANCELED"].includes(st.status)) live.update(st.status, st.seconds);
       } while (!["SUCCESS", "FAILURE", "CANCELED"].includes(st.status));
-      $("info").style.display = "none";
       if (st.status !== "SUCCESS") {
+        $("info").style.display = "none";
         stagesRun(["sync"], "fail");
         clearPhase();
         live.finish(st.status, st.seconds, st.error ? [{ text: st.error, cls: "failline" }] : []);
         lock(false); return;
       }
       if (telemetryView.hasDelivery()) {
-        setPhase(["sync", "state"], ["e8"], false);
-        spawnObservedTravelers(["e8"]);
+        const watermarkAdvanced = telemetryView.hasKafkaDelivery();
+        showTerminalAndClose(generation, watermarkAdvanced ? "5" : "4");
+        if (watermarkAdvanced) {
+          setPhase(["sync", "state"], ["e8"], false);
+          spawnObservedTravelers(["e8"]);
+        }
         stagesRun(["src", "state", "sync", "kafka"], "done");
       }
-      else stagesRun(["state", "sync"], "done");
+      else {
+        $("info").style.display = "none";
+        stagesRun(["state", "sync"], "done");
+      }
       clearPhase();
       live.finish("SUCCESS", st.seconds, st.cost ? [costSub(st.cost)] : []);
     }

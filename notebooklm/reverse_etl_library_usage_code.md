@@ -97,7 +97,7 @@ orchestration/defs/reverse_etl_{avro,cdf,company,delta,orders}/defs.yaml
 
 | # | Source file | Lines | SHA-256 (first 12) |
 |---:|---|---:|---|
-| 46 | `scripts/reverse_etl_demo_server.py` | 1463 | `5a794eb819e3` |
+| 46 | `scripts/reverse_etl_demo_server.py` | 1464 | `7a6433bdf26a` |
 | 47 | `bin/3_run_reverse_etl_demo.sh` | 159 | `2ba46c820074` |
 | 48 | `bin/2_recover_demo_state.sh` | 571 | `c5f26ca9e65d` |
 | 49 | `bin/3_rebuild_reverse_etl.sh` | 106 | `e0c9fbca1250` |
@@ -11933,7 +11933,7 @@ The UI and shell entry points, warm interactive launch path, container runtime c
 
 ### 46. `scripts/reverse_etl_demo_server.py`
 
-**Lines:** 1463 · **SHA-256:** `5a794eb819e3`
+**Lines:** 1464 · **SHA-256:** `7a6433bdf26a`
 
 ````python
 """Helper for the reverse-ETL animation (docs/poc/reverse_etl_data_flow.html) and the
@@ -12378,6 +12378,7 @@ _SOURCE_READ_LOG = re.compile(
     r"^Reading table versions? (?P<start>\d+)(?:-(?P<end>\d+))? of (?P<current>\d+) \("
 )
 _FIRST_SNAPSHOT_LOG = re.compile(r"^First run for .* -- reading .*current snapshot \((?P<current>\d+)\) as inserts;")
+_FORCED_SNAPSHOT_LOG = re.compile(r"^Forced fresh-start snapshot for .* -- reading .* at version (?P<current>\d+) as inserts; no historical CDF is replayed$")
 _SEED_LOG = re.compile(r"^Ran (?P<statements>\d+) seed statement\(s\) against .+$")
 
 
@@ -12406,7 +12407,7 @@ def _animation_event(run_id: str, event: dict) -> dict | None:
         }
     if message == "Watermark read confirmed: startup state lookup completed":
         return {**base, "id": f"{run_id}:watermark-read", "type": "watermark_read"}
-    if match := (_SOURCE_READ_LOG.match(message) or _FIRST_SNAPSHOT_LOG.match(message)):
+    if match := (_SOURCE_READ_LOG.match(message) or _FIRST_SNAPSHOT_LOG.match(message) or _FORCED_SNAPSHOT_LOG.match(message)):
         values = match.groupdict()
         current = int(values["current"])
         start = int(values.get("start") or current)

@@ -895,10 +895,20 @@ of the proven size. The reset flow clears the table when the demo is done.
   version, so the library skips `after_delivery` and no Kafka-flush event exists. The stronger
   `Initialization verified` event now satisfies the UI's delivery gate, settles Source/Kafka to
   done, and appears under its own name rather than being mislabeled Kafka confirmation. Company
-  shows its source working during setup even though the reset preserves it. Target delivery also
+  shows its source working during setup even though the reset preserves it. The forced fresh-start
+  snapshot log now emits the same `source_read` boundary as ordinary and first-run reads, so reset/setup
+  shows step 3 before the Kafka batch. All selected target paths
+  begin continuous checking motion together at the first non-empty batch, so a slower Postgres health/lag
+  response no longer delays Kafka Connect particles behind RisingWave; independent observations still
+  control badges and completion. Target delivery also
   emits one finite burst when first observed as delivered—previously fast Postgres was marked
   stopped before its burst and its particles were deleted. Continuous emission still stops, repeated
   delivered polls do not duplicate bursts, and in-flight particles finish naturally in both 2D and 3D.
+  Kafka production and independent reader delivery now share step 4 because they overlap; there is no
+  separate reader step 6. Step 5 and its Sync → State travelers require Kafka-delivery evidence, so an
+  initialization-only company rebuild stays on combined step 4 rather than claiming a watermark move.
+  The separate 3D Reset-and-set-up chain uses the same terminal handling instead of closing the narration
+  on success.
 - **StarRocks Routine Load accepts both demo encodings** (2026-12-18): Avro keeps
   `$.after` / `$.before` / `$.op` and epoch-microsecond timestamps. Connect JSON nests the
   envelope under `payload`, uses no registry, parses six-digit ISO timestamps with

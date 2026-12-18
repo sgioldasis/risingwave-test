@@ -151,7 +151,7 @@ URL, so `?sync=` is only needed for the first load). Step 1 makes an insert, upd
 column drop in Databricks, steps 2–5 run the sync — one Dagster run, so they cannot be launched
 separately, on the named `reverse_etl_<sync>_sync_job` (in-process: no per-step subprocess re-imports, roughly
 4× faster than the old default; it runs the topic asset first, so a topic deleted on the staging cluster
-self-heals on the next sync — missing source/state tables still need a reset-and-set-up). Step 6 follows the
+self-heals on the next sync — missing source/state tables still need a reset-and-set-up). Combined step 4 also follows the
 independent target deliveries, while the other Inspect buttons perform their named read-only checks. **Show YAML**
 displays the exact raw contents and repository-relative path of `orchestration/defs/reverse_etl_<sync>/defs.yaml`
 for the selected sync, preserving comments and indentation. Both viewers use locally vendored highlight.js for YAML
@@ -182,20 +182,26 @@ reduced-motion mode keeps the same compact textual evidence without travelers. W
 `working`, those edges also emit continuously to show ongoing activity; that emission stops at Kafka delivery
 confirmation or run completion. Seeded reset/setup runs mark the Databricks source working immediately; seed completion
 refreshes its count before `source_read`. Company also shows its source working during setup validation and snapshot
-production, while the reset copy makes clear that the external table is preserved. Target edges flow while readers are working,
-including when intermediate counts change, and continuous emission stops independently when their verified done count arrives;
-other readers continue until their own completion. Every newly delivered target also emits one finite burst, even when its first
+production, while the reset copy makes clear that the external table is preserved. All selected target edges start flowing
+together when the first non-empty batch starts their independent checks, so a slower health/lag response does not stagger Kafka
+Connect behind another reader. They continue while readers are checking or working, including when intermediate counts change,
+and continuous emission stops independently when their verified done count arrives; other readers continue until their own
+completion. Checking motion is not delivery evidence: badges still wait for each target's own observation. Every newly delivered
+target also emits one finite burst, even when its first
 observation is already delivered (the usual fast Postgres case), and that burst finishes naturally instead of being deleted.
 If a fresher mismatch returns a target to working, its dots resume. Continuous activity is distinct from the exact observed-batch counts in the text.
 
 State → sync animates with finite travelers from the accepted sync launch through Dagster startup/active polling;
 the hook's watermark-read event marks the completed startup lookup. Source → sync follows on the separate source-read
-event, which clears the state travelers first.
-Sync → state animates after a delivered run succeeds and saves its watermark. Step 5 then remains visible for 2.4
-seconds before step 6; early target checks and dots still proceed in parallel, but cannot skip the watermark card.
+event, which clears the state travelers first. Ordinary CDF reads, first-run snapshots, and reset/setup's forced
+fresh-start snapshot all emit that boundary, so setup shows step 3 before its Kafka batch.
+Step 4 combines Kafka production and independent reader delivery because those activities overlap; it remains visible while
+targets check and deliver. Sync → state animates only after a successful delivered run with Kafka-flush evidence saves its
+watermark. In 3D, step 5 then remains visible for 2.4 seconds before the box closes; 2D leaves the final card selected. An
+initialization-only, same-version company rebuild skips step 5 and its travelers, finishing on combined step 4 instead.
 Avro batches also animate sync → registry for their schema preparation, and the registry is marked done at the
-post-flush Kafka boundary. Registry → reader paths appear only on that reader's delivery confirmation. JSON syncs
-never show registry traffic.
+post-flush Kafka boundary. Registry → reader paths follow the same checking/activity timing and finite delivery burst as the
+other target paths. JSON syncs never show registry traffic.
 
 The labels are deliberate:
 
@@ -226,8 +232,9 @@ Refreshing adopts the current cursor without replaying old motion and labels the
 operation card. A new run or reset/rebuild cancels the previous
 run's target polls and invalidates its callbacks. The compact evidence line inside the existing operation/history
 card is the non-animated equivalent—there is no separate telemetry panel. In 3D, failed and no-delivery runs close
-the step-description box at completion; after a successful delivered run, the watermark and delivery cards each remain
-for 2.4 seconds before the box closes automatically. Status is never conveyed by color or motion alone.
+the step-description box at completion; after a successful delivered run, including the separate Reset-and-set-up chain,
+the selected terminal card—watermark step 5 when it advanced, otherwise combined step 4—remains for 2.4 seconds before
+the box closes automatically. Status is never conveyed by color or motion alone.
 
 ### Interactive launch latency and restart behavior
 

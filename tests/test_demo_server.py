@@ -210,6 +210,11 @@ def test_animation_event_recognizes_the_source_read_boundary():
     ))
     assert snapshot["type"] == "source_read"
     assert snapshot["version_from"] == snapshot["version_to"] == 4
+    forced = server._animation_event(RUN_ID, message_event(
+        "Forced fresh-start snapshot for reverse_etl_delta -- reading reverse_etl_delta_source at version 7 as inserts; no historical CDF is replayed"
+    ))
+    assert forced["type"] == "source_read"
+    assert forced["version_from"] == forced["version_to"] == forced["version_target"] == 7
 
 
 def test_animation_event_recognizes_seed_completion():

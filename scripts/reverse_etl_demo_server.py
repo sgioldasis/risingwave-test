@@ -440,6 +440,7 @@ _SOURCE_READ_LOG = re.compile(
     r"^Reading table versions? (?P<start>\d+)(?:-(?P<end>\d+))? of (?P<current>\d+) \("
 )
 _FIRST_SNAPSHOT_LOG = re.compile(r"^First run for .* -- reading .*current snapshot \((?P<current>\d+)\) as inserts;")
+_FORCED_SNAPSHOT_LOG = re.compile(r"^Forced fresh-start snapshot for .* -- reading .* at version (?P<current>\d+) as inserts; no historical CDF is replayed$")
 _SEED_LOG = re.compile(r"^Ran (?P<statements>\d+) seed statement\(s\) against .+$")
 
 
@@ -468,7 +469,7 @@ def _animation_event(run_id: str, event: dict) -> dict | None:
         }
     if message == "Watermark read confirmed: startup state lookup completed":
         return {**base, "id": f"{run_id}:watermark-read", "type": "watermark_read"}
-    if match := (_SOURCE_READ_LOG.match(message) or _FIRST_SNAPSHOT_LOG.match(message)):
+    if match := (_SOURCE_READ_LOG.match(message) or _FIRST_SNAPSHOT_LOG.match(message) or _FORCED_SNAPSHOT_LOG.match(message)):
         values = match.groupdict()
         current = int(values["current"])
         start = int(values.get("start") or current)

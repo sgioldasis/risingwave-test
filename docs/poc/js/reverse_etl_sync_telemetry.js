@@ -182,6 +182,7 @@
       totalEvents,
       targetsSettled,
       hasDelivery() { return Boolean(kafka || initialization); },
+      hasKafkaDelivery() { return Boolean(kafka); },
       summary,
     };
   }
