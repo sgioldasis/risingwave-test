@@ -242,6 +242,7 @@
     <button id="act-federation">StarRocks reads Databricks</button>
     <button id="act-flight">Flight vs MySQL benchmark</button>
     <button id="act-duckdb">DuckDB over Flight</button>
+    <button id="act-share">DuckDB reads the share</button>
   </div>
   <div class="sgroup">
     <div class="slabel">Demo</div>
@@ -1899,6 +1900,23 @@ $("act-starrocks").onclick = () => inspect($("act-starrocks"), "/api/check/" + S
 $("act-federation").onclick = () => inspect($("act-federation"), "/api/check/" + SYNC + "/federation", null, formatFederation);
 $("act-flight").onclick = () => inspect($("act-flight"), "/api/check/" + SYNC + "/flight", null, formatFlight);
 $("act-duckdb").onclick = () => inspect($("act-duckdb"), "/api/check/" + SYNC + "/duckdb", null, formatDuckdb);
+
+function formatShare(d) {
+  if (d.error) return card("Share read failed: " + d.error, [], false);
+  const subs = [
+    { text: "The analytics recipe with no engine in the middle: the delta-sharing client pulls the table as one Arrow table over Infra's open share, DuckDB registers and scans it in place — no StarRocks, no warehouse, no storage identity. The recipient profile (" + d.profile + ") is the only credential involved; a rotated token lands on the next click with no restart." },
+    { text: "Loaded " + fmtN(d.rows) + " rows from reverse_etl_company_source over the share in " + d.seconds + "s (" + d.mib + " MiB, still Arrow) — this ran from the demo server's own process on the host.", strong: true },
+    { text: "DuckDB SQL over the Arrow table — the make-up of the source:", strong: true },
+    { table: { columns: d.makeup.columns, rows: d.makeup.rows } },
+    { text: "An analytic cut:", strong: true },
+    { table: { columns: d.stats.columns, rows: d.stats.rows } },
+    { text: "Two boundaries probed 2026-12-18: funnel_summary_historical is unreadable on the sharing protocol (the SR-written table carries the typewidening feature — both read formats 400; its Iceberg face serves it, which is what the StarRocks reads Databricks card uses), and the endpoint serves no server-side pushdown (limit hints 400, predicates silently ignored) — snapshots pull the whole table." },
+    { text: "Recipe: the 2026-12-18 addendum in notebooklm/reverse_etl_library_usage_documentation.md; the library's delta_sharing engine is the sync-grade version of this read." },
+  ];
+  return card("DuckDB reads the Delta Sharing share — zero DBU analytics:", subs, true);
+}
+
+$("act-share").onclick = () => inspect($("act-share"), "/api/check/" + SYNC + "/share", null, formatShare);
 
 
 // the sync selector: the demo server's sync list (same entries the 2D page offers)

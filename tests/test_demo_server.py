@@ -623,3 +623,52 @@ def test_starrocks_delivery_requires_catch_up_and_matching_row_count(
     else:
         assert result["verification"] == "routine_load"
         assert "source_rows" not in result
+
+
+class TestShareCheck:
+    """The 'DuckDB reads the share' card: DuckDB SQL over one load_as_arrow
+    call, the recipient profile as the only credential (found live
+    2026-12-18; the funnel typewidening and pushdown boundaries are probed
+    facts baked into the card text)."""
+
+    def test_the_report_runs_duckdb_over_the_arrow_table(self, tmp_path):
+        import pyarrow as pa
+
+        table = pa.table({
+            "Company_ID": pa.array([1, 2, 3], pa.int64()),
+            "Company_Brand": pa.array(["BTN", "BTN", "EUR"]),
+            "Company_CountryCode": pa.array(["GR", "DE", "GR"]),
+        })
+        report = server._share_duckdb_report(
+            lambda uri: table, f"{tmp_path}/p.share#open_sharing_test.s.reverse_etl_company_source", f"{tmp_path}/p.share"
+        )
+        assert report["rows"] == 3
+        assert report["table"] == "reverse_etl_company_source"
+        assert report["profile"] == f"{tmp_path}/p.share"
+        assert report["makeup"]["columns"] == ["brand", "sources"]
+        assert report["makeup"]["rows"] == [["BTN", "2"], ["EUR", "1"]]
+        assert report["stats"]["columns"] == [
+            "rows", "distinct_ids", "brands", "countries",
+        ]
+        assert report["stats"]["rows"][0][:2] == ["3", "3"]
+        assert report["seconds"] >= 0
+
+    def test_a_missing_profile_hints_at_the_activation_link(self, monkeypatch):
+        monkeypatch.setenv("DATABRICKS_SHARING_PROFILE", "/nonexistent/p.share")
+        result = server.check_share("avro")
+        assert "activation link" in result["error"]
+        assert "/nonexistent/p.share" in result["error"]
+
+    def test_a_rejected_credential_names_the_fix(self, monkeypatch, tmp_path):
+        import delta_sharing
+
+        profile = tmp_path / "p.share"
+        profile.write_text("{}")
+        monkeypatch.setenv("DATABRICKS_SHARING_PROFILE", str(profile))
+
+        def reject(uri):
+            raise RuntimeError("REST error: 401 unauthorized")
+
+        monkeypatch.setattr(delta_sharing, "load_as_arrow", reject)
+        result = server.check_share("avro")
+        assert "fresh profile" in result["error"]

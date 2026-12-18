@@ -98,7 +98,7 @@ orchestration/defs/reverse_etl_{avro,cdf,company,delta,orders}/defs.yaml
 
 | # | Source file | Lines | SHA-256 (first 12) |
 |---:|---|---:|---|
-| 47 | `scripts/reverse_etl_demo_server.py` | 1461 | `999c70fd7010` |
+| 47 | `scripts/reverse_etl_demo_server.py` | 1525 | `6a86dab28adc` |
 | 48 | `bin/3_run_reverse_etl_demo.sh` | 181 | `68b39445f9b1` |
 | 49 | `bin/2_recover_demo_state.sh` | 591 | `d41392d674a8` |
 | 50 | `bin/3_rebuild_reverse_etl.sh` | 106 | `e0c9fbca1250` |
@@ -12480,7 +12480,7 @@ The UI and shell entry points, warm interactive launch path, container runtime c
 
 ### 47. `scripts/reverse_etl_demo_server.py`
 
-**Lines:** 1461 · **SHA-256:** `999c70fd7010`
+**Lines:** 1525 · **SHA-256:** `6a86dab28adc`
 
 ````python
 """Helper for the reverse-ETL animation (docs/poc/reverse_etl_data_flow.html) and the
@@ -13789,6 +13789,68 @@ def check_duckdb(sync: str) -> dict:
         return {"error": f"{type(e).__name__}: {e}"}
 
 
+def _share_duckdb_report(load_arrow, table_uri: str, profile: str) -> dict:
+    """The share check's core, split out for service-free tests: one
+    load_as_arrow call over the share, then DuckDB SQL over the zero-copy
+    Arrow table — no StarRocks, no warehouse, no storage identity."""
+    import duckdb
+
+    t0 = time.perf_counter()
+    arrow = load_arrow(table_uri)
+    seconds = round(time.perf_counter() - t0, 2)
+    ddb = duckdb.connect()
+    ddb.register("company", arrow)
+    makeup = ddb.sql(
+        "SELECT COALESCE(NULLIF(TRIM(Company_Brand), ''), '(none)') AS brand, "
+        "COUNT(*) AS sources FROM company GROUP BY 1 ORDER BY sources DESC, brand"
+    )
+    stats = ddb.sql(
+        "SELECT COUNT(*) AS rows, COUNT(DISTINCT Company_ID) AS distinct_ids, "
+        "COUNT(DISTINCT Company_Brand) AS brands, "
+        "COUNT(DISTINCT Company_CountryCode) AS countries FROM company"
+    )
+    return {
+        "table": table_uri.rsplit(".", 1)[-1],
+        "rows": arrow.num_rows,
+        "mib": round(arrow.nbytes / 1024 / 1024, 2),
+        "seconds": seconds,
+        "profile": table_uri.split("#", 1)[0],
+        "makeup": {"columns": makeup.columns, "rows": [[str(v) for v in r] for r in makeup.fetchall()]},
+        "stats": {"columns": stats.columns, "rows": [[str(v) for v in r] for r in stats.fetchall()]},
+    }
+
+
+def check_share(sync: str) -> dict:
+    """DuckDB analytics over the Delta Sharing share, in-process: the demo
+    server's host venv already has delta-sharing + duckdb, and the recipient
+    profile under ~/.databricks/shares is the only credential involved — no
+    StarRocks, no warehouse, zero DBU. The sync argument is accepted for
+    check-card symmetry; the card is fixed on the company source (33 rows,
+    a real brand breakdown). funnel_summary_historical is deliberately not
+    probed: its typewidening table feature 400s on both sharing read
+    formats — its Iceberg face serves it instead (the StarRocks/federation
+    cards read it through databricks_share)."""
+    del sync  # fixed on the company source
+    try:
+        from delta_sharing import load_as_arrow
+    except ImportError as e:
+        return {"error": f"{e.name} missing in the demo server's venv — pip install delta-sharing duckdb"}
+    profile = os.environ.get(
+        "DATABRICKS_SHARING_PROFILE",
+        str(Path.home() / ".databricks" / "shares" / "open_sharing_test.share"),
+    )
+    if not Path(profile).is_file():
+        return {"error": f"sharing profile not found at {profile} — download it from the recipient's activation link"}
+    table_uri = f"{profile}#open_sharing_test.sr_poc_vented_test2.reverse_etl_company_source"
+    try:
+        return _share_duckdb_report(load_as_arrow, table_uri, profile)
+    except Exception as e:
+        text = str(e)
+        if "401" in text or "403" in text or "FORBIDDEN" in text.upper():
+            return {"error": "the sharing credential was rejected (expired or rotated) — download a fresh profile from the recipient's activation link"}
+        return {"error": f"{type(e).__name__}: {text.splitlines()[0][:200]}"}
+
+
 class Handler(BaseHTTPRequestHandler):
     def _send(self, code: int, body: bytes, ctype: str = "application/json") -> None:
         self.send_response(code)
@@ -13870,7 +13932,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(200, yaml_info(m.group(1)))
             if m := re.fullmatch(r"/api/check/(\w+)/delivery/(postgres|risingwave|starrocks)", urllib.parse.urlparse(self.path).path):
                 return self._json(200, check_delivery(m.group(1), m.group(2)))
-            if m := re.fullmatch(r"/api/check/(\w+)/(readers|postgres|starrocks|federation|flight|duckdb)", self.path):
+            if m := re.fullmatch(r"/api/check/(\w+)/(readers|postgres|starrocks|federation|flight|duckdb|share)", self.path):
                 if m.group(1) not in SYNCS:
                     raise ValueError("unknown sync")
                 if m.group(2) == "starrocks":
@@ -13881,6 +13943,8 @@ class Handler(BaseHTTPRequestHandler):
                     return self._json(200, check_flight(m.group(1)))
                 if m.group(2) == "duckdb":
                     return self._json(200, check_duckdb(m.group(1)))
+                if m.group(2) == "share":
+                    return self._json(200, check_share(m.group(1)))
                 return self._json(200, (check_readers if m.group(2) == "readers" else check_postgres)(m.group(1)))
             if m := re.fullmatch(r"/api/schema/(\w+)", self.path):
                 if m.group(1) not in SYNCS:

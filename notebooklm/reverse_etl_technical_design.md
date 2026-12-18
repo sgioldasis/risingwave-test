@@ -1199,6 +1199,23 @@ calls (`X-Trino-User` must be sent even with no authenticator — the explicit
 browsing to `databricks_share` with the `[84148225]` explanation so the
 breadth-but-unreadable `databricks` mistake can't recur.
 
+The demo closed the loop with a fourth consumer: the **"DuckDB reads the
+share"** inspect card (both pages). One `load_as_arrow` call pulls the
+company source as a pyarrow table over the share and DuckDB registers and
+scans it in place — no StarRocks, no warehouse, no storage identity; the
+recipient profile is the only credential (`check_share` +
+`/api/check/<sync>/share` in the demo server, in-process like the DuckDB
+over Flight card). Two probed boundaries are baked into the card text:
+`funnel_summary_historical` is unreadable on the sharing protocol — the
+SR-written UC table carries the `typewidening` table feature, which 400s
+on both read formats, so its Iceberg face is the only sharing-based read —
+and the endpoint serves no server-side pushdown (`limit` hints 400,
+`jsonPredicateHints` predicates are silently ignored), so snapshots always
+pull the whole table. Three service-free tests cover the card (report
+shape over a real DuckDB execution with a faked loader, the
+missing-profile activation hint, the rejected-credential message); the
+live call answers 33 rows in ~1.5s.
+
 ---
 
 ## 14. Alternatives considered and rejected
