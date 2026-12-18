@@ -460,6 +460,26 @@ try:
             if current["rows"] != 0:
                 print(f"✅ D2. {cfg.label}: {current['rows']} rows — no replay needed", flush=True)
                 continue
+            # A just-created load sits in NEED_SCHEDULE until the FE scheduler picks
+            # it up, and until then LatestSourcePosition is empty — misread here as
+            # "no history" (found live 2026-12-18: both loads self-scheduled and
+            # converged a minute after the probe gave up). Wait for the scheduler
+            # before deciding.
+            scheduled = False
+            deadline = time.time() + 120
+            while time.time() < deadline:
+                job = _routine_load_state(cur, cfg)
+                if job.get("State") == "RUNNING" and (job.get("LatestSourcePosition") or "").strip() not in ("", "{}"):
+                    scheduled = True
+                    break
+                time.sleep(5)
+            if not scheduled:
+                print(f"⚠️  D2. {cfg.label}: load never scheduled within 120s; cannot judge a replay — check the FE", flush=True)
+                continue
+            current = probe(cur, cfg)
+            if current["rows"] != 0:
+                print(f"✅ D2. {cfg.label}: {current['rows']} rows — no replay needed", flush=True)
+                continue
             latest = json.loads(current["job"].get("LatestSourcePosition") or "{}")
             if not latest or all(int(position) == 0 for position in latest.values()):
                 print(f"✅ D2. {cfg.label}: topic has no history to replay", flush=True)

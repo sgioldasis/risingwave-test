@@ -1164,6 +1164,19 @@ the auth correction — UC vending requires an **Entra-minted** AAD token
 (`login.microsoftonline.com` client-credentials); the Databricks OIDC endpoint
 rejects the Entra SP secret with `invalid_client`.
 
+One live incident closed the day: the StarRocks FE was recreated mid-session (its
+metadata is container-local — no volume, by design; every recreate wipes all
+databases), leaving the sync targets and Routine Loads gone while the sources,
+watermarks and the other targets stayed intact. The recovery script rebuilt both
+serving targets through their Dagster assets, but its replay probe misread the
+freshly-created, not-yet-scheduled loads (`NEED_SCHEDULE`, empty
+`LatestSourcePosition`) as "no history to replay" — the loads then self-scheduled
+and converged on their own minutes later (delta to exactly 10,003, zero rejected
+rows; PK upsert replay is idempotent, so no state was lost either way). The probe
+now waits up to 120s for the scheduler before judging, and re-probes the row count
+afterwards — the demo's cached UI counts (the stale "3 rows") and "SR unknown"
+delivery checks clear on the next poll/sync run.
+
 ---
 
 ## 14. Alternatives considered and rejected

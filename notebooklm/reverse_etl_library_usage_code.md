@@ -100,7 +100,7 @@ orchestration/defs/reverse_etl_{avro,cdf,company,delta,orders}/defs.yaml
 |---:|---|---:|---|
 | 47 | `scripts/reverse_etl_demo_server.py` | 1461 | `999c70fd7010` |
 | 48 | `bin/3_run_reverse_etl_demo.sh` | 159 | `2ba46c820074` |
-| 49 | `bin/2_recover_demo_state.sh` | 571 | `c5f26ca9e65d` |
+| 49 | `bin/2_recover_demo_state.sh` | 591 | `d41392d674a8` |
 | 50 | `bin/3_rebuild_reverse_etl.sh` | 106 | `e0c9fbca1250` |
 | 51 | `orchestration/reverse_etl_run_launcher.py` | 105 | `147ca8977248` |
 | 52 | `orchestration/reverse_etl_warm_worker.py` | 379 | `f97bab919bed` |
@@ -14114,7 +14114,7 @@ done
 
 ### 49. `bin/2_recover_demo_state.sh`
 
-**Lines:** 571 · **SHA-256:** `c5f26ca9e65d`
+**Lines:** 591 · **SHA-256:** `d41392d674a8`
 
 ````bash
 #!/bin/bash
@@ -14576,6 +14576,26 @@ try:
             current = probe(cur, cfg)
             if not current["table"] or not current["job"]:
                 raise RuntimeError(f"{cfg.label}: table or Routine Load is still absent after recovery")
+            if current["rows"] != 0:
+                print(f"✅ D2. {cfg.label}: {current['rows']} rows — no replay needed", flush=True)
+                continue
+            # A just-created load sits in NEED_SCHEDULE until the FE scheduler picks
+            # it up, and until then LatestSourcePosition is empty — misread here as
+            # "no history" (found live 2026-12-18: both loads self-scheduled and
+            # converged a minute after the probe gave up). Wait for the scheduler
+            # before deciding.
+            scheduled = False
+            deadline = time.time() + 120
+            while time.time() < deadline:
+                job = _routine_load_state(cur, cfg)
+                if job.get("State") == "RUNNING" and (job.get("LatestSourcePosition") or "").strip() not in ("", "{}"):
+                    scheduled = True
+                    break
+                time.sleep(5)
+            if not scheduled:
+                print(f"⚠️  D2. {cfg.label}: load never scheduled within 120s; cannot judge a replay — check the FE", flush=True)
+                continue
+            current = probe(cur, cfg)
             if current["rows"] != 0:
                 print(f"✅ D2. {cfg.label}: {current['rows']} rows — no replay needed", flush=True)
                 continue
