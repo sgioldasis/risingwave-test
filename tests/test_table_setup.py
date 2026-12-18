@@ -134,6 +134,42 @@ def test_catalog_managed_blocks_a_delta_rs_source_but_not_its_state():
     assert demo_assets._state_matches(state_metadata())
 
 
+def test_a_sharing_engine_source_may_be_catalog_managed():
+    """The delta_sharing engine reads catalogManaged tables natively (the share's
+    server-side version handling) — a catalogManaged-without-UniForm source is the
+    production shape, not an incompatibility."""
+    cfg = make_config(
+        read_engine="delta_sharing",
+        uniform=False,
+        sharing_profile="/tmp/open_sharing_test.share",
+        sharing_share="open_sharing_test",
+    )
+    source = source_metadata()
+    source["properties"]["delta.feature.catalogManaged"] = "supported"
+    for name in (
+        "delta.enableIcebergCompatV2",
+        "delta.universalFormat.enabledFormats",
+    ):
+        source["properties"].pop(name, None)
+    assert demo_assets._source_matches(source, cfg)
+
+
+def test_a_sharing_engine_setup_keeps_the_catalog_managed_stamp(calls, monkeypatch, resources):
+    """UC stamps catalogManaged on the managed source at CREATE; the delta-rs era
+    dropped it right after. The sharing engine needs no drop — the setup creates
+    the table and leaves the stamp in place."""
+    cfg = make_config(
+        read_engine="delta_sharing",
+        uniform=False,
+        sharing_profile="/tmp/open_sharing_test.share",
+        sharing_share="open_sharing_test",
+    )
+    assert run_setup(cfg, monkeypatch, resources).success
+    statements = [c for c in creates(calls) if "CREATE TABLE IF NOT EXISTS" in c[1]]
+    assert len(statements) == 1
+    assert not [c for c in calls if c[0] == "databricks" and "DROP FEATURE catalogManaged" in c[1]]
+
+
 def test_seed_prefetch_is_opt_in(calls, monkeypatch, resources):
     cfg = make_config(state_backend="iceberg", seed_statements=("SEED 1",))
 

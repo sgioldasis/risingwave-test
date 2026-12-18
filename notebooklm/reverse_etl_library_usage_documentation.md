@@ -2,7 +2,7 @@
 
 **Snapshot date:** 2026-12-18
 
-**Library:** `kaizen-dagster-reverse-etl` **0.2.22**
+**Library:** `kaizen-dagster-reverse-etl` **0.2.26**
 
 **Purpose:** one NotebookLM source consolidating the library README, the current technical design, and every `docs/poc/REVERSE_ETL*.md` document.
 
@@ -10,7 +10,7 @@
 
 This compendium preserves current guidance and historical design records without silently mixing their APIs. When documents disagree, use this order:
 
-1. The released 0.2.22 source in `reverse_etl_library_usage_code.md` (and the existing `reverse_etl_library_code.md`).
+1. The released 0.2.26 source in `reverse_etl_library_usage_code.md` (and the existing `reverse_etl_library_code.md`).
 2. Active project configuration and composition in `orchestration/defs/reverse_etl_*/defs.yaml`, `orchestration/components/reverse_etl_cdf_demo.py`, and `orchestration/assets/reverse_etl_defs.py`.
 3. `REVERSE_ETL_LIVE_DEMO.md` for current demo operation and verification.
 4. The remaining current guides for their specialized topics.
@@ -20,11 +20,11 @@ This compendium preserves current guidance and historical design records without
 
 - The released 0.2.22 `ReverseEtlCdfSync` builds **one sync asset**, writes **Kafka only**, and creates **no infrastructure**. A team supplies the existing source, topic, and watermark state.
 - Current demo YAML uses **`ReverseEtlCdfDemo`**, not the released component directly. The demo wrapper creates demo-owned setup/reset/rebuild jobs and target assets, then calls the library's `build_sync_asset`.
-- `orchestration/components/reverse_etl_cdf_sync.py` is a separate project wrapper. Its `create_topic`/bootstrap behavior and the project target components are not part of the released 0.2.22 library component.
+- `orchestration/components/reverse_etl_cdf_sync.py` is a separate project wrapper. Its `create_topic`/bootstrap behavior and the project target components are not part of the released 0.2.26 library component.
 - Demo-created source tables now declare an informational primary key on `cfg.key_column` in their generated `CREATE TABLE`. It is `NOT ENFORCED` and has no `RELY`; setup does not backfill existing tables, and the external company source remains untouched.
-- All five active demo syncs explicitly use Iceberg watermark state. The Avro/CDF/company/orders examples use the Databricks SQL reader; Delta uses vended delta-rs. Avro/JSON encoding is independent of the source reader. Check each YAML rather than generalizing one example to every sync.
+- All five active demo syncs explicitly use Iceberg watermark state. All five read over Infra's open Delta Sharing share (`read_engine: delta_sharing`, library 0.2.26); the SQL and vended delta-rs readers remain in the library as fallbacks. Avro/JSON encoding is independent of the source reader. Check each YAML rather than generalizing one example to every sync.
 - The released component defaults `state_backend` to `delta`; the local project wrapper requires an explicit backend; the active demo explicitly selects `iceberg` for each sync.
-- `CdfSyncConfig` and the demo's `SyncAttributes` expose `read_engine`, but the released 0.2.22 component class does not expose it as a direct YAML attribute. Direct component users should validate the released field surface instead of copying the demo's engine-switching YAML.
+- `CdfSyncConfig` and the demo's `SyncAttributes` expose `read_engine`, but the released 0.2.26 component class does not expose it as a direct YAML attribute. Direct component users should validate the released field surface instead of copying the demo's engine-switching YAML.
 - Older examples may contain fields or defaults from earlier component generations. Do not paste historical YAML into a new deployment without validating it against the released component source.
 
 ### Known source drift
@@ -34,8 +34,8 @@ This compendium preserves current guidance and historical design records without
 | `REVERSE_ETL_CODE_WALKTHROUGH.md` | Use the current wheel installation/update material. References to the retired in-repo fork and its old paths/line numbers are historical. |
 | `REVERSE_ETL_COMPONENT_GUIDE.md` | Useful for prerequisites, naming, state, environment, scheduling, and limits. Validate all YAML against the released component because some examples mix the project wrapper and pre-release target design. |
 | `REVERSE_ETL_EXISTING_TABLE.md` | Retain the source-validation, backfill, `catalogManaged`, scheduling, and rebaseline guidance. Its example YAML and setup behavior are substantially pre-release. |
-| `reverse_etl_technical_design.md` | Broad architecture and operating reference. Where prose such as workspace/root mappings conflicts with the 0.2.22 source, the source is authoritative. |
-| Release/port/decoupling plans and `REVERSE_ETL_LIBRARY_README.md` | Historical design context, not current API documentation. In particular, proposed target components and topic/bootstrap behavior were not released in library 0.2.22. |
+| `reverse_etl_technical_design.md` | Broad architecture and operating reference. Where prose such as workspace/root mappings conflicts with the 0.2.26 source, the source is authoritative. |
+| Release/port/decoupling plans and `REVERSE_ETL_LIBRARY_README.md` | Historical design context, not current API documentation. In particular, proposed target components and topic/bootstrap behavior were not released in the 0.2.x library. |
 
 ### Scope and preservation
 
@@ -313,7 +313,7 @@ the engine.
 
 ### Reverse-ETL technical design — every decision and its reason
 
-Design record for **kaizen-dagster-reverse-etl 0.2.22** (the library) and the demo
+Design record for **kaizen-dagster-reverse-etl 0.2.26** (the library) and the demo
 deployment built on it in the `risingwave-test` repository. Companion file:
 `reverse_etl_library_code.md` — the complete library source, every module, which this
 document references by module name. Read the two together: this document says *why*;
@@ -5088,6 +5088,54 @@ UC's system-managed `__unitystorage` paths, which no customer identity can reach
 write would also lack any access channel). So the zero-DBU boundary is: reads free,
 writes always Databricks compute — the make-change's ~1–2s of warehouse is the floor
 for this architecture.
+
+##### 2026-12-18 addendum: CDF over Delta Sharing — the third read engine, zero DBU end to end
+
+Infra's open share (`open_sharing_test`) turned the read side from "zero-DBU
+delta-rs over vended credentials" into "zero-DBU over a governed share" — no
+storage identity, no vended tokens, no warehouse, and **no dependency on the
+source's table shape**: the sharing engine reads catalogManaged Delta natively
+(UC tracks versions server-side), so the demo's delta source returned to
+catalogManaged-without-UniForm — the real tables' shape — and the plain-Delta
+experiment retired.
+
+Usage (library 0.2.26):
+
+```yaml
+read_engine: delta_sharing
+sharing_profile: /secrets/sharing/open_sharing_test.share   # recipient profile JSON, mounted read-only
+sharing_share: open_sharing_test
+```
+
+`core/sharing_reader.py` mirrors the SQL reader's surface (`get_current_version`,
+`get_row_fields`, `read_changes`, `iter_snapshot_rows`, `rows_match_fields`) and
+`sync.py` dispatches it as the light engine (`sql_engine or sharing_engine`) across
+all branch sites — vended credentials still pair with delta_rss only, and the
+engine requires both sharing fields (validated at config time). Rejected
+credentials (401/403) surface as `SharingCredentialError` with the
+download-a-fresh-profile hint. Three contract facts the tests encode:
+
+- CDF **must** pass `use_delta_format=True` — columnMapping sources reject the
+  default arrow format.
+- Timestamps render in the same microsecond `Z` format as the delta-rs path, so
+  target schemas and the wire contract are unchanged.
+- First runs read the **current snapshot** as inserts (sharing has no
+  earliest-available-version primitive to backfill from 0), matching the SQL
+  engine's baseline.
+
+Live verification 2026-12-18: row-for-row parity with `table_changes()` across a
+1.1M-row range (~4.8x faster on big diffs), all five demo syncs rebuilt and
+delivered through the share. The prototype also caught two library bugs — a
+watermark ahead of the source now **fails loudly** (drop-and-recreate used to
+silently skip changes), and state reads order by append time, not version
+("freshest APPEND wins") in all four backends.
+
+**Sharing does not reopen the write side.** It is read-only by protocol; delta-rs
+writes would still need storage RBAC the SP must not have. Zero-DBU writes remain
+closed — the reverse-ETL targets (RisingWave, Postgres, StarRocks) still receive
+rows through the demo's own Kafka topics, and the StarRocks *read* path gained the
+share's Iceberg face (`databricks_share` external catalog, 18 of 20 tables,
+zero-DBU queries) alongside the existing `databricks_uc` IRC catalog.
 
 ---
 

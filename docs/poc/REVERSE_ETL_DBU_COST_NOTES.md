@@ -570,6 +570,24 @@ write would also lack any access channel). So the zero-DBU boundary is: reads fr
 writes always Databricks compute — the make-change's ~1–2s of warehouse is the floor
 for this architecture.
 
+### 2026-12-18 — Delta Sharing collapses the read bill to absolute zero
+
+Infra's open share (`open_sharing_test`, APR-351) superseded both zero-DBU read
+engines. All five syncs now run `read_engine: delta_sharing` (library 0.2.26): the
+`delta-sharing` client pulls versions, metadata and CDF from the share endpoint —
+**no warehouse seconds, no vended tokens, no storage identity, and no
+delta-rs/`catalogManaged` constraint** (the sharing engine reads catalogManaged
+tables natively, so the source returned to its real shape and the setup asset
+stopped dropping the UC stamp). The read bill is now structurally zero: sharing is
+a control-plane protocol, and open sharing bills the provider nothing for recipient
+reads. What still costs DBUs in the demo loop: the make-change write (~1–2s) and
+one-time setup/seed DDL — the four SQL-engine syncs are gone entirely, not just
+the delta one. Benchmarked live: row-for-row parity with `table_changes()` across
+a 1.1M-row CDF range at ~4.8x speed on big diffs. The share's Iceberg face also
+gave StarRocks a second free read path (`databricks_share` external catalog, 18 of
+20 tables) alongside `databricks_uc`. Sharing itself is read-only — the write-side
+boundary above is unchanged.
+
 ---
 
 ## 6. How to verify against the billing system

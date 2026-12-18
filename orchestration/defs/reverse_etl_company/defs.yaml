@@ -20,7 +20,13 @@ attributes:
     # warehouse statement); the comparison notebook derives the same name.
     state_schema: sr_poc_vented_test2
     state_backend: iceberg
-    read_engine: databricks_sql
+    # Delta Sharing: the same CDF rows over Infra's share (open_sharing_test) —
+    # zero DBU, no storage identity, no warehouse statement anywhere in the run
+    # (the idle pre-check is one HTTP call). See the delta sync's block for the
+    # full story and core/sharing_reader.py for the verified primitives.
+    read_engine: delta_sharing
+    sharing_profile: /secrets/sharing/open_sharing_test.share
+    sharing_share: open_sharing_test
     kafka_topic: reverse_etl_company_topic
     catalog: de_dev
     schema_name: sr_poc_vented_test2

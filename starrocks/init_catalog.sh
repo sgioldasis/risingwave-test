@@ -77,6 +77,30 @@ PROPERTIES (
 );
 SQL
 
+echo "Creating external catalog databricks_share (Delta Sharing)..."
+# The share recipient's bearer token arrives via DATABRICKS_SHARING_TOKEN (see .env).
+# It expires with the recipient (~30 days): rotate via a fresh activation link and
+# update .env — the catalog points at the share's Iceberg endpoint, whose server-side
+# version handling reads the shared schema with zero UC-side config (no vending, no
+# EXTERNAL USE SCHEMA, no storage credentials; verified 2026-12-18).
+if [ -n "${DATABRICKS_SHARING_TOKEN:-}" ]; then
+mysql -h starrocks -P 9030 -u root <<SQL
+DROP CATALOG IF EXISTS databricks_share;
+CREATE EXTERNAL CATALOG databricks_share
+COMMENT "Databricks Delta Sharing (open_sharing_test) via its Iceberg endpoint"
+PROPERTIES (
+    "type"                       = "iceberg",
+    "iceberg.catalog.type"       = "rest",
+    "iceberg.catalog.uri"        = "${DATABRICKS_SHARING_ICEBERG_URI}",
+    "iceberg.catalog.warehouse"  = "open_sharing_test",
+    "iceberg.catalog.token"      = "${DATABRICKS_SHARING_TOKEN}",
+    "iceberg_meta_cache_ttl_sec" = "300"
+);
+SQL
+else
+  echo "DATABRICKS_SHARING_TOKEN not set — skipping the databricks_share catalog"
+fi
+
 if [ "${SKIP_LAKEKEEPER_CATALOG:-0}" != "1" ]; then
   echo "Creating local Lakekeeper catalog (lakekeeper_local)..."
   mysql -h starrocks -P 9030 -u root <<SQL

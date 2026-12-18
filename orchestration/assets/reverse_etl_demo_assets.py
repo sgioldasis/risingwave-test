@@ -80,8 +80,10 @@ def _source_matches(metadata: dict, cfg: ReverseEtlSyncConfig) -> bool:
         })
     if any(props.get(name) != value for name, value in required.items()):
         return False
-    # delta-rs cannot honor UC's catalog max-version contract. SQL reads can.
-    return cfg.read_engine == "databricks_sql" or "delta.feature.catalogManaged" not in props
+    # delta-rs cannot honor UC's catalog max-version contract; the warehouse and
+    # Delta Sharing engines can (the share's server-side version handling) — a
+    # catalogManaged source is the production shape those engines exist for.
+    return cfg.read_engine in ("databricks_sql", "delta_sharing") or "delta.feature.catalogManaged" not in props
 
 
 def _state_matches(metadata: dict) -> bool:
@@ -159,25 +161,27 @@ def build_table_setup_asset(cfg: ReverseEtlSyncConfig, reset_dep: "AssetKey | No
             )
             ready = f"{cfg.source_fqn} ready (CDF + UniForm Iceberg enabled)"
         else:
-            # The non-UniForm path: plain Delta for delta-rs readers (since
-            # 2026-12-13 the delta sync uses it for the zero-DBU vended-credential
-            # trial; the trade is that StarRocks's databricks_uc catalog — which
-            # reads UniForm's Iceberg metadata — does not see the table). Column
-            # mapping is on anyway — it is NOT a UniForm feature,
-            # and without it Delta refuses DROP COLUMN (and renames) outright,
-            # which the drop-propagation demo needs. Note: such a table will
-            # NOT appear in StarRocks' databricks_uc catalog. Deletion vectors
-            # are OFF: with DVs enabled, a 1-row DELETE makes the Change Data
-            # Feed emit the whole touched file (verified live: two single-row
-            # deletes on 100k-row files produced 200000 delete + 100000 insert
-            # CDF rows, and the targets lost 100000 legitimate rows) — the sync
-            # would relay that verbatim.
+            # The non-UniForm path: the shape of the real tables (catalogManaged
+            # without UniForm — UC stamps catalogManaged on managed tables at
+            # CREATE and this setup leaves the stamp in place unless the engine is
+            # delta-rs, see below). Since 2026-12-18 the delta sync reads it over
+            # Delta Sharing (zero DBU, no storage identity, no warehouse); the
+            # trade is that StarRocks's databricks_uc catalog — which reads
+            # UniForm's Iceberg metadata — does not see the table. Column mapping
+            # is on anyway — it is NOT a UniForm feature, and without it Delta
+            # refuses DROP COLUMN (and renames) outright, which the
+            # drop-propagation demo needs. Note: such a table will NOT appear in
+            # StarRocks' databricks_uc catalog. Deletion vectors are OFF: with DVs
+            # enabled, a 1-row DELETE makes the Change Data Feed emit the whole
+            # touched file (verified live: two single-row deletes on 100k-row files
+            # produced 200000 delete + 100000 insert CDF rows, and the targets lost
+            # 100000 legitimate rows) — the sync would relay that verbatim.
             properties = (
                 "'delta.enableChangeDataFeed' = 'true',\n"
                 "            'delta.columnMapping.mode' = 'name',\n"
                 "            'delta.enableDeletionVectors' = 'false'"
             )
-            ready = f"{cfg.source_fqn} ready (plain Delta: CDF + column mapping, no UniForm)"
+            ready = f"{cfg.source_fqn} ready (catalogManaged Delta: CDF + column mapping, no UniForm)"
         if cfg.source_columns and not source_valid:
             databricks.run_sql(
                 token,
@@ -190,7 +194,7 @@ def build_table_setup_asset(cfg: ReverseEtlSyncConfig, reset_dep: "AssetKey | No
         )
         """,
             )
-            if not cfg.uniform:
+            if not cfg.uniform and cfg.read_engine == "delta_rss":
                 # UC auto-upgrades managed tables on its own (vended-capable)
                 # storage to catalogManaged the moment they are created — and a
                 # catalogManaged table is unreadable by delta-rs: its reads must

@@ -43,6 +43,8 @@ def build_target_defs(
     cfg: ReverseEtlTargetsConfig,
     source_fqn: str = "",
     read_engine: str = "delta_rss",
+    sharing_profile: str = "",
+    sharing_share: str = "",
     starrocks_deps: tuple[str, ...] | None = None,
     risingwave_deps: tuple[str, ...] | None = None,
     postgres_deps: tuple[str, ...] | None = None,
@@ -70,7 +72,13 @@ def build_target_defs(
         health_job, health_schedule = build_sink_health_job_and_schedule(postgres_cfg, health_check)
     risingwave_cfg = None
     if "risingwave" in cfg.targets:
-        risingwave_cfg = risingwave_target_config(cfg, source_fqn, read_engine=read_engine)
+        risingwave_cfg = risingwave_target_config(
+            cfg,
+            source_fqn,
+            read_engine=read_engine,
+            sharing_profile=sharing_profile,
+            sharing_share=sharing_share,
+        )
         if risingwave_deps is not None:
             # Demo-only warm start: CREATE still runs serially, but Kafka
             # ingestion overlaps the snapshot instead of starting after it.
@@ -78,7 +86,13 @@ def build_target_defs(
     has_starrocks_target = "starrocks" in cfg.targets
     starrocks_job = None
     if has_starrocks_target:
-        starrocks_cfg = starrocks_target_config(cfg, source_fqn, read_engine=read_engine)
+        starrocks_cfg = starrocks_target_config(
+            cfg,
+            source_fqn,
+            read_engine=read_engine,
+            sharing_profile=sharing_profile,
+            sharing_share=sharing_share,
+        )
         if starrocks_deps is not None:
             # Demo-only warm start: begin the offset-0 Routine Load before the
             # snapshot, hiding its external Kafka setup behind the sync. The
@@ -239,6 +253,8 @@ def build_demo_defs(cfg: ReverseEtlSyncConfig) -> Definitions:
             cfg.targets_config(),
             source_fqn=cfg.source_fqn,
             read_engine=cfg.read_engine,
+            sharing_profile=cfg.sharing_profile,
+            sharing_share=cfg.sharing_share,
             starrocks_deps=(cfg.topic_asset, cfg.table_setup_asset),
             risingwave_deps=(cfg.topic_asset, cfg.table_setup_asset),
             postgres_deps=(cfg.topic_asset, cfg.table_setup_asset),

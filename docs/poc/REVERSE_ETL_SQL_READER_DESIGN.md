@@ -3,7 +3,7 @@ title: Reverse-ETL SQL reader — design for the post-RBAC world (option b)
 description: Replacing the delta-rs CDF reader with Statement Execution (`table_changes`) so the syncs need no direct storage access — verified primitives, reader design, cost, testability, rollout
 ms.date: 2026-12-11
 ms.topic: how-to
-status: implemented (library 0.2.3, demo flipped, verified end to end)
+status: implemented (library 0.2.3, demo flipped, verified end to end); superseded as the demo's engine by `delta_sharing` 2026-12-18
 ---
 
 # Reverse-ETL SQL reader — design for the post-RBAC world (option b)
@@ -14,6 +14,14 @@ through UC permissions + vended credentials or Databricks compute. The watermark
 moved ([library 0.1.6](../) — Iceberg + pyiceberg over vended credentials). The **one remaining
 direct-access dependency** is the sync's read path: delta-rs reading CDF from the source Delta
 tables over ADLS with the SP's storage identity.
+
+> **2026-12-18 — superseded as the demo's engine by `delta_sharing` (library 0.2.26).**
+> Infra's open share (`open_sharing_test`) removed the remaining dependency *and* this
+> engine's cost: the syncs read CDF from the share with zero warehouse seconds, no SP
+> compute plane at all, and no `catalogManaged` constraint (the sharing engine reads
+> catalogManaged tables natively, so the delta source returned to the real tables' shape).
+> The design below stands as the credential-free fallback — `databricks_sql` remains in
+> the library and still serves any sync whose source is not on a share.
 
 This design replaces that read with **Statement Execution** — the same CDF data, served by the
 warehouse. Every primitive below was verified live against the demo's real sources on the

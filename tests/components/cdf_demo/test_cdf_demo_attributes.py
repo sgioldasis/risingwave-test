@@ -177,6 +177,8 @@ OVERRIDES = {
     "targets__starrocks_table": "reverse_etl_delta_target",
     "sync__read_engine": "databricks_sql",
     "sync__storage_credential": "vended",
+    "sync__sharing_profile": "/tmp/open_sharing_test.share",
+    "sync__sharing_share": "open_sharing_test",
 }
 
 

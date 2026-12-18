@@ -28,14 +28,15 @@ Databricks table (Change Data Feed)
 ## The components
 
 Names are for the `avro` sync. Every name is `reverse_etl_<label>_<role>`, so for `cdf` or `orders` replace `avro`.
-The demo also has a `delta` sync whose source table is created as **plain Delta** (`uniform: false` in its
-`defs.yaml` — Change Data Feed + column mapping, **no UniForm/Iceberg face**): the vended delta-rs engine's
-requirement. The sync reads it with `read_engine: delta_rss` + `storage_credential: vended` (library 0.2.15+) —
-UC vends a short-lived, table-scoped SAS per run and delta-rs reads the log and data directly, so the sync
-costs **zero DBUs** and presents no storage identity anywhere; the setup asset drops UC's automatic
-`catalogManaged` upgrade at CREATE (delta-io/delta-rs#4549 blocks delta-rs on such tables) and polls the log
-until the removal is published. The trade-off is visible in StarRocks, whose `databricks_uc` catalog reads tables
-through UniForm's Iceberg metadata — `reverse_etl_delta_source` does not appear there; StarRocks serves the
+The demo also has a `delta` sync whose source table is a **catalogManaged Delta table without UniForm** —
+the shape of the project's real tables (Change Data Feed + column mapping, no Iceberg face). All five syncs
+read over Infra's open **Delta Sharing share** (`read_engine: delta_sharing`, library 0.2.26): the official
+`delta-sharing` client serves current versions, metadata and CDF from the share endpoint with `use_delta_format=True`,
+so a sync costs **zero DBUs**, presents no storage identity, runs no warehouse compute, and works on catalogManaged
+sources natively (UC tracks versions server-side) — the setup asset therefore keeps UC's automatic `catalogManaged`
+stamp instead of dropping it. The trade-off visible in StarRocks: the share's tables reach SR through the share's
+own Iceberg face via the `databricks_share` external catalog (18 of the share's 20 tables expose one); the delta
+source (catalogManaged, plain Delta underneath) is among the tables *without* an Iceberg face, so SR serves the
 delta *target* instead. The `delta` and `company` syncs also select a **third target**: a StarRocks Primary Key
 table fed by a Routine Load (Debezium Avro for Delta, Connect JSON with an embedded schema for company), rebuilt
 by the setup job and kept in step with the source's schema changes by the same sync hooks that care for RisingWave
@@ -450,13 +451,16 @@ Show:
 Setup/rebuild has already delivered the first snapshot. After a later Databricks change, run
 **`reverse_etl_avro_sync_job`** (or materialize **`reverse_etl_avro_to_kafka`**) for an incremental sync.
 
-How it reads the changes depends on the sync's configured engine. The avro, cdf, orders and company
-syncs use `read_engine: databricks_sql`: Statement Execution serves `table_changes()` from the
-warehouse. The delta sync uses `read_engine: delta_rss` with `storage_credential: vended`:
-`kaizen_dagster_reverse_etl.core.delta_reader` reconstructs each commit's changes directly from
-storage under a short-lived, table-scoped credential — no Spark, warehouse, or direct storage identity.
-Before any data read, a no-op check compares the source's current version with the watermark and ends
-when they are equal. Every demo sync stores that watermark in its own UC Iceberg state table, read and
+How it reads the changes depends on the sync's configured engine. All five syncs now use
+`read_engine: delta_sharing`: `kaizen_dagster_reverse_etl.core.sharing_reader` serves current versions,
+row fields and CDF from Infra's open share through the official `delta-sharing` client (CDF requested in
+delta format, which columnMapping sources require) — no Spark, no warehouse, no storage identity, zero DBU.
+(The superseded engines remain in the library: `databricks_sql` ran `table_changes()` over Statement
+Execution at ~2–5s warehouse per sync; `delta_rss` + vended credentials read Delta logs directly but cannot
+read catalogManaged tables.) Before any data read, a no-op check compares the source's current version with
+the watermark and ends when they are equal — and a watermark *ahead* of the source (a dropped-and-recreated
+table) fails loudly instead of silently skipping changes. Every demo sync stores that watermark in its own
+UC Iceberg state table, read and
 written by PyIceberg over vended credentials. The reusable library also supports Delta, Postgres and
 DuckDB state; its fallback is Delta, but the demo explicitly selects Iceberg everywhere. The change
 feed is read from the version after the watermark — one chunk at a time (10
@@ -534,7 +538,8 @@ column vanished, and drops it from RisingWave (with its `<col>_ts` generated com
 metadata shows `columns_dropped`. Guards worth saying out loud: propagation only fires on a version change and
 only on evidence from the recorded schema (a partial schema read can never cascade into drops); it is on for
 every sync, and every source table is created with `delta.columnMapping.mode = 'name'` — column mapping is not
-a UniForm feature, it is simply what lets Delta accept `DROP COLUMN` (the plain-Delta `delta` source included).
+a UniForm feature, it is simply what lets Delta accept `DROP COLUMN` (the catalogManaged no-UniForm `delta`
+source included).
 One caveat for hand-testing: the Postgres sink caches the table schema in
 memory, so if you drop a column in Postgres *manually* while the source still sends it, the task fails
 unrecoverably and needs `POST /connectors/<sink>/tasks/0/restart` — the automated path avoids this because
@@ -636,9 +641,16 @@ StarRocks already has that catalog (`databricks_uc`), so in a SQL client on Star
 SELECT * FROM databricks_uc.sr_poc_vented_test2.reverse_etl_avro_source;
 ```
 
-The delta source is deliberately **plain Delta**, not UniForm: its vended delta-rs reader requires a
-non-`catalogManaged` protocol. It therefore does not appear in `databricks_uc`; StarRocks instead
-serves the delta *target* through Routine Load. The separate watermark tables are UC Iceberg for all
+The delta source is **catalogManaged Delta without UniForm** (the real tables' shape), so it has no Iceberg
+face and does not appear in `databricks_uc`; StarRocks instead serves the delta *target* through Routine
+Load. The other four sources read from the share's Iceberg face through the `databricks_share` external
+catalog (PyIceberg-compatible REST endpoint, warehouse = the share name) as well as through `databricks_uc`:
+
+```sql
+SELECT * FROM databricks_share.sr_poc_external.reverse_etl_avro_source;
+```
+
+The separate watermark tables are UC Iceberg for all
 five syncs, accessed by PyIceberg with vended credentials. Before the current catalog arrangement, an
 HMS-shim `delta_federation` catalog served federation; it was retired on 2026-12-12. See
 [STARROCKS_SERVING_LAYER.md](STARROCKS_SERVING_LAYER.md).
@@ -651,8 +663,9 @@ Change a row in Databricks, wait a few seconds, and run it again. Rules to know:
   created before this change has to go through reset and setup again, or Unity Catalog answers "not an Iceberg
   compatible table".
 - The reader needs `EXTERNAL USE SCHEMA` on `sr_poc_vented_test2` (the `databricks_uc` catalog already has it).
-  The four UniForm sources need the creation-time UniForm properties; the plain-Delta delta source is
-  intentionally excluded from this read path.
+  The four UniForm sources need the creation-time UniForm properties; the delta source (catalogManaged, no
+  UniForm) is intentionally excluded from this read path — the share's Iceberg face covers it for tables that
+  expose one, which the delta source does not.
 - Not tested yet: a long run of syncs on a UniForm table. A short run (inserts, an update, a delete) was verified.
 
 ## 7. Show the sink health check (optional, about 5 minutes)

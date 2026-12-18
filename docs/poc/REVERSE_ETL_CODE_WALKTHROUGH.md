@@ -1,6 +1,6 @@
 # Reverse-ETL sync: a code walkthrough (Dagster side)
 
-*Written 2026-10-16, against the code as of that date (OSS Delta extraction, Avro encoding, cost meter all in). Updated 2026-10-19 for the delta-rs reconstruction backend — the OSS-Spark and SQL-warehouse branches described in the original are gone ([`REVERSE_ETL_SPARK_FREE_FINDINGS.md`](REVERSE_ETL_SPARK_FREE_FINDINGS.md) has the why and the measurements). Updated 2026-11-05 for the then-new delta state backend, and again on 2026-12-14: all five demo syncs now explicitly select UC Iceberg state through PyIceberg with vended credentials; `delta` remains the reusable library's fallback. The vendored library is 0.2.22.*
+*Written 2026-10-16, against the code as of that date (OSS Delta extraction, Avro encoding, cost meter all in). Updated 2026-10-19 for the delta-rs reconstruction backend — the OSS-Spark and SQL-warehouse branches described in the original are gone ([`REVERSE_ETL_SPARK_FREE_FINDINGS.md`](REVERSE_ETL_SPARK_FREE_FINDINGS.md) has the why and the measurements). Updated 2026-11-05 for the then-new delta state backend, on 2026-12-14 for the UC Iceberg state selection, and on 2026-12-18: all five demo syncs now read over Infra's open Delta Sharing share (`read_engine: delta_sharing`, library 0.2.26) — the SQL and vended delta-rs readers remain in the library as fallbacks. The vendored library is 0.2.26.*
 
 > **2026-11-09 — the sync engine moved to the vendored library.** The fork this
 > walkthrough describes (`orchestration/assets/reverse_etl_cdf_setup.py`, then
@@ -192,7 +192,9 @@ attributes:
     state_table: reverse_etl_avro_state
     state_schema: sr_poc_vented_test2
     state_backend: iceberg     # every demo sync; library fallback is delta
-    read_engine: databricks_sql
+    read_engine: delta_sharing
+    sharing_profile: /secrets/sharing/open_sharing_test.share
+    sharing_share: open_sharing_test
     kafka_topic: reverse_etl_avro_topic
     encoding: avro             # Confluent wire format + staging registry
     propagate_drops: true
@@ -569,12 +571,14 @@ All factories take the config and return Dagster objects; all names come from it
   mapping, deletion vectors off — plus the identity key — and the watermark state
   table. Since 2026-12-13 the source shape is **per sync**: the four UniForm
   sources add UniForm/iceberg compat (StarRocks reads them through
-  `databricks_uc`); the delta sync's source stays **plain Delta** (no UniForm) for
-  the vended delta-rs engine — and because UC auto-upgrades managed tables on its
-  own storage to `catalogManaged` at CREATE (which blocks delta-rs,
-  delta-io/delta-rs#4549), the asset drops the feature right after the CREATE and
-  polls the Delta log until delta-rs can load the head (the removal publishes
-  asynchronously, ~2s measured). For the delta backend the state table is the
+  `databricks_uc` and the share's Iceberg face); the delta sync's source is
+  **catalogManaged Delta without UniForm** — the real tables' shape — read by the
+  `delta_sharing` engine, which handles catalogManaged natively (2026-12-18; before
+  that the vended delta-rs engine required dropping UC's automatic
+  `catalogManaged` upgrade right after CREATE — delta-io/delta-rs#4549 — and
+  polling the log until the removal published, ~2s measured; the sharing engine
+  needs none of that, so the asset keeps the stamp). For the delta backend the
+  state table is the
   sync's own UC Delta table `cfg.state_fqn`, created with one warehouse
   statement — `delta_state_ddl()` with `delta.enableDeletionVectors` and
   `delta.enableRowTracking` disabled, the Databricks defaults delta-rs cannot
@@ -762,7 +766,7 @@ gotcha in §11).
 |---|---|
 | Demo change (e.g. `UPDATE`) commits → new source version | `reverse_etl_change.py` `make_change` |
 | Sync materializes: watermark + `last_schema` read | `precheck_versions` through the configured state backend (PyIceberg + vended credentials in the demo), reused; `_read_state` only as the fail-open fallback |
-| CDF rows read since `last_version + 1` | `databricks_sql_reader.table_changes()` for the four SQL-engine syncs; `delta_reader.read_changes()` for the vended delta-rs sync |
+| CDF rows read since `last_version + 1` | `sharing_reader.read_changes()` over the Delta Sharing share for every demo sync (delta format, zero DBU); the superseded readers remain in the library — `databricks_sql_reader.table_changes()` (warehouse) and `delta_reader.read_changes()` (vended delta-rs, non-catalogManaged tables only) |
 | Rows → Debezium envelopes | `_to_debezium_events` |
 | Source schema read (pinned to the chunk's top commit); RisingWave columns added | `get_schema(location, version=chunk_to)` (delta-rs, cached per run) or one SQL `information_schema` read per chunk → `reverse_etl_risingwave_setup.add_missing_columns` (once per unchanged schema per run) |
 | Avro schemas registered; events produced, delivery verified | `_register_avro_schemas` → `_produce_to_kafka` |
@@ -895,14 +899,19 @@ gotcha in §11).
   replayed. The forced path starts its producer immediately after the topic check, hiding the
   handshake behind state/source setup and the version read. The sync returns its emitted row
   count for the demo's readiness gate; ordinary sync jobs leave the flag false.
-- **UniForm split** (updated 2026-12-13): the four SQL-engine sources stay
-  UniForm (Iceberg readers); the delta source is deliberately **plain Delta** —
-  its reader is the vended delta-rs engine (0.2.15's `storage_credential: vended`),
-  which requires a non-catalogManaged protocol (delta-io/delta-rs#4549), and the
-  trade is StarRocks cannot see the source (no Iceberg face) — SR serves the delta
-  *target* instead. A Delta-backend state table must keep a delta-rs-compatible protocol
+- **UniForm split** (updated 2026-12-18): the four SQL-engine sources stay
+  UniForm (Iceberg readers); the delta source is **catalogManaged Delta without
+  UniForm** — the real tables' shape — read by the `delta_sharing` engine
+  (0.2.26), which handles catalogManaged natively. Previously it was plain Delta
+  for the vended delta-rs engine (0.2.15's `storage_credential: vended`), which
+  required a non-catalogManaged protocol (delta-io/delta-rs#4549), and the trade
+  was StarRocks could not see the source (no Iceberg face) — SR serves the delta
+  *target* instead; that trade still holds for the delta source, while the other
+  four are also readable through the share's Iceberg face (`databricks_share`).
+  A Delta-backend state table must keep a delta-rs-compatible protocol
   (deletion vectors and row tracking disabled). The demo instead uses UC Iceberg state:
-  setup runs `iceberg_state_ddl()` and drops `catalogManaged`, then PyIceberg reads and
+  setup runs `iceberg_state_ddl()` (keeping `catalogManaged` for the sharing
+  engine), then PyIceberg reads and
   writes with vended credentials. Before those backends, the constraint was dual-writer
   access, and `scripts/archive/convert_state_tables_plain_delta.py` migrated the first
   tables.

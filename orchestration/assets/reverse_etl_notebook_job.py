@@ -116,7 +116,13 @@ def trigger_notebook_sync(context: OpExecutionContext, config: TriggerNotebookSy
         columns_added = add_missing_columns(
             risingwave,
             registry,
-            risingwave_target_config(sync_config.targets_config(), source_fqn=sync_config.source_fqn),
+            risingwave_target_config(
+                sync_config.targets_config(),
+                source_fqn=sync_config.source_fqn,
+                read_engine=getattr(sync_config, "read_engine", "delta_rss"),
+                sharing_profile=getattr(sync_config, "sharing_profile", ""),
+                sharing_share=getattr(sync_config, "sharing_share", ""),
+            ),
             connections.source_row_fields(databricks, token, sync_config),
         )
         if columns_added:

@@ -251,17 +251,23 @@ def source_schema(
     the way the sync reads them: on `databricks_sql` the warehouse's information_schema
     serves the schema (the SP has no blob access on the vendable UC storage — a delta-rs
     read of the table's location 403s on the unity-storage paths) and the ids are
-    unrecordable there ({} — the documented trade-off); on `delta_rss` delta-rs reads both
-    under a vended credential — the same per-call vend the sync's data read uses, because
-    the bare location 403s on the vended account (the SP holds no storage RBAC there by
-    design; in a sync run the sync has already set the credential, but a standalone asset
-    run — the recovery's SR target, the notebook job, the drt setup — must vend its own).
-    Every schema consumer goes through this one place, so the engine choice lives in the
-    sync's config alone."""
-    if getattr(cfg, "read_engine", "delta_rss") == "databricks_sql":
+    unrecordable there ({} — the documented trade-off); on `delta_sharing` the share's
+    table metadata serves it (no warehouse, no storage, catalogManaged read natively);
+    on `delta_rss` delta-rs reads both under a vended credential — the same per-call
+    vend the sync's data read uses, because the bare location 403s on the vended
+    account (the SP holds no storage RBAC there by design; in a sync run the sync has
+    already set the credential, but a standalone asset run — the recovery's SR target,
+    the notebook job, the drt setup — must vend its own). Every schema consumer goes
+    through this one place, so the engine choice lives in the sync's config alone."""
+    engine = getattr(cfg, "read_engine", "delta_rss")
+    if engine == "databricks_sql":
         from kaizen_dagster_reverse_etl.core.databricks_sql_reader import get_row_fields as _sql_row_fields
 
         return _sql_row_fields(databricks, token, cfg.source_fqn), {}
+    if engine == "delta_sharing":
+        from kaizen_dagster_reverse_etl.core import sharing_reader
+
+        return sharing_reader.get_row_fields(cfg), {}
     from kaizen_dagster_reverse_etl.core import delta_reader
     from kaizen_dagster_reverse_etl.core.connections import DatabricksApi as LibraryDatabricks
 

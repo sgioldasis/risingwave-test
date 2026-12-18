@@ -122,7 +122,13 @@ def _propagate_column_drops(
     # The RisingWave helpers take the slim target config (release design step 4): the demo
     # bridge composes it from the merged config, source_fqn included (the Avro registration
     # re-derives the envelope from it).
-    risingwave_cfg = risingwave_target_config(cfg.targets_config(), source_fqn=cfg.source_fqn)
+    risingwave_cfg = risingwave_target_config(
+            cfg.targets_config(),
+            source_fqn=cfg.source_fqn,
+            read_engine=cfg.read_engine,
+            sharing_profile=cfg.sharing_profile,
+            sharing_share=cfg.sharing_share,
+        )
     if renames:
         log.info(f"Source renamed column(s) {[f'{old} -> {new}' for old, new in renames]} — propagating to the targets")
         from .reverse_etl_postgres_setup import rename_columns_in_postgres
@@ -179,7 +185,13 @@ class DemoSyncHooks(SyncHooks):
                 added = add_missing_columns(
                     connections.risingwave(),
                     connections.registry(),
-                    risingwave_target_config(cfg.targets_config(), source_fqn=cfg.source_fqn),
+                    risingwave_target_config(
+            cfg.targets_config(),
+            source_fqn=cfg.source_fqn,
+            read_engine=cfg.read_engine,
+            sharing_profile=cfg.sharing_profile,
+            sharing_share=cfg.sharing_share,
+        ),
                     row_fields,
                 )
                 # Cache only after a successful check: a failed ALTER/registration
@@ -198,7 +210,13 @@ class DemoSyncHooks(SyncHooks):
             else:
                 added = add_missing_columns_to_starrocks(
                     connections.starrocks(),
-                    starrocks_target_config(cfg.targets_config(), source_fqn=cfg.source_fqn),
+                    starrocks_target_config(
+                        cfg.targets_config(),
+                        source_fqn=cfg.source_fqn,
+                        read_engine=cfg.read_engine,
+                        sharing_profile=cfg.sharing_profile,
+                        sharing_share=cfg.sharing_share,
+                    ),
                     row_fields,
                 )
                 self._target_schema_cache["starrocks"] = schema_key
@@ -227,7 +245,15 @@ class DemoSyncHooks(SyncHooks):
         # connection and slim config exist only when the target is selected.
         starrocks = connections.starrocks() if "starrocks" in cfg.targets else None
         starrocks_cfg = (
-            starrocks_target_config(cfg.targets_config(), source_fqn=cfg.source_fqn) if starrocks is not None else None
+            starrocks_target_config(
+                cfg.targets_config(),
+                source_fqn=cfg.source_fqn,
+                read_engine=cfg.read_engine,
+                sharing_profile=cfg.sharing_profile,
+                sharing_share=cfg.sharing_share,
+            )
+            if starrocks is not None
+            else None
         )
         columns_dropped: dict[str, list[str]] = {}
         columns_renamed: list[str] = []

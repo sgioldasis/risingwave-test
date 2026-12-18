@@ -2,7 +2,7 @@
 
 **Snapshot date:** 2026-12-18
 
-**Library:** `kaizen-dagster-reverse-etl` **0.2.22**
+**Library:** `kaizen-dagster-reverse-etl` **0.2.26**
 
 **Purpose:** one NotebookLM source containing the complete production and test code that demonstrates how this project installs, configures, composes, runs, extends, and verifies the reverse-ETL library.
 
@@ -14,7 +14,7 @@ Three similarly named surfaces are intentionally separated:
 2. **Active demo component:** `orchestration.components.reverse_etl_cdf_demo.ReverseEtlCdfDemo`. All five current demo YAML files instantiate this component. It adds demo setup, seed/reset/rebuild jobs, target assets, and hooks around the library's `build_sync_asset`.
 3. **Project compatibility/reusable wrappers:** `orchestration/components/reverse_etl_cdf_sync.py` and `reverse_etl_targets.py`. These predate the final released scope and are not the component instantiated by current demo YAML.
 
-Where a historical docstring conflicts with the 0.2.22 library implementation, the library source and active demo composition are authoritative. Files are reproduced in full, not truncated. Source comments may describe the design generation in which that file was introduced.
+Where a historical docstring conflicts with the 0.2.26 library implementation, the library source and active demo composition are authoritative. Files are reproduced in full, not truncated. Source comments may describe the design generation in which that file was introduced.
 
 No `.env` files, credential payloads, logs, virtual-environment files, or binary fixtures are included. Environment variable names and fake test credentials remain because they are part of the code contract. Empty package-marker `__init__.py` files contain no code and are omitted. The separate DRT implementation is not reverse-ETL library usage; its comparison documentation is retained in the documentation compendium, and the Databricks notebook comparison path is included here.
 
@@ -37,129 +37,130 @@ orchestration/defs/reverse_etl_{avro,cdf,company,delta,orders}/defs.yaml
 
 | # | Source file | Lines | SHA-256 (first 12) |
 |---:|---|---:|---|
-| 1 | `pyproject.toml` | 150 | `d469ab81ca22` |
-| 2 | `orchestration/defs/reverse_etl_avro/defs.yaml` | 72 | `49c1ce7253a0` |
-| 3 | `orchestration/defs/reverse_etl_cdf/defs.yaml` | 65 | `0b3e4cbba7e7` |
-| 4 | `orchestration/defs/reverse_etl_company/defs.yaml` | 40 | `911c3135da4b` |
-| 5 | `orchestration/defs/reverse_etl_delta/defs.yaml` | 100 | `50114b71bf14` |
-| 6 | `orchestration/defs/reverse_etl_orders/defs.yaml` | 68 | `20ac171feee4` |
+| 1 | `pyproject.toml` | 150 | `769e82014d06` |
+| 2 | `orchestration/defs/reverse_etl_avro/defs.yaml` | 78 | `4d8656762e62` |
+| 3 | `orchestration/defs/reverse_etl_cdf/defs.yaml` | 71 | `d69314d1e5a7` |
+| 4 | `orchestration/defs/reverse_etl_company/defs.yaml` | 46 | `f61ea632ce2a` |
+| 5 | `orchestration/defs/reverse_etl_delta/defs.yaml` | 104 | `758e08c8fffc` |
+| 6 | `orchestration/defs/reverse_etl_orders/defs.yaml` | 74 | `f60bae6af275` |
 | 7 | `orchestration/reverse_etl_definitions.py` | 72 | `dbab0f44cc21` |
-| 8 | `orchestration/components/reverse_etl_cdf_demo.py` | 191 | `08fddb71675a` |
-| 9 | `orchestration/assets/reverse_etl_config.py` | 596 | `574796e5061d` |
-| 10 | `orchestration/assets/reverse_etl_defs.py` | 246 | `a3c56ff5fee8` |
-| 11 | `orchestration/assets/reverse_etl_demo_hooks.py` | 315 | `9bc6d4c8b38c` |
+| 8 | `orchestration/components/reverse_etl_cdf_demo.py` | 200 | `31f92f3fbb52` |
+| 9 | `orchestration/assets/reverse_etl_config.py` | 624 | `286aee40a54a` |
+| 10 | `orchestration/assets/reverse_etl_defs.py` | 262 | `77f772731483` |
+| 11 | `orchestration/assets/reverse_etl_demo_hooks.py` | 341 | `a00a1e0a5bdb` |
 
-### Part II — Released kaizen-dagster-reverse-etl 0.2.22 library
+### Part II — Released kaizen-dagster-reverse-etl 0.2.26 library
 
 | # | Source file | Lines | SHA-256 (first 12) |
 |---:|---|---:|---|
-| 12 | `dagster-workspace/libraries/kaizen-dagster-reverse-etl/pyproject.toml` | 88 | `1d1a5ea31879` |
+| 12 | `dagster-workspace/libraries/kaizen-dagster-reverse-etl/pyproject.toml` | 93 | `a4879ec71d37` |
 | 13 | `dagster-workspace/libraries/kaizen-dagster-reverse-etl/src/kaizen_dagster_reverse_etl/__init__.py` | 1 | `0cb4de141e74` |
 | 14 | `dagster-workspace/libraries/kaizen-dagster-reverse-etl/src/kaizen_dagster_reverse_etl/components/cdf_sync/__init__.py` | 1 | `3723fb7627a5` |
 | 15 | `dagster-workspace/libraries/kaizen-dagster-reverse-etl/src/kaizen_dagster_reverse_etl/components/cdf_sync/component.py` | 135 | `25949e8f031c` |
-| 16 | `dagster-workspace/libraries/kaizen-dagster-reverse-etl/src/kaizen_dagster_reverse_etl/components/cdf_sync/config.py` | 165 | `999bae6819d0` |
+| 16 | `dagster-workspace/libraries/kaizen-dagster-reverse-etl/src/kaizen_dagster_reverse_etl/components/cdf_sync/config.py` | 188 | `a09775ba8ec7` |
 | 17 | `dagster-workspace/libraries/kaizen-dagster-reverse-etl/src/kaizen_dagster_reverse_etl/components/cdf_sync/naming.py` | 58 | `c451ac1f2569` |
-| 18 | `dagster-workspace/libraries/kaizen-dagster-reverse-etl/src/kaizen_dagster_reverse_etl/components/cdf_sync/sync.py` | 1367 | `2f2f59021487` |
+| 18 | `dagster-workspace/libraries/kaizen-dagster-reverse-etl/src/kaizen_dagster_reverse_etl/components/cdf_sync/sync.py` | 1446 | `6f4f3cb394db` |
 | 19 | `dagster-workspace/libraries/kaizen-dagster-reverse-etl/src/kaizen_dagster_reverse_etl/core/connections.py` | 525 | `839cf65012bc` |
 | 20 | `dagster-workspace/libraries/kaizen-dagster-reverse-etl/src/kaizen_dagster_reverse_etl/core/delta_reader.py` | 964 | `200c24a460e6` |
 | 21 | `dagster-workspace/libraries/kaizen-dagster-reverse-etl/src/kaizen_dagster_reverse_etl/core/databricks_sql_reader.py` | 500 | `2862941cea18` |
-| 22 | `dagster-workspace/libraries/kaizen-dagster-reverse-etl/src/kaizen_dagster_reverse_etl/core/state.py` | 719 | `4d5887a29522` |
-| 23 | `dagster-workspace/libraries/kaizen-dagster-reverse-etl/src/kaizen_dagster_reverse_etl/core/wire.py` | 679 | `136b1800d365` |
-| 24 | `dagster-workspace/libraries/kaizen-dagster-reverse-etl/src/kaizen_dagster_reverse_etl/core/warehouse_meter.py` | 42 | `70cccdfee00d` |
+| 22 | `dagster-workspace/libraries/kaizen-dagster-reverse-etl/src/kaizen_dagster_reverse_etl/core/sharing_reader.py` | 280 | `b7da280a7471` |
+| 23 | `dagster-workspace/libraries/kaizen-dagster-reverse-etl/src/kaizen_dagster_reverse_etl/core/state.py` | 733 | `de38f2f335a5` |
+| 24 | `dagster-workspace/libraries/kaizen-dagster-reverse-etl/src/kaizen_dagster_reverse_etl/core/wire.py` | 679 | `136b1800d365` |
+| 25 | `dagster-workspace/libraries/kaizen-dagster-reverse-etl/src/kaizen_dagster_reverse_etl/core/warehouse_meter.py` | 42 | `70cccdfee00d` |
 
 ### Part III — Project setup, targets, connections, and operating assets
 
 | # | Source file | Lines | SHA-256 (first 12) |
 |---:|---|---:|---|
-| 25 | `orchestration/components/reverse_etl_cdf_sync.py` | 123 | `9c27c577aad4` |
-| 26 | `orchestration/components/reverse_etl_targets.py` | 163 | `b90fba36cc80` |
-| 27 | `orchestration/assets/reverse_etl_cdf_setup.py` | 135 | `3d4f7064ca1c` |
-| 28 | `orchestration/assets/reverse_etl_demo_assets.py` | 373 | `b81272f907c7` |
-| 29 | `orchestration/assets/reverse_etl_topic.py` | 57 | `654b579d2b83` |
-| 30 | `orchestration/assets/kafka_topics_setup.py` | 101 | `f0cb16299b5a` |
-| 31 | `orchestration/assets/reverse_etl_state.py` | 314 | `11cdc95452c1` |
-| 32 | `orchestration/assets/reverse_etl_connections.py` | 300 | `1910235d82e1` |
-| 33 | `orchestration/assets/databricks_cost_meter.py` | 48 | `b613810ae24f` |
-| 34 | `orchestration/assets/reverse_etl_initialized.py` | 193 | `89550998fd8e` |
-| 35 | `orchestration/assets/reverse_etl_reset.py` | 197 | `0a4fbf021ac5` |
-| 36 | `orchestration/assets/reverse_etl_change.py` | 273 | `c219dab5e9bf` |
-| 37 | `orchestration/assets/reverse_etl_risingwave_setup.py` | 366 | `a018a153bb5b` |
-| 38 | `orchestration/assets/reverse_etl_postgres_setup.py` | 110 | `44b4f082e955` |
-| 39 | `orchestration/assets/reverse_etl_debezium_sink.py` | 151 | `7ac076ff1d30` |
-| 40 | `orchestration/assets/reverse_etl_starrocks_target.py` | 434 | `69efe2101c98` |
-| 41 | `orchestration/assets/reverse_etl_duckdb_target.py` | 135 | `c302bd9fd63d` |
-| 42 | `orchestration/assets/reverse_etl_health.py` | 152 | `cca1d6627cda` |
-| 43 | `orchestration/assets/reverse_etl_consumer.py` | 140 | `6578714d1e71` |
-| 44 | `orchestration/assets/reverse_etl_notebook_job.py` | 171 | `1abd092e9018` |
-| 45 | `orchestration/assets/reverse_etl_jobotron.py` | 351 | `67d98106005a` |
+| 26 | `orchestration/components/reverse_etl_cdf_sync.py` | 123 | `9c27c577aad4` |
+| 27 | `orchestration/components/reverse_etl_targets.py` | 163 | `b90fba36cc80` |
+| 28 | `orchestration/assets/reverse_etl_cdf_setup.py` | 135 | `3d4f7064ca1c` |
+| 29 | `orchestration/assets/reverse_etl_demo_assets.py` | 377 | `aec84df470ed` |
+| 30 | `orchestration/assets/reverse_etl_topic.py` | 57 | `654b579d2b83` |
+| 31 | `orchestration/assets/kafka_topics_setup.py` | 101 | `f0cb16299b5a` |
+| 32 | `orchestration/assets/reverse_etl_state.py` | 314 | `11cdc95452c1` |
+| 33 | `orchestration/assets/reverse_etl_connections.py` | 306 | `6df636fc3079` |
+| 34 | `orchestration/assets/databricks_cost_meter.py` | 48 | `b613810ae24f` |
+| 35 | `orchestration/assets/reverse_etl_initialized.py` | 197 | `352ed3256e3f` |
+| 36 | `orchestration/assets/reverse_etl_reset.py` | 197 | `0a4fbf021ac5` |
+| 37 | `orchestration/assets/reverse_etl_change.py` | 273 | `2b13b5494100` |
+| 38 | `orchestration/assets/reverse_etl_risingwave_setup.py` | 366 | `a018a153bb5b` |
+| 39 | `orchestration/assets/reverse_etl_postgres_setup.py` | 110 | `44b4f082e955` |
+| 40 | `orchestration/assets/reverse_etl_debezium_sink.py` | 151 | `7ac076ff1d30` |
+| 41 | `orchestration/assets/reverse_etl_starrocks_target.py` | 434 | `69efe2101c98` |
+| 42 | `orchestration/assets/reverse_etl_duckdb_target.py` | 135 | `c302bd9fd63d` |
+| 43 | `orchestration/assets/reverse_etl_health.py` | 152 | `cca1d6627cda` |
+| 44 | `orchestration/assets/reverse_etl_consumer.py` | 140 | `6578714d1e71` |
+| 45 | `orchestration/assets/reverse_etl_notebook_job.py` | 177 | `0dba4244aa31` |
+| 46 | `orchestration/assets/reverse_etl_jobotron.py` | 351 | `67d98106005a` |
 
 ### Part IV — Demo operation, launch runtime, and comparison notebook
 
 | # | Source file | Lines | SHA-256 (first 12) |
 |---:|---|---:|---|
-| 46 | `scripts/reverse_etl_demo_server.py` | 1461 | `7a6433bdf26a` |
-| 47 | `bin/3_run_reverse_etl_demo.sh` | 159 | `2ba46c820074` |
-| 48 | `bin/2_recover_demo_state.sh` | 571 | `c5f26ca9e65d` |
-| 49 | `bin/3_rebuild_reverse_etl.sh` | 106 | `e0c9fbca1250` |
-| 50 | `orchestration/reverse_etl_run_launcher.py` | 105 | `147ca8977248` |
-| 51 | `orchestration/reverse_etl_warm_worker.py` | 379 | `f97bab919bed` |
-| 52 | `dagster.yaml` | 25 | `384fb3ef272a` |
-| 53 | `docker-entrypoint-dagster.sh` | 101 | `594f0a9c22a8` |
-| 54 | `Dockerfile.dagster` | 126 | `6ecfc268e899` |
-| 55 | `notebooks/reverse_etl_cdf_to_kafka.py` | 484 | `cab3f605346e` |
+| 47 | `scripts/reverse_etl_demo_server.py` | 1461 | `999c70fd7010` |
+| 48 | `bin/3_run_reverse_etl_demo.sh` | 159 | `2ba46c820074` |
+| 49 | `bin/2_recover_demo_state.sh` | 571 | `c5f26ca9e65d` |
+| 50 | `bin/3_rebuild_reverse_etl.sh` | 106 | `e0c9fbca1250` |
+| 51 | `orchestration/reverse_etl_run_launcher.py` | 105 | `147ca8977248` |
+| 52 | `orchestration/reverse_etl_warm_worker.py` | 379 | `f97bab919bed` |
+| 53 | `dagster.yaml` | 25 | `384fb3ef272a` |
+| 54 | `docker-entrypoint-dagster.sh` | 101 | `594f0a9c22a8` |
+| 55 | `Dockerfile.dagster` | 126 | `6ecfc268e899` |
+| 56 | `notebooks/reverse_etl_cdf_to_kafka.py` | 484 | `cab3f605346e` |
 
 ### Part V — Executable usage examples and regression tests
 
 | # | Source file | Lines | SHA-256 (first 12) |
 |---:|---|---:|---|
-| 56 | `dagster-workspace/libraries/kaizen-dagster-reverse-etl/tests/__init__.py` | 0 | `e3b0c44298fc` |
-| 57 | `dagster-workspace/libraries/kaizen-dagster-reverse-etl/tests/conftest.py` | 244 | `f735dd5a6834` |
-| 58 | `dagster-workspace/libraries/kaizen-dagster-reverse-etl/tests/mutation_check.py` | 564 | `e8aa14cc1408` |
-| 59 | `dagster-workspace/libraries/kaizen-dagster-reverse-etl/tests/reverse_etl_fakes.py` | 591 | `d1eae7064a39` |
-| 60 | `dagster-workspace/libraries/kaizen-dagster-reverse-etl/tests/support.py` | 338 | `97cb07b3ea0c` |
-| 61 | `dagster-workspace/libraries/kaizen-dagster-reverse-etl/tests/test_asset_key_prefix.py` | 116 | `4afe1bf84c3f` |
-| 62 | `dagster-workspace/libraries/kaizen-dagster-reverse-etl/tests/test_databricks_sql_engine.py` | 741 | `89e965d36c7e` |
-| 63 | `dagster-workspace/libraries/kaizen-dagster-reverse-etl/tests/test_defs_folder_load.py` | 91 | `1b26420072ad` |
-| 64 | `dagster-workspace/libraries/kaizen-dagster-reverse-etl/tests/test_delta_reader.py` | 782 | `7a3576cab813` |
-| 65 | `dagster-workspace/libraries/kaizen-dagster-reverse-etl/tests/test_delta_reader_dv.py` | 290 | `1c302144c778` |
-| 66 | `dagster-workspace/libraries/kaizen-dagster-reverse-etl/tests/test_import_hygiene.py` | 123 | `babb8f4b4527` |
-| 67 | `dagster-workspace/libraries/kaizen-dagster-reverse-etl/tests/test_preconditions.py` | 115 | `41bc5e9c1a7b` |
-| 68 | `dagster-workspace/libraries/kaizen-dagster-reverse-etl/tests/test_properties.py` | 302 | `5c454c0996a5` |
-| 69 | `dagster-workspace/libraries/kaizen-dagster-reverse-etl/tests/test_state_backends.py` | 531 | `0786e24cdfb6` |
-| 70 | `dagster-workspace/libraries/kaizen-dagster-reverse-etl/tests/test_sync_avro.py` | 93 | `48eb81edf29b` |
-| 71 | `dagster-workspace/libraries/kaizen-dagster-reverse-etl/tests/test_sync_config_surface.py` | 50 | `f5271908c0c8` |
-| 72 | `dagster-workspace/libraries/kaizen-dagster-reverse-etl/tests/test_sync_history_and_chunks.py` | 198 | `a3883244eb73` |
-| 73 | `dagster-workspace/libraries/kaizen-dagster-reverse-etl/tests/test_sync_hooks.py` | 358 | `2dfc9c45c17d` |
-| 74 | `dagster-workspace/libraries/kaizen-dagster-reverse-etl/tests/test_sync_messages.py` | 141 | `899377d4e265` |
-| 75 | `dagster-workspace/libraries/kaizen-dagster-reverse-etl/tests/test_sync_schema_changes.py` | 259 | `ee949c665de8` |
-| 76 | `dagster-workspace/libraries/kaizen-dagster-reverse-etl/tests/test_vended_credential.py` | 214 | `003293b32b51` |
-| 77 | `dagster-workspace/libraries/kaizen-dagster-reverse-etl/tests/test_wire_format.py` | 174 | `c8e03fa64537` |
-| 78 | `tests/components/cdf_demo/test_cdf_demo_attributes.py` | 232 | `72df5fbdc7b1` |
-| 79 | `tests/components/cdf_demo/test_cdf_demo_defs.py` | 351 | `280722cd78ad` |
-| 80 | `tests/components/cdf_demo/test_cdf_demo_yaml.py` | 116 | `7f4a48e21f5d` |
-| 81 | `tests/components/cdf_sync/test_cdf_sync_attributes.py` | 126 | `04a9616ef259` |
-| 82 | `tests/components/cdf_sync/test_cdf_sync_defs.py` | 125 | `a443a3e80115` |
-| 83 | `tests/components/compat/test_defs_folder_load.py` | 85 | `9f5e07311cc8` |
-| 84 | `tests/conftest.py` | 42 | `8baae5905601` |
-| 85 | `tests/fakes.py` | 460 | `5cf5306ddc21` |
-| 86 | `tests/sync_asset/conftest.py` | 138 | `ce79a9858879` |
-| 87 | `tests/sync_asset/test_state_backends.py` | 275 | `132c8eba19d9` |
-| 88 | `tests/sync_asset/test_sync_history_and_chunks.py` | 73 | `d742bef3c542` |
-| 89 | `tests/sync_asset/test_sync_hooks.py` | 321 | `022912d2bbfe` |
-| 90 | `tests/sync_asset/test_sync_schema_changes.py` | 193 | `20ddad368c39` |
-| 91 | `tests/test_control_plane_cache.py` | 83 | `7f728c13a288` |
-| 92 | `tests/test_delta_reader.py` | 547 | `66c7bfe612e7` |
-| 93 | `tests/test_delta_reader_dv.py` | 206 | `ec9be14f0a35` |
-| 94 | `tests/test_notebook_job.py` | 178 | `6a42bf266fee` |
-| 95 | `tests/test_notebook_parity.py` | 176 | `c60d9d416dae` |
-| 96 | `tests/test_properties.py` | 223 | `e3c9c315fbed` |
-| 97 | `tests/test_reverse_etl_consumer.py` | 166 | `8beab135f00f` |
-| 98 | `tests/test_reverse_etl_definitions.py` | 111 | `dc4af52eec6d` |
-| 99 | `tests/test_reverse_etl_warm_worker.py` | 397 | `06ab7876fd0c` |
-| 100 | `tests/test_risingwave_setup.py` | 429 | `d3e80be7b4cd` |
-| 101 | `tests/test_types.py` | 227 | `26d0e43f2a09` |
-| 102 | `tests/test_wire_format.py` | 123 | `b64be25553c3` |
-| 103 | `tests/test_table_setup.py` | 190 | `414478e487d6` |
+| 57 | `dagster-workspace/libraries/kaizen-dagster-reverse-etl/tests/__init__.py` | 1 | `e3b0c44298fc` |
+| 58 | `dagster-workspace/libraries/kaizen-dagster-reverse-etl/tests/conftest.py` | 244 | `f735dd5a6834` |
+| 59 | `dagster-workspace/libraries/kaizen-dagster-reverse-etl/tests/mutation_check.py` | 612 | `bd3decb1aacb` |
+| 60 | `dagster-workspace/libraries/kaizen-dagster-reverse-etl/tests/reverse_etl_fakes.py` | 593 | `3e0911440327` |
+| 61 | `dagster-workspace/libraries/kaizen-dagster-reverse-etl/tests/support.py` | 338 | `97cb07b3ea0c` |
+| 62 | `dagster-workspace/libraries/kaizen-dagster-reverse-etl/tests/test_asset_key_prefix.py` | 116 | `4afe1bf84c3f` |
+| 63 | `dagster-workspace/libraries/kaizen-dagster-reverse-etl/tests/test_databricks_sql_engine.py` | 741 | `89e965d36c7e` |
+| 64 | `dagster-workspace/libraries/kaizen-dagster-reverse-etl/tests/test_defs_folder_load.py` | 91 | `1b26420072ad` |
+| 65 | `dagster-workspace/libraries/kaizen-dagster-reverse-etl/tests/test_delta_reader.py` | 782 | `7a3576cab813` |
+| 66 | `dagster-workspace/libraries/kaizen-dagster-reverse-etl/tests/test_delta_reader_dv.py` | 290 | `1c302144c778` |
+| 67 | `dagster-workspace/libraries/kaizen-dagster-reverse-etl/tests/test_import_hygiene.py` | 123 | `babb8f4b4527` |
+| 68 | `dagster-workspace/libraries/kaizen-dagster-reverse-etl/tests/test_preconditions.py` | 115 | `41bc5e9c1a7b` |
+| 69 | `dagster-workspace/libraries/kaizen-dagster-reverse-etl/tests/test_properties.py` | 302 | `5c454c0996a5` |
+| 70 | `dagster-workspace/libraries/kaizen-dagster-reverse-etl/tests/test_state_backends.py` | 556 | `d5f0847dd520` |
+| 71 | `dagster-workspace/libraries/kaizen-dagster-reverse-etl/tests/test_sync_avro.py` | 93 | `48eb81edf29b` |
+| 72 | `dagster-workspace/libraries/kaizen-dagster-reverse-etl/tests/test_sync_config_surface.py` | 50 | `f5271908c0c8` |
+| 73 | `dagster-workspace/libraries/kaizen-dagster-reverse-etl/tests/test_sync_history_and_chunks.py` | 198 | `a3883244eb73` |
+| 74 | `dagster-workspace/libraries/kaizen-dagster-reverse-etl/tests/test_sync_hooks.py` | 358 | `2dfc9c45c17d` |
+| 75 | `dagster-workspace/libraries/kaizen-dagster-reverse-etl/tests/test_sync_messages.py` | 141 | `899377d4e265` |
+| 76 | `dagster-workspace/libraries/kaizen-dagster-reverse-etl/tests/test_sync_schema_changes.py` | 259 | `ee949c665de8` |
+| 77 | `dagster-workspace/libraries/kaizen-dagster-reverse-etl/tests/test_vended_credential.py` | 214 | `003293b32b51` |
+| 78 | `dagster-workspace/libraries/kaizen-dagster-reverse-etl/tests/test_wire_format.py` | 174 | `c8e03fa64537` |
+| 79 | `tests/components/cdf_demo/test_cdf_demo_attributes.py` | 234 | `a92eace4c8f4` |
+| 80 | `tests/components/cdf_demo/test_cdf_demo_defs.py` | 351 | `280722cd78ad` |
+| 81 | `tests/components/cdf_demo/test_cdf_demo_yaml.py` | 116 | `7f4a48e21f5d` |
+| 82 | `tests/components/cdf_sync/test_cdf_sync_attributes.py` | 126 | `04a9616ef259` |
+| 83 | `tests/components/cdf_sync/test_cdf_sync_defs.py` | 125 | `a443a3e80115` |
+| 84 | `tests/components/compat/test_defs_folder_load.py` | 85 | `9f5e07311cc8` |
+| 85 | `tests/conftest.py` | 42 | `8baae5905601` |
+| 86 | `tests/fakes.py` | 460 | `5cf5306ddc21` |
+| 87 | `tests/sync_asset/conftest.py` | 138 | `ce79a9858879` |
+| 88 | `tests/sync_asset/test_state_backends.py` | 275 | `132c8eba19d9` |
+| 89 | `tests/sync_asset/test_sync_history_and_chunks.py` | 73 | `d742bef3c542` |
+| 90 | `tests/sync_asset/test_sync_hooks.py` | 321 | `022912d2bbfe` |
+| 91 | `tests/sync_asset/test_sync_schema_changes.py` | 192 | `20ddad368c39` |
+| 92 | `tests/test_control_plane_cache.py` | 83 | `7f728c13a288` |
+| 93 | `tests/test_delta_reader.py` | 547 | `66c7bfe612e7` |
+| 94 | `tests/test_delta_reader_dv.py` | 206 | `ec9be14f0a35` |
+| 95 | `tests/test_notebook_job.py` | 178 | `6a42bf266fee` |
+| 96 | `tests/test_notebook_parity.py` | 176 | `c60d9d416dae` |
+| 97 | `tests/test_properties.py` | 223 | `e3c9c315fbed` |
+| 98 | `tests/test_reverse_etl_consumer.py` | 166 | `8beab135f00f` |
+| 99 | `tests/test_reverse_etl_definitions.py` | 111 | `dc4af52eec6d` |
+| 100 | `tests/test_reverse_etl_warm_worker.py` | 397 | `06ab7876fd0c` |
+| 101 | `tests/test_risingwave_setup.py` | 429 | `d3e80be7b4cd` |
+| 102 | `tests/test_types.py` | 227 | `26d0e43f2a09` |
+| 103 | `tests/test_wire_format.py` | 123 | `b64be25553c3` |
+| 104 | `tests/test_table_setup.py` | 226 | `e92032885499` |
 
 **Total complete source files: 103.**
 
@@ -169,7 +170,7 @@ Execution begins here: the five demo YAML instances, the lean Definitions entry 
 
 ### 1. `pyproject.toml`
 
-**Lines:** 150 · **SHA-256:** `d469ab81ca22`
+**Lines:** 150 · **SHA-256:** `769e82014d06`
 
 ````toml
 [project]
@@ -258,7 +259,7 @@ dependencies = [
 [tool.uv.sources]
 # The vendored wheel (see the dependency comment above): a plain file in the repo,
 # so uv sync --frozen never needs network access to Kaizen systems.
-kaizen-dagster-reverse-etl = { path = "vendor/kaizen_dagster_reverse_etl-0.2.22-py3-none-any.whl" }
+kaizen-dagster-reverse-etl = { path = "vendor/kaizen_dagster_reverse_etl-0.2.26-py3-none-any.whl" }
 kaizen-dagster-jobotron = { path = "vendor/kaizen_dagster_jobotron-0.1.1-py3-none-any.whl" }
 
 [tool.dagster]
@@ -326,7 +327,7 @@ ignore = ["E501"]
 
 ### 2. `orchestration/defs/reverse_etl_avro/defs.yaml`
 
-**Lines:** 72 · **SHA-256:** `4a8bdaa4eb5f`
+**Lines:** 78 · **SHA-256:** `4d8656762e62`
 
 ````yaml
 # The Avro trial: the same data as the cdf sync, with the messages in Avro (Confluent wire format,
@@ -356,7 +357,13 @@ attributes:
     # warehouse statement); the comparison notebook derives the same name.
     state_schema: sr_poc_vented_test2
     state_backend: iceberg
-    read_engine: databricks_sql
+    # Delta Sharing: the same CDF rows over Infra's share (open_sharing_test) —
+    # zero DBU, no storage identity, no warehouse statement anywhere in the run
+    # (the idle pre-check is one HTTP call). See the delta sync's block for the
+    # full story and core/sharing_reader.py for the verified primitives.
+    read_engine: delta_sharing
+    sharing_profile: /secrets/sharing/open_sharing_test.share
+    sharing_share: open_sharing_test
     kafka_topic: reverse_etl_avro_topic
     # The Kafka message format: "avro" = Confluent wire format with the schemas in
     # the staging registry (one <topic>-key and <topic>-value subject per topic);
@@ -405,7 +412,7 @@ attributes:
 
 ### 3. `orchestration/defs/reverse_etl_cdf/defs.yaml`
 
-**Lines:** 65 · **SHA-256:** `86d5b4427118`
+**Lines:** 71 · **SHA-256:** `d69314d1e5a7`
 
 ````yaml
 # The demo sync. Every name is derived from `name`: reverse_etl_cdf_source,
@@ -438,7 +445,13 @@ attributes:
     # warehouse statement); the comparison notebook derives the same name.
     state_schema: sr_poc_vented_test2
     state_backend: iceberg
-    read_engine: databricks_sql
+    # Delta Sharing: the same CDF rows over Infra's share (open_sharing_test) —
+    # zero DBU, no storage identity, no warehouse statement anywhere in the run
+    # (the idle pre-check is one HTTP call). See the delta sync's block for the
+    # full story and core/sharing_reader.py for the verified primitives.
+    read_engine: delta_sharing
+    sharing_profile: /secrets/sharing/open_sharing_test.share
+    sharing_share: open_sharing_test
     kafka_topic: reverse_etl_cdf_topic
     # Same drop propagation as avro (see that defs.yaml).
     propagate_drops: true
@@ -477,7 +490,7 @@ attributes:
 
 ### 4. `orchestration/defs/reverse_etl_company/defs.yaml`
 
-**Lines:** 40 · **SHA-256:** `911c3135da4b`
+**Lines:** 46 · **SHA-256:** `f61ea632ce2a`
 
 ````yaml
 # Reverse ETL of a table copy of de_dev.kaizen_wars.dim_company
@@ -502,7 +515,13 @@ attributes:
     # warehouse statement); the comparison notebook derives the same name.
     state_schema: sr_poc_vented_test2
     state_backend: iceberg
-    read_engine: databricks_sql
+    # Delta Sharing: the same CDF rows over Infra's share (open_sharing_test) —
+    # zero DBU, no storage identity, no warehouse statement anywhere in the run
+    # (the idle pre-check is one HTTP call). See the delta sync's block for the
+    # full story and core/sharing_reader.py for the verified primitives.
+    read_engine: delta_sharing
+    sharing_profile: /secrets/sharing/open_sharing_test.share
+    sharing_share: open_sharing_test
     kafka_topic: reverse_etl_company_topic
     catalog: de_dev
     schema_name: sr_poc_vented_test2
@@ -524,23 +543,23 @@ attributes:
 
 ### 5. `orchestration/defs/reverse_etl_delta/defs.yaml`
 
-**Lines:** 100 · **SHA-256:** `baf8a637b8ba`
+**Lines:** 104 · **SHA-256:** `758e08c8fffc`
 
 ````yaml
-# The zero-DBU, no-storage-identity trial: the same pipeline and data as the avro
-# sync, but the source table is created WITHOUT UniForm (no Iceberg compat) — Change
-# Data Feed plus column mapping only (column mapping is not a UniForm feature; it is
-# what lets Delta take DROP COLUMN, so the drop-propagation demo works here too) — and
-# the sync reads it with delta-rs under a PER-RUN VENDED credential (UC's temporary
-# table credentials: a user-delegation SAS scoped to the table's own path; no storage
-# identity is presented anywhere, and the run costs zero DBUs). Vending requires the
-# source to be plain Delta: a catalogManaged table's reads must honor the catalog's
-# max version, which the deltalake binding does not expose (delta-io/delta-rs#4549).
-# The trade-off is visible in StarRocks: `reverse_etl_delta_source` does NOT appear in
-# the databricks_uc catalog there, because that reads tables through UniForm's Iceberg
-# metadata — the in-place SR reads live on the other four sources. See
-# docs/poc/REVERSE_ETL_CODE_WALKTHROUGH.md, docs/poc/REVERSE_ETL_DBU_COST_NOTES.md and
-# notebooklm/reverse_etl_technical_design.md.
+# The zero-DBU, no-storage-identity, no-warehouse trial: the same pipeline and data
+# as the avro sync, but the source table is created WITHOUT UniForm (no Iceberg
+# compat) — Change Data Feed plus column mapping only (column mapping is not a
+# UniForm feature; it is what lets Delta take DROP COLUMN, so the drop-propagation
+# demo works here too) — and the sync reads it over Infra's Delta Sharing share
+# (open_sharing_test, APR-351): zero DBUs, no storage identity, and the server-side
+# version handling reads the plain-Delta face directly. The sharing engine replaced
+# the vended delta-rs engine (which required plain Delta because a catalogManaged
+# table's reads must honor the catalog's max version — delta-io/delta-rs#4549); the
+# trade-off that remains visible in StarRocks: `reverse_etl_delta_source` does NOT
+# appear in the databricks_uc catalog there, because that reads tables through
+# UniForm's Iceberg metadata — the in-place SR reads live on the other four sources.
+# See docs/poc/REVERSE_ETL_CODE_WALKTHROUGH.md, docs/poc/REVERSE_ETL_DBU_COST_NOTES.md
+# and notebooklm/reverse_etl_technical_design.md.
 type: orchestration.components.reverse_etl_cdf_demo.ReverseEtlCdfDemo
 
 attributes:
@@ -567,22 +586,26 @@ attributes:
     # sync_name, and a shared watermark would advance against this demo's runs.
     state_schema: sr_poc_vented_test2
     state_backend: iceberg
-    # Zero-DBU with no storage identity: delta-rs reads the source's changes over
-    # storage with a per-run vended credential (UC's temporary table credentials —
-    # a user-delegation SAS scoped to the table's own path; the sync presents no
-    # storage identity anywhere). Requires the source to be PLAIN Delta: a
-    # catalogManaged table's reads must honor the catalog's max version, which the
-    # deltalake binding does not expose (upstream delta-io/delta-rs#4549) — hence
-    # uniform: false below. The trade: reverse_etl_delta_source does NOT appear in
-    # StarRocks' databricks_uc catalog (that reads UniForm's Iceberg metadata), so
-    # the in-place SR reads live on the other four sources.
-    read_engine: delta_rss
-    storage_credential: vended
+    # Zero-DBU, no storage identity, no warehouse: the sync reads the source's CDF
+    # over Infra's Delta Sharing share (APR-351) — the client fetches presigned
+    # files per commit and the server handles versioning, so no credential is
+    # presented anywhere. The sharing engine also reads catalogManaged tables
+    # delta-rs cannot (upstream delta-io/delta-rs#4549), which is why the vended
+    # delta-rs engine this replaces required the source to be plain Delta. The
+    # profile is the share recipient's credential file (bind-mounted read-only; the
+    # bearer inside expires — the run fails with a named error telling you to
+    # re-activate, or switch to the OIDC recipient when infra lands it).
+    read_engine: delta_sharing
+    sharing_profile: /secrets/sharing/open_sharing_test.share
+    sharing_share: open_sharing_test
     kafka_topic: reverse_etl_delta_topic
-    # Plain Delta (CDF + column mapping, no UniForm/Iceberg face): the vended
-    # delta-rs engine's requirement. Column mapping is NOT a UniForm feature —
-    # it is what lets Delta take DROP COLUMN and renames, so the propagation
-    # demo works here too.
+    # No UniForm — the shape of the real tables: UC stamps catalogManaged on the
+    # managed table at CREATE and the setup leaves it in place (the sharing engine
+    # reads catalogManaged natively; only the old delta-rs engine needed the stamp
+    # dropped). Column mapping is NOT a UniForm feature — it is what lets Delta
+    # take DROP COLUMN and renames, so the propagation demo works here too.
+    # Re-enabling UniForm (which would put the source back into StarRocks'
+    # databricks_uc catalog) is a separate, deliberate switch.
     uniform: false
     # Avro here too, so the registry flow is exercised against a plain-Delta
     # source (one <topic>-key and <topic>-value subject in the staging registry).
@@ -631,7 +654,7 @@ attributes:
 
 ### 6. `orchestration/defs/reverse_etl_orders/defs.yaml`
 
-**Lines:** 68 · **SHA-256:** `ffc41638369f`
+**Lines:** 74 · **SHA-256:** `f60bae6af275`
 
 ````yaml
 # The orders-shaped sync: the same pipeline as cdf, with a different table shape
@@ -666,7 +689,13 @@ attributes:
     # warehouse statement); the comparison notebook derives the same name.
     state_schema: sr_poc_vented_test2
     state_backend: iceberg
-    read_engine: databricks_sql
+    # Delta Sharing: the same CDF rows over Infra's share (open_sharing_test) —
+    # zero DBU, no storage identity, no warehouse statement anywhere in the run
+    # (the idle pre-check is one HTTP call). See the delta sync's block for the
+    # full story and core/sharing_reader.py for the verified primitives.
+    read_engine: delta_sharing
+    sharing_profile: /secrets/sharing/open_sharing_test.share
+    sharing_share: open_sharing_test
     kafka_topic: reverse_etl_orders_topic
     # Same drop propagation as avro (see that defs.yaml).
     propagate_drops: true
@@ -785,7 +814,7 @@ defs = Definitions.merge(
 
 ### 8. `orchestration/components/reverse_etl_cdf_demo.py`
 
-**Lines:** 191 · **SHA-256:** `08fddb71675a`
+**Lines:** 200 · **SHA-256:** `31f92f3fbb52`
 
 ````python
 from dataclasses import replace
@@ -833,10 +862,19 @@ class SyncAttributes(dg.Model):
     state_catalog: str | None = None
     state_schema: str | None = None
     # How the sync reads the source's change feed: "delta_rss" (default, delta-rs over
-    # the source's storage with the SP's storage identity) or "databricks_sql" (the
+    # the source's storage with the SP's storage identity), "databricks_sql" (the
     # same CDF rows via table_changes() on the warehouse — no storage access at all;
-    # the option-b engine, see the library's core/databricks_sql_reader.py).
+    # the option-b engine, see the library's core/databricks_sql_reader.py), or
+    # "delta_sharing" (the same CDF rows over a Delta Sharing share — zero DBU, no
+    # storage identity and no warehouse; the server-side version handling also reads
+    # catalogManaged tables delta-rs cannot, see the library's core/sharing_reader.py).
     read_engine: str | None = None
+    # The delta_sharing engine's fields: the path to the recipient's credential file
+    # (downloaded from the activation link; a bearer credential, so it lives outside
+    # the repo, bind-mounted read-only into the Dagster containers) and the share's
+    # name. The table URI is `{sharing_profile}#{sharing_share}.{schema}.{table}`.
+    sharing_profile: str | None = None
+    sharing_share: str | None = None
     # How the delta-rs engine authenticates against the source's storage:
     # "service_principal" (default, the env SP's client credentials) or "vended"
     # (UC vends a short-lived, table-scoped read credential per run — no storage
@@ -961,7 +999,7 @@ class ReverseEtlCdfDemo(dg.Component, dg.Model, dg.Resolvable):
         overrides.update(
             {
                 field: getattr(self.sync, field)
-                for field in ("uniform", "propagate_drops", "encoding", "schema_registry_url", "state_backend", "state_path", "state_schema", "state_catalog", "read_engine", "storage_credential")
+                for field in ("uniform", "propagate_drops", "encoding", "schema_registry_url", "state_backend", "state_path", "state_schema", "state_catalog", "read_engine", "storage_credential", "sharing_profile", "sharing_share")
                 if getattr(self.sync, field) is not None
             }
         )
@@ -983,7 +1021,7 @@ class ReverseEtlCdfDemo(dg.Component, dg.Model, dg.Resolvable):
 
 ### 9. `orchestration/assets/reverse_etl_config.py`
 
-**Lines:** 596 · **SHA-256:** `574796e5061d`
+**Lines:** 624 · **SHA-256:** `286aee40a54a`
 
 ````python
 """Configuration for one reverse-ETL CDF sync (APR-233): Databricks Delta table ->
@@ -1332,6 +1370,9 @@ class RisingwaveTargetConfig:
     # sources have no blob-readable location for the SP — the schema comes from the
     # warehouse's information_schema instead).
     read_engine: str = "delta_rss"
+    # The delta_sharing engine's fields (schema comes from the share's table metadata).
+    sharing_profile: str = ""
+    sharing_share: str = ""
 
     # --- ordering: asset-key names this target's asset runs after ---
     deps: tuple[str, ...] = ()
@@ -1339,6 +1380,10 @@ class RisingwaveTargetConfig:
     def __post_init__(self) -> None:
         if self.encoding not in ("json", "avro"):
             raise ValueError(f"encoding must be 'json' or 'avro', got {self.encoding!r}")
+        if self.read_engine == "delta_sharing" and not (self.sharing_profile and self.sharing_share):
+            raise ValueError(
+                "read_engine='delta_sharing' requires sharing_profile and sharing_share on the target config"
+            )
         if not self.risingwave_table:
             object.__setattr__(self, "risingwave_table", f"reverse_etl_{self.label}_target")
         if not self.group_name:
@@ -1457,13 +1502,20 @@ class DuckdbTargetConfig:
         return f"{self.label}-duckdb-target"
 
 
-def risingwave_target_config(cfg: ReverseEtlTargetsConfig, source_fqn: str = "", read_engine: str = "delta_rss") -> RisingwaveTargetConfig:
+def risingwave_target_config(
+    cfg: ReverseEtlTargetsConfig,
+    source_fqn: str = "",
+    read_engine: str = "delta_rss",
+    sharing_profile: str = "",
+    sharing_share: str = "",
+) -> RisingwaveTargetConfig:
     """The demo bridge (release design): the slim RisingWave config composed from the demo's
     merged targets config. The label strips the minted prefix (every demo sync_name conforms to
     reverse_etl_<label>), the table and encoding pass through, and the deps pin today's ordering
     (topic then sync) — the demo's target assets keep their upstream edges byte-identically.
-    `read_engine` is an explicit composition input (the targets config cannot know it — the
-    seam keeps source knowledge out; the caller takes it from the sync's config)."""
+    `read_engine` (and the delta_sharing engine's profile/share) is an explicit composition
+    input (the targets config cannot know it — the seam keeps source knowledge out; the caller
+    takes it from the sync's config)."""
     return RisingwaveTargetConfig(
         label=cfg.sync_name.removeprefix("reverse_etl_"),
         source_fqn=source_fqn,
@@ -1476,6 +1528,8 @@ def risingwave_target_config(cfg: ReverseEtlTargetsConfig, source_fqn: str = "",
         encoding=cfg.encoding,
         schema_registry_url=cfg.schema_registry_url,
         read_engine=read_engine,
+        sharing_profile=sharing_profile,
+        sharing_share=sharing_share,
         deps=(cfg.topic_asset, cfg.sync_asset),
     )
 
@@ -1540,6 +1594,9 @@ class StarrocksTargetConfig:
     source_fqn: str = ""
     # The CREATE's schema read follows the sync's read engine (see RisingwaveTargetConfig).
     read_engine: str = "delta_rss"
+    # The delta_sharing engine's fields (schema comes from the share's table metadata).
+    sharing_profile: str = ""
+    sharing_share: str = ""
 
     # --- overrides (empty derives from the label) ---
     group_name: str = ""
@@ -1565,10 +1622,17 @@ class StarrocksTargetConfig:
         return f"reverse_etl_{self.label}_rl"
 
 
-def starrocks_target_config(cfg: ReverseEtlTargetsConfig, source_fqn: str = "", read_engine: str = "delta_rss") -> StarrocksTargetConfig:
+def starrocks_target_config(
+    cfg: ReverseEtlTargetsConfig,
+    source_fqn: str = "",
+    read_engine: str = "delta_rss",
+    sharing_profile: str = "",
+    sharing_share: str = "",
+) -> StarrocksTargetConfig:
     """The demo bridge's starrocks half: same label rule as the other slim configs, the table
-    and encoding pass through, deps pin today's ordering (topic then sync). `read_engine` is
-    an explicit composition input like source_fqn (the CREATE reads the source's columns)."""
+    and encoding pass through, deps pin today's ordering (topic then sync). `read_engine`
+    (and the delta_sharing engine's profile/share) is an explicit composition input like
+    source_fqn (the CREATE reads the source's columns)."""
     return StarrocksTargetConfig(
         label=cfg.sync_name.removeprefix("reverse_etl_"),
         sync_name=cfg.sync_name,
@@ -1581,12 +1645,14 @@ def starrocks_target_config(cfg: ReverseEtlTargetsConfig, source_fqn: str = "", 
         deps=(cfg.topic_asset, cfg.sync_asset),
         source_fqn=source_fqn,
         read_engine=read_engine,
+        sharing_profile=sharing_profile,
+        sharing_share=sharing_share,
     )
 ````
 
 ### 10. `orchestration/assets/reverse_etl_defs.py`
 
-**Lines:** 246 · **SHA-256:** `a3c56ff5fee8`
+**Lines:** 262 · **SHA-256:** `77f772731483`
 
 ````python
 """Turn a ReverseEtlSyncConfig into Dagster definitions: the four assets (source
@@ -1634,6 +1700,8 @@ def build_target_defs(
     cfg: ReverseEtlTargetsConfig,
     source_fqn: str = "",
     read_engine: str = "delta_rss",
+    sharing_profile: str = "",
+    sharing_share: str = "",
     starrocks_deps: tuple[str, ...] | None = None,
     risingwave_deps: tuple[str, ...] | None = None,
     postgres_deps: tuple[str, ...] | None = None,
@@ -1661,7 +1729,13 @@ def build_target_defs(
         health_job, health_schedule = build_sink_health_job_and_schedule(postgres_cfg, health_check)
     risingwave_cfg = None
     if "risingwave" in cfg.targets:
-        risingwave_cfg = risingwave_target_config(cfg, source_fqn, read_engine=read_engine)
+        risingwave_cfg = risingwave_target_config(
+            cfg,
+            source_fqn,
+            read_engine=read_engine,
+            sharing_profile=sharing_profile,
+            sharing_share=sharing_share,
+        )
         if risingwave_deps is not None:
             # Demo-only warm start: CREATE still runs serially, but Kafka
             # ingestion overlaps the snapshot instead of starting after it.
@@ -1669,7 +1743,13 @@ def build_target_defs(
     has_starrocks_target = "starrocks" in cfg.targets
     starrocks_job = None
     if has_starrocks_target:
-        starrocks_cfg = starrocks_target_config(cfg, source_fqn, read_engine=read_engine)
+        starrocks_cfg = starrocks_target_config(
+            cfg,
+            source_fqn,
+            read_engine=read_engine,
+            sharing_profile=sharing_profile,
+            sharing_share=sharing_share,
+        )
         if starrocks_deps is not None:
             # Demo-only warm start: begin the offset-0 Routine Load before the
             # snapshot, hiding its external Kafka setup behind the sync. The
@@ -1830,6 +1910,8 @@ def build_demo_defs(cfg: ReverseEtlSyncConfig) -> Definitions:
             cfg.targets_config(),
             source_fqn=cfg.source_fqn,
             read_engine=cfg.read_engine,
+            sharing_profile=cfg.sharing_profile,
+            sharing_share=cfg.sharing_share,
             starrocks_deps=(cfg.topic_asset, cfg.table_setup_asset),
             risingwave_deps=(cfg.topic_asset, cfg.table_setup_asset),
             postgres_deps=(cfg.topic_asset, cfg.table_setup_asset),
@@ -1839,7 +1921,7 @@ def build_demo_defs(cfg: ReverseEtlSyncConfig) -> Definitions:
 
 ### 11. `orchestration/assets/reverse_etl_demo_hooks.py`
 
-**Lines:** 315 · **SHA-256:** `9bc6d4c8b38c`
+**Lines:** 341 · **SHA-256:** `a00a1e0a5bdb`
 
 ````python
 """The demo's sync hooks: the target care the demo adds around the sync.
@@ -1966,7 +2048,13 @@ def _propagate_column_drops(
     # The RisingWave helpers take the slim target config (release design step 4): the demo
     # bridge composes it from the merged config, source_fqn included (the Avro registration
     # re-derives the envelope from it).
-    risingwave_cfg = risingwave_target_config(cfg.targets_config(), source_fqn=cfg.source_fqn)
+    risingwave_cfg = risingwave_target_config(
+            cfg.targets_config(),
+            source_fqn=cfg.source_fqn,
+            read_engine=cfg.read_engine,
+            sharing_profile=cfg.sharing_profile,
+            sharing_share=cfg.sharing_share,
+        )
     if renames:
         log.info(f"Source renamed column(s) {[f'{old} -> {new}' for old, new in renames]} — propagating to the targets")
         from .reverse_etl_postgres_setup import rename_columns_in_postgres
@@ -2023,7 +2111,13 @@ class DemoSyncHooks(SyncHooks):
                 added = add_missing_columns(
                     connections.risingwave(),
                     connections.registry(),
-                    risingwave_target_config(cfg.targets_config(), source_fqn=cfg.source_fqn),
+                    risingwave_target_config(
+            cfg.targets_config(),
+            source_fqn=cfg.source_fqn,
+            read_engine=cfg.read_engine,
+            sharing_profile=cfg.sharing_profile,
+            sharing_share=cfg.sharing_share,
+        ),
                     row_fields,
                 )
                 # Cache only after a successful check: a failed ALTER/registration
@@ -2042,7 +2136,13 @@ class DemoSyncHooks(SyncHooks):
             else:
                 added = add_missing_columns_to_starrocks(
                     connections.starrocks(),
-                    starrocks_target_config(cfg.targets_config(), source_fqn=cfg.source_fqn),
+                    starrocks_target_config(
+                        cfg.targets_config(),
+                        source_fqn=cfg.source_fqn,
+                        read_engine=cfg.read_engine,
+                        sharing_profile=cfg.sharing_profile,
+                        sharing_share=cfg.sharing_share,
+                    ),
                     row_fields,
                 )
                 self._target_schema_cache["starrocks"] = schema_key
@@ -2071,7 +2171,15 @@ class DemoSyncHooks(SyncHooks):
         # connection and slim config exist only when the target is selected.
         starrocks = connections.starrocks() if "starrocks" in cfg.targets else None
         starrocks_cfg = (
-            starrocks_target_config(cfg.targets_config(), source_fqn=cfg.source_fqn) if starrocks is not None else None
+            starrocks_target_config(
+                cfg.targets_config(),
+                source_fqn=cfg.source_fqn,
+                read_engine=cfg.read_engine,
+                sharing_profile=cfg.sharing_profile,
+                sharing_share=cfg.sharing_share,
+            )
+            if starrocks is not None
+            else None
         )
         columns_dropped: dict[str, list[str]] = {}
         columns_renamed: list[str] = []
@@ -2159,18 +2267,18 @@ class DemoSyncHooks(SyncHooks):
         }
 ````
 
-## Part II — Released kaizen-dagster-reverse-etl 0.2.22 library
+## Part II — Released kaizen-dagster-reverse-etl 0.2.26 library
 
-Complete production Python modules from the 0.2.22 source tree, ordered from component/configuration through sync execution, source readers, state, wire encoding, and metering. This is the authoritative released-library implementation.
+Complete production Python modules from the 0.2.26 source tree, ordered from component/configuration through sync execution, source readers, state, wire encoding, and metering. This is the authoritative released-library implementation.
 
 ### 12. `dagster-workspace/libraries/kaizen-dagster-reverse-etl/pyproject.toml`
 
-**Lines:** 88 · **SHA-256:** `1d1a5ea31879`
+**Lines:** 93 · **SHA-256:** `a4879ec71d37`
 
 ````toml
 [project]
 name = "kaizen-dagster-reverse-etl"
-version = "0.2.22"
+version = "0.2.26"
 description = "Batch reverse-ETL Dagster components for Kaizen Gaming: a Delta table's changes to Kafka as Debezium-style events (delta-rs, zero Databricks compute). The only target is Kafka."
 requires-python = ">=3.14,<3.15"
 dependencies = [
@@ -2206,6 +2314,11 @@ dependencies = [
   # 0.12 sends the vended-credentials delegation header by default.
   "pyiceberg[pyarrow]>=0.12,<0.13",
   "adlfs>=2024.12,<2027",
+  # The delta_sharing read engine: the official sharing client (CDF over the
+  # sharing protocol — zero DBU, no storage identity, no warehouse). All its deps
+  # are already here (pyarrow, requests, aiohttp) except fsspec/yarl/jwcrypto.
+  # >=1.1: the delta response format the columnMapping sources require.
+  "delta-sharing>=1.1,<2",
 ]
 
 [dependency-groups]
@@ -2418,7 +2531,7 @@ class ReverseEtlCdfSync(dg.Component, dg.Model, dg.Resolvable):
 
 ### 16. `dagster-workspace/libraries/kaizen-dagster-reverse-etl/src/kaizen_dagster_reverse_etl/components/cdf_sync/config.py`
 
-**Lines:** 165 · **SHA-256:** `999bae6819d0`
+**Lines:** 188 · **SHA-256:** `a09775ba8ec7`
 
 ````python
 """One reverse-ETL sync's resolved configuration — everything the sync asset needs, and nothing demo-shaped.
@@ -2513,7 +2626,24 @@ class CdfSyncConfig:
     # time per sync. First run reads a snapshot (no time travel past the 7-day
     # retention); the idle check is a UC REST version pre-check. See
     # core/databricks_sql_reader.py for the verified primitives.
+    # "delta_sharing": the same CDF rows over a Delta Sharing share — zero DBU, no
+    # storage identity and no warehouse; the share's server-side version handling
+    # also reads catalogManaged tables delta-rs cannot (upstream delta-io/delta-rs
+    # #4549). Requires `sharing_profile` + `sharing_share` below. See
+    # core/sharing_reader.py for the verified primitives.
     read_engine: str = "delta_rss"
+
+    # --- the Delta Sharing engine's config (read_engine "delta_sharing") ----------
+    # sharing_profile: the path to the recipient's credential file (downloaded from
+    # the activation link; carries the bearer token, so it lives outside the repo
+    # and is never committed). The file is read at call time, so rotating the token
+    # is a file swap, not a code or config change.
+    # sharing_share: the share's name. The table URI is
+    # `{sharing_profile}#{sharing_share}.{schema}.{source_table}` — schema/table come
+    # from the sync's own config, so one profile+share serves every sync reading
+    # through it.
+    sharing_profile: str = ""
+    sharing_share: str = ""
 
     # --- source storage credential (the delta-rs engine) --------------------------
     # How the engine authenticates against the source's storage:
@@ -2551,9 +2681,9 @@ class CdfSyncConfig:
             )
         if self.state_backend == "duckdb" and not self.state_path:
             raise ValueError("state_path is required for the duckdb state backend")
-        if self.read_engine not in ("delta_rss", "databricks_sql"):
+        if self.read_engine not in ("delta_rss", "databricks_sql", "delta_sharing"):
             raise ValueError(
-                f"read_engine must be 'delta_rss' or 'databricks_sql', got {self.read_engine!r}"
+                f"read_engine must be 'delta_rss', 'databricks_sql' or 'delta_sharing', got {self.read_engine!r}"
             )
         if self.storage_credential not in ("service_principal", "vended"):
             raise ValueError(
@@ -2562,6 +2692,12 @@ class CdfSyncConfig:
         if self.storage_credential == "vended" and self.read_engine != "delta_rss":
             raise ValueError(
                 "storage_credential='vended' pairs with read_engine='delta_rss' only -- the SQL engine never touches storage, so there is nothing to vend"
+            )
+        if self.read_engine == "delta_sharing" and (
+            not self.sharing_profile or not self.sharing_share
+        ):
+            raise ValueError(
+                "read_engine='delta_sharing' requires sharing_profile (the recipient's credential file path) and sharing_share (the share's name) in the YAML"
             )
 
     @property
@@ -2655,7 +2791,7 @@ def validate_asset_key_prefix(prefix: object) -> tuple[str, ...]:
 
 ### 18. `dagster-workspace/libraries/kaizen-dagster-reverse-etl/src/kaizen_dagster_reverse_etl/components/cdf_sync/sync.py`
 
-**Lines:** 1367 · **SHA-256:** `2f2f59021487`
+**Lines:** 1446 · **SHA-256:** `6f4f3cb394db`
 
 ````python
 """The sync asset: one Dagster asset that moves a Delta table's changes to a Kafka topic
@@ -2684,7 +2820,7 @@ from confluent_kafka import Producer
 from confluent_kafka.schema_registry import SchemaRegistryClient
 from dagster import AssetExecutionContext, AssetKey, Field, MetadataValue, asset
 
-from ...core import connections
+from ...core import connections, sharing_reader
 from ...core import databricks_sql_reader as sql_reader
 from ...core.delta_reader import (
     DeltaReadSession,
@@ -3294,11 +3430,22 @@ def build_sync_asset(
         token = databricks.cached_token()
 
         sql_engine = cfg.read_engine == "databricks_sql"
+        sharing_engine = cfg.read_engine == "delta_sharing"
+        # The two light engines share the structural shape: no storage session, a
+        # reader-version pre-check, per-chunk schema from the reader, snapshot
+        # rescue on schema changes. Only the reader calls differ (see the branches
+        # below); the delta-rs branches stay keyed on NOT light_engine.
+        light_engine = sql_engine or sharing_engine
         if sql_engine:
             # The warehouse engine never touches storage: the location lookup would be
             # a pointless control-plane call, and nothing downstream needs an abfss://
             # path — the fqn IS the read handle (the hooks' metadata carries it).
             source_location = cfg.source_fqn
+        elif sharing_engine:
+            # The sharing engine's read handle is the share URI — the fqn lives
+            # inside it (profile#share.schema.table); no storage location exists to
+            # resolve and no credential is presented anywhere.
+            source_location = f"{cfg.sharing_profile}#{cfg.sharing_share}.{cfg.schema}.{cfg.source_table}"
         elif cfg.storage_credential == "vended":
             # The vended mode: the catalog vends a table-scoped read credential
             # once per run -- the sync presents no storage identity anywhere and
@@ -3322,9 +3469,9 @@ def build_sync_asset(
             source_location = databricks.table_location_cached(token, cfg.source_fqn)
 
         # Delta handles and history are immutable at their pinned versions. Reuse
-        # them across the pre-check, every chunk, and the schema reads; SQL never
-        # constructs storage handles.
-        delta_session = None if sql_engine else DeltaReadSession(source_location)
+        # them across the pre-check, every chunk, and the schema reads; the light
+        # engines never construct storage handles.
+        delta_session = None if light_engine else DeltaReadSession(source_location)
 
         # One schema/ID pair per exact Delta version for this run. Schema splitting,
         # event envelopes and the final state write often revisit a version; they now
@@ -3354,15 +3501,18 @@ def build_sync_asset(
         # of timing out and repeating it on a second Delta session.
         precheck: dict[str, object] = {}
 
-        if sql_engine:
-            # The warehouse engine's pre-check: the state row plus the source's latest
-            # version from the UC tables API (a ~200ms control-plane call — the idle
-            # question never touches the warehouse, and `table_changes` past the latest
-            # version ERRORS rather than returning empty, so the pre-check must come
-            # first). No delta-rs, no storage identity, no watchdog needed.
+        if light_engine:
+            # The light engines' pre-check: the state row plus the source's latest
+            # version from the engine's own control plane (the SQL engine's
+            # `table_changes` past the latest version ERRORS rather than returning
+            # empty, so the pre-check must come first; the sharing engine's version
+            # call is one HTTP GET). No delta-rs, no storage identity, no watchdog
+            # needed.
             last_version, last_schema = _read_state(state, cfg, startup_state_rows)
-            current_version = sql_reader.get_current_version(
-                databricks, token, cfg.source_fqn
+            current_version = (
+                sql_reader.get_current_version(databricks, token, cfg.source_fqn)
+                if sql_engine
+                else sharing_reader.get_current_version(cfg)
             )
             precheck["result"] = (last_version, current_version, last_schema)
 
@@ -3374,11 +3524,11 @@ def build_sync_asset(
             except Exception as error:  # noqa: BLE001 — fail-open is the design
                 precheck["error"] = error
 
-        if not sql_engine and force_snapshot:
+        if not light_engine and force_snapshot:
             _precheck()
         thread = (
             threading.Thread(target=_precheck, daemon=True)
-            if not sql_engine and not force_snapshot
+            if not light_engine and not force_snapshot
             else None
         )
         if thread is not None:
@@ -3424,10 +3574,14 @@ def build_sync_asset(
                         "kafka_messages_truncated": MetadataValue.bool(False),
                         "kafka_messages_raw": MetadataValue.json([]),
                         "extraction": MetadataValue.text(
-                            "databricks_sql" if sql_engine else "delta_rs"
+                            "databricks_sql"
+                            if sql_engine
+                            else "delta_sharing"
+                            if sharing_engine
+                            else "delta_rs"
                         ),
                         "databricks_compute": MetadataValue.text(
-                            f"{"the warehouse serves the CDF reads — the run's measured usage is databricks_warehouse_seconds" if sql_engine else 'delta-rs reads storage directly — no Databricks compute'}; the watermark state lives in {_state_home(cfg)}"
+                            f"{"the warehouse serves the CDF reads — the run's measured usage is databricks_warehouse_seconds" if sql_engine else 'the share serves the CDF reads — no Databricks compute and no storage identity' if sharing_engine else 'delta-rs reads storage directly — no Databricks compute'}; the watermark state lives in {_state_home(cfg)}"
                         ),
                     }
                 )
@@ -3452,6 +3606,8 @@ def build_sync_asset(
                 current_version = (
                     sql_reader.get_current_version(databricks, token, cfg.source_fqn)
                     if sql_engine
+                    else sharing_reader.get_current_version(cfg)
+                    if sharing_engine
                     else get_current_version(source_location, delta_session)
                 )
             context.log.info(
@@ -3466,15 +3622,21 @@ def build_sync_asset(
                 context.log.info(
                     f"First run for {cfg.sync_name} -- backfilling {cfg.source_table} from explicit override version {backfill_from}"
                 )
-            elif sql_engine:
-                # The warehouse engine's first run never time-travels: `table_changes`
-                # from version 0 fails past the source's 7-day retention (verified on
-                # the company source), so it reads the CURRENT SNAPSHOT as inserts at
-                # the latest version — the same decision the delta-rs engine makes when
-                # history has aged out, minus the failed attempt.
+            elif light_engine:
+                # The light engines' first run never time-travels: the SQL engine's
+                # `table_changes` from version 0 fails past the source's 7-day
+                # retention (verified on the company source), and the sharing engine
+                # has no earliest-available-version primitive to backfill from 0
+                # safely — both read the CURRENT SNAPSHOT as inserts at the latest
+                # version, the same decision the delta-rs engine makes when history
+                # has aged out, minus the failed attempt.
                 if current_version is None:
-                    current_version = sql_reader.get_current_version(
-                        databricks, token, cfg.source_fqn
+                    current_version = (
+                        sql_reader.get_current_version(
+                            databricks, token, cfg.source_fqn
+                        )
+                        if sql_engine
+                        else sharing_reader.get_current_version(cfg)
                     )
                 context.log.info(
                     f"First run for {cfg.sync_name} -- reading {cfg.source_table}'s current snapshot ({current_version}) as inserts; the watermark baselines at that version"
@@ -3513,9 +3675,26 @@ def build_sync_asset(
                 current_version = (
                     sql_reader.get_current_version(databricks, token, cfg.source_fqn)
                     if sql_engine
+                    else sharing_reader.get_current_version(cfg)
+                    if sharing_engine
                     else get_current_version(source_location, delta_session)
                 )
             if next_version > current_version:
+                if current_version < last_version:
+                    # The source's latest version is BEHIND the recorded watermark —
+                    # impossible in a healthy monotonic version space, so the table
+                    # was dropped and recreated (or its history was replaced) and
+                    # the state's rows now mix two version spaces. Treating this as
+                    # "no new commits" would silently skip every change the new
+                    # table ever sees (found live 2026-12-18: a drop+recreate left
+                    # watermark 440 over a table whose space topped at 10; the
+                    # no-op guard then advanced the watermark past an unread
+                    # insert). Fail and name the fix — a forced snapshot re-bases
+                    # the watermark on the new space and the targets converge by
+                    # upsert.
+                    raise RuntimeError(
+                        f"The source's latest version ({current_version}) is behind the recorded watermark ({last_version}) for {cfg.sync_name} — the table was likely dropped and recreated, so the watermark's version space no longer matches the source. Run a forced snapshot (the demo's Reset-and-set-up) to re-baseline; the targets converge by upsert."
+                    )
                 # No commits since the last run -- the common case for a daily
                 # batch once caught up. Checked before reading so a no-op stays
                 # a no-op.
@@ -3573,7 +3752,7 @@ def build_sync_asset(
             # way; a wide backlog pays one statement per ten versions, which is the
             # same change-proportional shape the reads themselves have.
             chunks = _version_chunks(chunk_start, current_version, _CDF_CHUNK_VERSIONS)
-            if not sql_engine:
+            if not light_engine:
                 # Per-version schema splitting is a delta-rs concern: its columnMapping
                 # ids make a rename a genuine rename, and a chunk spanning one must
                 # project with a single schema. The SQL engine's schema has no ids
@@ -3662,13 +3841,15 @@ def build_sync_asset(
             sql_row_fields = (
                 sql_reader.get_row_fields(databricks, token, cfg.source_fqn)
                 if sql_engine
+                else sharing_reader.get_row_fields(cfg)
+                if sharing_engine
                 else None
             )
             for index, (chunk_from, chunk_to) in enumerate(chunks):
                 snapshot_stream: Iterator[CdfRow] | None = None
                 chunk_row_fields = (
                     sql_row_fields
-                    if sql_engine
+                    if light_engine
                     else schema_at(chunk_to)
                     if first_run_snapshot
                     else None
@@ -3680,6 +3861,8 @@ def build_sync_asset(
                             cfg, databricks, token, cfg.source_fqn, current_version
                         )
                         if sql_engine
+                        else sharing_reader.iter_snapshot_rows(cfg, current_version)
+                        if sharing_engine
                         else iter(
                             read_changes(
                                 cfg,
@@ -3691,7 +3874,7 @@ def build_sync_asset(
                             )
                         )
                     )
-                elif sql_engine and _schema_changed(
+                elif light_engine and _schema_changed(
                     last_schema,
                     cast("list[RowField]", chunk_row_fields),
                 ):
@@ -3707,29 +3890,51 @@ def build_sync_asset(
                     # The delta-rs engine needs none of this: its columnMapping ids
                     # make a rename a genuine rename and _split_at_schema_changes
                     # keeps every chunk single-schema.
-                    snapshot_stream = sql_reader.iter_snapshot_rows(
-                        cfg, databricks, token, cfg.source_fqn, chunk_to
+                    snapshot_stream = (
+                        sql_reader.iter_snapshot_rows(
+                            cfg, databricks, token, cfg.source_fqn, chunk_to
+                        )
+                        if sql_engine
+                        else sharing_reader.iter_snapshot_rows(cfg, chunk_to)
                     )
                     context.log.info(
                         f"Schema change inside the unsynced window — re-snapshotting {cfg.source_fqn} at version {chunk_to} instead of a range read Delta's CDF would refuse or misproject"
                     )
-                if snapshot_stream is None and sql_engine:
-                    rows = sql_reader.read_changes(
-                        cfg, databricks, token, cfg.source_fqn, chunk_from, chunk_to
+                if snapshot_stream is None and light_engine:
+                    rows = (
+                        sql_reader.read_changes(
+                            cfg, databricks, token, cfg.source_fqn, chunk_from, chunk_to
+                        )
+                        if sql_engine
+                        else sharing_reader.read_changes(cfg, chunk_from, chunk_to)
                     )
-                    if not sql_reader.rows_match_fields(
-                        rows, cast("list[RowField]", chunk_row_fields)
+                    if not (
+                        sql_reader.rows_match_fields(
+                            rows, cast("list[RowField]", chunk_row_fields)
+                        )
+                        if sql_engine
+                        else sharing_reader.rows_match_fields(
+                            rows, cast("list[RowField]", chunk_row_fields)
+                        )
                     ):
                         # A schema changed and reverted inside the window can evade
                         # the last-vs-current comparison. The result manifest exposes
                         # it through the row keys; never envelope those rows under the
                         # cached schema. Preserve the existing snapshot rescue.
-                        chunk_row_fields = sql_reader.get_row_fields(
-                            databricks, token, cfg.source_fqn
+                        chunk_row_fields = (
+                            sql_reader.get_row_fields(
+                                databricks, token, cfg.source_fqn
+                            )
+                            if sql_engine
+                            else sharing_reader.get_row_fields(cfg)
                         )
                         sql_row_fields = chunk_row_fields
-                        snapshot_stream = sql_reader.iter_snapshot_rows(
-                            cfg, databricks, token, cfg.source_fqn, chunk_to
+                        snapshot_stream = (
+                            sql_reader.iter_snapshot_rows(
+                                cfg, databricks, token, cfg.source_fqn, chunk_to
+                            )
+                            if sql_engine
+                            else sharing_reader.iter_snapshot_rows(cfg, chunk_to)
                         )
                         rows = None
                         context.log.info(
@@ -3790,7 +3995,7 @@ def build_sync_asset(
                         f"Chunk {index + 1}/{len(chunks)}: {_range}, {chunk_rows} rows, {chunk_events} events (total {events_synced})"
                     )
                     continue
-                if sql_engine:
+                if light_engine:
                     assert rows is not None  # read above, before the snapshot rescue
                 else:
                     rows = read_changes(
@@ -3840,7 +4045,7 @@ def build_sync_asset(
                     # (_split_at_schema_changes): one schema per chunk.
                     row_fields = (
                         cast("list[RowField]", chunk_row_fields)
-                        if sql_engine
+                        if light_engine
                         else schema_at(chunk_to)
                     )
                     event_row_fields = row_fields
@@ -3922,6 +4127,8 @@ def build_sync_asset(
                 current_version = (
                     sql_reader.get_current_version(databricks, token, cfg.source_fqn)
                     if sql_engine
+                    else sharing_reader.get_current_version(cfg)
+                    if sharing_engine
                     else get_current_version(source_location, delta_session)
                 )
             new_version = current_version
@@ -3949,7 +4156,7 @@ def build_sync_asset(
             # pair from the same commit -- the leak wrote state rows pairing
             # one commit's names with another's ids (id=None), which would
             # turn the next sync's diff into a bogus drop.
-            if sql_engine:
+            if light_engine:
                 if (
                     event_fields_version == current_version
                     and event_row_fields is not None
@@ -3958,8 +4165,12 @@ def build_sync_asset(
                     # schema IS the final schema, so do not query it again.
                     row_fields = event_row_fields
                 else:
-                    row_fields = sql_reader.get_row_fields(
-                        databricks, token, cfg.source_fqn
+                    row_fields = (
+                        sql_reader.get_row_fields(
+                            databricks, token, cfg.source_fqn
+                        )
+                        if sql_engine
+                        else sharing_reader.get_row_fields(cfg)
                     )
                 # Delta columnMapping ids are invisible on every SQL surface
                 # (information_schema, UC REST columns, table_changes) — recorded as
@@ -4015,10 +4226,14 @@ def build_sync_asset(
                 ),
                 "kafka_messages_raw": MetadataValue.json(raw_preview_events),
                 "extraction": MetadataValue.text(
-                    "databricks_sql" if sql_engine else "delta_rs"
+                    "databricks_sql"
+                    if sql_engine
+                    else "delta_sharing"
+                    if sharing_engine
+                    else "delta_rs"
                 ),
                 "databricks_compute": MetadataValue.text(
-                    f"{"the warehouse serves the CDF reads — the run's measured usage is databricks_warehouse_seconds" if sql_engine else 'delta-rs reads storage directly — no Databricks compute'}; the watermark state lives in {_state_home(cfg)}"
+                    f"{"the warehouse serves the CDF reads — the run's measured usage is databricks_warehouse_seconds" if sql_engine else 'the share serves the CDF reads — no Databricks compute and no storage identity' if sharing_engine else 'delta-rs reads storage directly — no Databricks compute'}; the watermark state lives in {_state_home(cfg)}"
                 ),
             }
         )
@@ -6037,9 +6252,296 @@ def snapshot_rows(
     return list(iter_snapshot_rows(cfg, databricks, token, fqn, version))
 ````
 
-### 22. `dagster-workspace/libraries/kaizen-dagster-reverse-etl/src/kaizen_dagster_reverse_etl/core/state.py`
+### 22. `dagster-workspace/libraries/kaizen-dagster-reverse-etl/src/kaizen_dagster_reverse_etl/core/sharing_reader.py`
 
-**Lines:** 719 · **SHA-256:** `4d5887a29522`
+**Lines:** 280 · **SHA-256:** `b7da280a7471`
+
+````python
+"""The Delta Sharing read engine: CDF over the sharing protocol — zero DBU, no storage
+identity, no warehouse.
+
+A Delta Sharing share (an open share over the source's schema) exposes the same Delta
+tables the other engines read, with the version handling done server-side: the client
+fetches presigned files per commit and never presents a storage credential, so a
+catalogManaged table reads like any other (the constraint delta-rs cannot honor --
+upstream delta-io/delta-rs#4549). This is the read path that survives infra removing
+the SP's direct storage RBAC without paying warehouse seconds (APR-351).
+
+Verified primitives (2026-12-18, against an open share over the demo's real sources):
+
+- `get_table_version` returns the source's latest Delta version — the same version
+  space `table_changes()` and delta-rs see, verified identical on the same table.
+- `load_table_changes_as_arrow(starting_version, ending_version, use_delta_format=True)`
+  returns exactly the rows `table_changes()` returns (verified row-for-row across a
+  1.1M-row range): data columns + `_change_type`/`_commit_version`/`_commit_timestamp`.
+- `use_delta_format=True` is REQUIRED for tables with
+  `delta.columnMapping.mode=name` (all columnMapping sources): the default response
+  format rejects them with DS_UNSUPPORTED_DELTA_TABLE_FEATURES.
+- First-run/snapshot reads use `load_as_arrow` — the current snapshot as inserts at
+  the latest version (the same baseline the warehouse engine makes; sharing serves
+  history but has no earliest-available-version primitive to backfill from 0 safely).
+- Credential expiry surfaces as the profile's bearer token being rejected (HTTP 401) —
+  wrapped here into a named error that says what to do (activate a fresh recipient
+  link); the token is static (~30-day recipient lifetime) with no auto-refresh.
+
+Everything downstream of the rows (Debezium envelopes, watermark guard, state
+backends, targets) is engine-agnostic and untouched.
+"""
+
+import json
+import os
+from collections.abc import Callable, Iterator
+from datetime import date, datetime
+from typing import TYPE_CHECKING, cast
+
+import pyarrow as pa
+from delta_sharing import (  # pyright: ignore[reportMissingTypeStubs] -- no stubs exist
+    get_table_metadata,
+    get_table_version,
+    load_as_arrow,
+    load_table_changes_as_arrow,
+)
+from delta_sharing.protocol import Metadata  # pyright: ignore[reportMissingTypeStubs]
+
+from .delta_reader import CdfRow
+from .wire import (
+    CHANGE_TYPE_COLUMN,
+    COMMIT_TIMESTAMP_COLUMN,
+    COMMIT_VERSION_COLUMN,
+    DATE,
+    ZONED_TIMESTAMP,
+    RowField,
+)
+
+if TYPE_CHECKING:
+    from ..components.cdf_sync.config import CdfSyncConfig
+
+# Delta type names (the metadata's schema_string JSON) → the connect type the wire
+# maps to Avro/JSON with — the same contract the SQL engine's information_schema
+# mapping serves (core/databricks_sql_reader.py). Compound types travel as plain
+# strings, same as both other engines map them.
+_CONNECT_TYPE_BY_DELTA_TYPE: dict[str, str] = {
+    "byte": "int8",
+    "tinyint": "int8",
+    "short": "int16",
+    "smallint": "int16",
+    "integer": "int32",
+    "int": "int32",
+    "long": "int64",
+    "bigint": "int64",
+    "float": "float",
+    "real": "float",
+    "double": "double",
+    "boolean": "boolean",
+    "string": "string",
+    "varchar": "string",
+    "char": "string",
+    "timestamp": ZONED_TIMESTAMP,
+    "date": DATE,
+}
+
+# strftime equivalent for Python datetimes out of the sharing client (UTC instants
+# with microsecond precision) — byte-identical to the delta-rs engine's rendering
+# (core/delta_reader.py's _PY_MICROSECOND_TIMESTAMP_FORMAT), so the wire sees one
+# format whichever engine read the rows.
+_TIMESTAMP_FORMAT = "%Y-%m-%dT%H:%M:%S.%f"
+
+# The offline-test seam: the tests patch these module attributes (the sharing
+# client's four calls) instead of the network — the same shape as the SQL engine's
+# `_client` indirection.
+get_table_version_call = get_table_version
+get_table_metadata_call = get_table_metadata
+load_table_changes_call = load_table_changes_as_arrow
+load_snapshot_call = load_as_arrow
+
+
+def _render_moment(moment: datetime) -> str:
+    """One UTC instant as the contract's microsecond string (+ 'Z')."""
+    return moment.strftime(_TIMESTAMP_FORMAT) + "Z"
+
+
+class SharingCredentialError(RuntimeError):
+    """The share's bearer token was rejected — expired or rotated.
+
+    The profile's token is static (the recipient's lifetime, ~30 days) and never
+    refreshes: the fix is a fresh activation link from the share's owner (or the
+    OIDC recipient, which needs no token at all)."""
+
+
+def _uri(cfg: CdfSyncConfig) -> str:
+    """The table's share URI: `{profile}#{share}.{schema}.{table}`. Fails at call
+    time with the missing YAML field names when the engine's config is incomplete.
+    The schema/table come from the config's `source_fqn` (a property on the sync's
+    config, a field on the demo's slim target configs — both carry it), so the
+    reader works wherever the schema consumers go."""
+    if not cfg.sharing_profile or not cfg.sharing_share:
+        raise ValueError(
+            "read_engine 'delta_sharing' requires sharing_profile (the path to the recipient's credential file) and sharing_share (the share's name) in the YAML"
+        )
+    if not os.path.isfile(cfg.sharing_profile):
+        raise FileNotFoundError(
+            f"Delta Sharing profile not found at {cfg.sharing_profile!r} — download it from the recipient's activation link"
+        )
+    schema, table = cfg.source_fqn.rsplit(".", 2)[-2:]
+    return f"{cfg.sharing_profile}#{cfg.sharing_share}.{schema}.{table}"
+
+
+def _credential_message(cfg: CdfSyncConfig) -> str:
+    return (
+        f"The Delta Sharing credential at {cfg.sharing_profile!r} was rejected "
+        f"(expired or rotated) — download a fresh profile from the recipient's "
+        f"activation link, or switch to the OIDC recipient"
+    )
+
+
+def _rejecting_credential(error: Exception) -> bool:
+    """Whether an error is the profile's token being rejected (401/403 from the
+    sharing endpoint — the expired-token shape)."""
+    text = str(error)
+    return "401" in text or "403" in text or "FORBIDDEN" in text.upper()
+
+
+def _coerce_value(value: object) -> object:
+    """One payload value in the CdfRow contract: typed scalars stay, timestamps
+    render as the contract's microsecond UTC string, dates and decimals and
+    compounds go through their string form (what the SQL engine delivers and the
+    wire expects)."""
+    if isinstance(value, datetime):
+        return _render_moment(value)
+    if isinstance(value, date):
+        return value.isoformat()
+    if isinstance(value, (dict, list)):
+        return json.dumps(value)
+    return value
+
+
+def _as_cdf_rows(table: pa.Table) -> list[CdfRow]:
+    """One arrow result (a CDF range or a snapshot) as CdfRow dicts, ordered by
+    `_commit_version` — the contract the wire's pairing logic requires (consumers
+    apply events for the same key oldest-to-newest; within one version order is
+    irrelevant)."""
+    rows = cast("list[dict[str, object]]", table.to_pylist())
+    out: list[CdfRow] = []
+    for row in rows:
+        version = row.get(COMMIT_VERSION_COLUMN)
+        out.append(
+            {
+                **{
+                    k: _coerce_value(v)
+                    for k, v in row.items()
+                    if k
+                    not in (CHANGE_TYPE_COLUMN, COMMIT_VERSION_COLUMN, COMMIT_TIMESTAMP_COLUMN)
+                },
+                CHANGE_TYPE_COLUMN: row.get(CHANGE_TYPE_COLUMN),
+                COMMIT_VERSION_COLUMN: int(cast("int", version))
+                if version is not None
+                else None,
+                COMMIT_TIMESTAMP_COLUMN: _coerce_value(row.get(COMMIT_TIMESTAMP_COLUMN)),
+            }
+        )
+    out.sort(key=lambda row: (row[COMMIT_VERSION_COLUMN] is None, row[COMMIT_VERSION_COLUMN]))
+    return out
+
+
+def _guarded(
+    cfg: CdfSyncConfig, call: Callable[..., object], *args: object, **kwargs: object
+) -> object:
+    """One sharing call with the credential-rejection wrap: a 401/403 becomes the
+    named SharingCredentialError instead of a bare REST traceback."""
+    try:
+        return call(*args, **kwargs)
+    except Exception as error:
+        if _rejecting_credential(error):
+            raise SharingCredentialError(_credential_message(cfg)) from error
+        raise
+
+
+def get_current_version(cfg: CdfSyncConfig) -> int:
+    """The source's latest Delta version through the share — one HTTP call, no
+    warehouse statement (the SQL engine's pre-check costs one ~2s DESCRIBE HISTORY
+    per sync; this costs ~0.7s and zero DBUs)."""
+    return int(cast("int", _guarded(cfg, get_table_version_call, _uri(cfg))))
+
+
+def get_row_fields(cfg: CdfSyncConfig) -> list[RowField]:
+    """The source's columns via the share's table metadata — (name, connect type,
+    nullable) per column, the same contract the other engines serve. The metadata's
+    schema_string is the Delta schema JSON; columnMapping ids are invisible here
+    (recorded as None downstream — renames are drop + add, the same trade-off the
+    SQL engine documents)."""
+    metadata = cast(Metadata, _guarded(cfg, get_table_metadata_call, _uri(cfg)))
+    schema = cast(
+        "dict[str, object]", json.loads(metadata.schema_string or "{}")
+    )
+    fields = cast("list[dict[str, object]]", schema["fields"])
+    return [
+        (
+            str(field["name"]),
+            _CONNECT_TYPE_BY_DELTA_TYPE.get(str(field["type"]), "string"),
+            bool(field.get("nullable", True)),
+        )
+        for field in fields
+    ]
+
+
+def read_changes(
+    cfg: CdfSyncConfig,
+    since_version: int,
+    until_version: int,
+) -> list[CdfRow]:
+    """The CDF rows for the inclusive version range, ordered by `_commit_version`,
+    materialized — the same rows `table_changes(fqn, since, until)` returns
+    (verified row-for-row, 2026-12-18)."""
+    table = cast(
+        pa.Table,
+        _guarded(
+            cfg,
+            load_table_changes_call,
+            _uri(cfg),
+            starting_version=since_version,
+            ending_version=until_version,
+            use_delta_format=True,
+        ),
+    )
+    return _as_cdf_rows(table)
+
+
+def rows_match_fields(rows: list[CdfRow], fields: list[RowField]) -> bool:
+    """Whether CDF rows carry exactly the data columns in the run's cached schema
+    (the SQL engine's check, over the same contract)."""
+    if not rows:
+        return True
+    metadata = {
+        CHANGE_TYPE_COLUMN,
+        COMMIT_VERSION_COLUMN,
+        COMMIT_TIMESTAMP_COLUMN,
+    }
+    return set(rows[0]) == {name for name, _type, _nullable in fields} | metadata
+
+
+def iter_snapshot_rows(
+    cfg: CdfSyncConfig,
+    version: int,
+) -> Iterator[CdfRow]:
+    """The table's current snapshot as insert rows recorded at `version` — the
+    first-run read. The whole snapshot arrives as one arrow table (the sharing
+    client has no streaming read), so the driver's memory here is the table, not a
+    batch — the ceiling the SQL engine's streamed chunks bound otherwise."""
+    table = cast(pa.Table, _guarded(cfg, load_snapshot_call, _uri(cfg)))
+    for row in _as_cdf_rows(table):
+        # A snapshot has no change history: every row is an insert at the pinned
+        # version, and the commit timestamp is unknown (the SQL engine records None).
+        yield {
+            **row,
+            CHANGE_TYPE_COLUMN: "insert",
+            COMMIT_VERSION_COLUMN: version,
+            COMMIT_TIMESTAMP_COLUMN: None,
+        }
+````
+
+### 23. `dagster-workspace/libraries/kaizen-dagster-reverse-etl/src/kaizen_dagster_reverse_etl/core/state.py`
+
+**Lines:** 733 · **SHA-256:** `de38f2f335a5`
 
 ````python
 """The sync's watermark state: where the last synced version and the last-seen schema live.
@@ -6210,7 +6712,7 @@ class PostgresSyncState:
             with conn.cursor() as cur:
                 try:
                     cur.execute(
-                        f"SELECT last_commit_version, last_schema FROM {self.table} WHERE sync_name = %s ORDER BY last_commit_version DESC",
+                        f"SELECT last_commit_version, last_schema FROM {self.table} WHERE sync_name = %s ORDER BY updated_at DESC, last_commit_version DESC",
                         (sync_name,),
                     )
                 except psycopg2.errors.UndefinedTable:
@@ -6327,7 +6829,7 @@ class DuckDBSyncState:
             rows = cast(
                 "list[tuple[object, ...]]",
                 con.execute(
-                    f"SELECT last_commit_version, last_schema FROM {STATE_TABLE} WHERE sync_name = ? ORDER BY last_commit_version DESC",
+                    f"SELECT last_commit_version, last_schema FROM {STATE_TABLE} WHERE sync_name = ? ORDER BY updated_at DESC, last_commit_version DESC",
                     [sync_name],
                 ).fetchall(),
             )
@@ -6461,19 +6963,26 @@ class DeltaSyncState:
             "list[dict[str, object]]",
             self._open().to_pyarrow_table(engine="datafusion").to_pylist(),
         )
-        # Freshest first, the Postgres read's ORDER BY last_commit_version DESC.
-        pairs = [
+        # Freshest APPEND first — NOT the highest version: a drop+recreate starts a
+        # new version space, and the highest version across the mixed spaces belongs
+        # to the dead one (found live 2026-12-18: watermark 440 from the old space
+        # out-ranked the new table's baseline and idled the sync). updated_at is the
+        # append time every write records; version only breaks ties.
+        rows_for_sync = [row for row in rows if row.get("sync_name") == sync_name]
+        rows_for_sync.sort(
+            key=lambda row: (
+                cast("object", row.get("updated_at")),
+                cast("int", row.get("last_commit_version") or -1),
+            ),
+            reverse=True,
+        )
+        return [
             (
                 cast("int | None", row.get("last_commit_version")),
                 cast("str | None", row.get("last_schema")),
             )
-            for row in rows
-            if row.get("sync_name") == sync_name
+            for row in rows_for_sync
         ]
-        pairs.sort(
-            key=lambda pair: pair[0] if pair[0] is not None else -1, reverse=True
-        )
-        return pairs
 
     def rows_for_source(self, source_fqn: str) -> list[tuple[str, str | None]]:
         rows = cast(
@@ -6626,19 +7135,26 @@ class IcebergSyncState:
             "list[dict[str, object]]",
             table.scan().to_arrow().to_pylist(),
         )
-        # Freshest first, the Postgres read's ORDER BY last_commit_version DESC.
-        pairs = [
+        # Freshest APPEND first — NOT the highest version: a drop+recreate starts a
+        # new version space, and the highest version across the mixed spaces belongs
+        # to the dead one (found live 2026-12-18: watermark 440 from the old space
+        # out-ranked the new table's baseline and idled the sync). updated_at is the
+        # append time every write records; version only breaks ties.
+        rows_for_sync = [row for row in rows if row.get("sync_name") == sync_name]
+        rows_for_sync.sort(
+            key=lambda row: (
+                cast("object", row.get("updated_at")),
+                cast("int", row.get("last_commit_version") or -1),
+            ),
+            reverse=True,
+        )
+        return [
             (
                 cast("int | None", row.get("last_commit_version")),
                 cast("str | None", row.get("last_schema")),
             )
-            for row in rows
-            if row.get("sync_name") == sync_name
+            for row in rows_for_sync
         ]
-        pairs.sort(
-            key=lambda pair: pair[0] if pair[0] is not None else -1, reverse=True
-        )
-        return pairs
 
     def rows_for_source(self, source_fqn: str) -> list[tuple[str, str | None]]:
         rows = cast(
@@ -6763,7 +7279,7 @@ def build_sync_state(
     return PostgresSyncState(postgres, cfg.state_table)
 ````
 
-### 23. `dagster-workspace/libraries/kaizen-dagster-reverse-etl/src/kaizen_dagster_reverse_etl/core/wire.py`
+### 24. `dagster-workspace/libraries/kaizen-dagster-reverse-etl/src/kaizen_dagster_reverse_etl/core/wire.py`
 
 **Lines:** 679 · **SHA-256:** `136b1800d365`
 
@@ -7449,7 +7965,7 @@ def build_avro_message(
     return key_bytes, value_bytes
 ````
 
-### 24. `dagster-workspace/libraries/kaizen-dagster-reverse-etl/src/kaizen_dagster_reverse_etl/core/warehouse_meter.py`
+### 25. `dagster-workspace/libraries/kaizen-dagster-reverse-etl/src/kaizen_dagster_reverse_etl/core/warehouse_meter.py`
 
 **Lines:** 42 · **SHA-256:** `70cccdfee00d`
 
@@ -7502,7 +8018,7 @@ def snapshot() -> dict[str, float]:
 
 The demo-owned infrastructure around the library. The local reverse_etl_cdf_sync.py and reverse_etl_targets.py are reusable/project compatibility surfaces, not the released 0.2.22 library component API. Their older docstrings are retained verbatim as source code.
 
-### 25. `orchestration/components/reverse_etl_cdf_sync.py`
+### 26. `orchestration/components/reverse_etl_cdf_sync.py`
 
 **Lines:** 123 · **SHA-256:** `9c27c577aad4`
 
@@ -7632,7 +8148,7 @@ class ReverseEtlCdfSync(dg.Component, dg.Model, dg.Resolvable):
         )
 ````
 
-### 26. `orchestration/components/reverse_etl_targets.py`
+### 27. `orchestration/components/reverse_etl_targets.py`
 
 **Lines:** 163 · **SHA-256:** `b90fba36cc80`
 
@@ -7802,7 +8318,7 @@ class ReverseEtlDuckdbTarget(dg.Component, dg.Model, dg.Resolvable):
         return dg.Definitions(assets=[build_duckdb_target_asset(self.to_config())])
 ````
 
-### 27. `orchestration/assets/reverse_etl_cdf_setup.py`
+### 28. `orchestration/assets/reverse_etl_cdf_setup.py`
 
 **Lines:** 135 · **SHA-256:** `3d4f7064ca1c`
 
@@ -7944,9 +8460,9 @@ def _rows_as_dicts(response: dict) -> list[dict[str, Any]]:
     return [dict(zip(columns, row, strict=True)) for row in data_array]
 ````
 
-### 28. `orchestration/assets/reverse_etl_demo_assets.py`
+### 29. `orchestration/assets/reverse_etl_demo_assets.py`
 
-**Lines:** 373 · **SHA-256:** `b81272f907c7`
+**Lines:** 377 · **SHA-256:** `aec84df470ed`
 
 ````python
 """The demo's own assets: the source-table setup and the demo seed. They create
@@ -8031,8 +8547,10 @@ def _source_matches(metadata: dict, cfg: ReverseEtlSyncConfig) -> bool:
         })
     if any(props.get(name) != value for name, value in required.items()):
         return False
-    # delta-rs cannot honor UC's catalog max-version contract. SQL reads can.
-    return cfg.read_engine == "databricks_sql" or "delta.feature.catalogManaged" not in props
+    # delta-rs cannot honor UC's catalog max-version contract; the warehouse and
+    # Delta Sharing engines can (the share's server-side version handling) — a
+    # catalogManaged source is the production shape those engines exist for.
+    return cfg.read_engine in ("databricks_sql", "delta_sharing") or "delta.feature.catalogManaged" not in props
 
 
 def _state_matches(metadata: dict) -> bool:
@@ -8110,25 +8628,27 @@ def build_table_setup_asset(cfg: ReverseEtlSyncConfig, reset_dep: "AssetKey | No
             )
             ready = f"{cfg.source_fqn} ready (CDF + UniForm Iceberg enabled)"
         else:
-            # The non-UniForm path: plain Delta for delta-rs readers (since
-            # 2026-12-13 the delta sync uses it for the zero-DBU vended-credential
-            # trial; the trade is that StarRocks's databricks_uc catalog — which
-            # reads UniForm's Iceberg metadata — does not see the table). Column
-            # mapping is on anyway — it is NOT a UniForm feature,
-            # and without it Delta refuses DROP COLUMN (and renames) outright,
-            # which the drop-propagation demo needs. Note: such a table will
-            # NOT appear in StarRocks' databricks_uc catalog. Deletion vectors
-            # are OFF: with DVs enabled, a 1-row DELETE makes the Change Data
-            # Feed emit the whole touched file (verified live: two single-row
-            # deletes on 100k-row files produced 200000 delete + 100000 insert
-            # CDF rows, and the targets lost 100000 legitimate rows) — the sync
-            # would relay that verbatim.
+            # The non-UniForm path: the shape of the real tables (catalogManaged
+            # without UniForm — UC stamps catalogManaged on managed tables at
+            # CREATE and this setup leaves the stamp in place unless the engine is
+            # delta-rs, see below). Since 2026-12-18 the delta sync reads it over
+            # Delta Sharing (zero DBU, no storage identity, no warehouse); the
+            # trade is that StarRocks's databricks_uc catalog — which reads
+            # UniForm's Iceberg metadata — does not see the table. Column mapping
+            # is on anyway — it is NOT a UniForm feature, and without it Delta
+            # refuses DROP COLUMN (and renames) outright, which the
+            # drop-propagation demo needs. Note: such a table will NOT appear in
+            # StarRocks' databricks_uc catalog. Deletion vectors are OFF: with DVs
+            # enabled, a 1-row DELETE makes the Change Data Feed emit the whole
+            # touched file (verified live: two single-row deletes on 100k-row files
+            # produced 200000 delete + 100000 insert CDF rows, and the targets lost
+            # 100000 legitimate rows) — the sync would relay that verbatim.
             properties = (
                 "'delta.enableChangeDataFeed' = 'true',\n"
                 "            'delta.columnMapping.mode' = 'name',\n"
                 "            'delta.enableDeletionVectors' = 'false'"
             )
-            ready = f"{cfg.source_fqn} ready (plain Delta: CDF + column mapping, no UniForm)"
+            ready = f"{cfg.source_fqn} ready (catalogManaged Delta: CDF + column mapping, no UniForm)"
         if cfg.source_columns and not source_valid:
             databricks.run_sql(
                 token,
@@ -8141,7 +8661,7 @@ def build_table_setup_asset(cfg: ReverseEtlSyncConfig, reset_dep: "AssetKey | No
         )
         """,
             )
-            if not cfg.uniform:
+            if not cfg.uniform and cfg.read_engine == "delta_rss":
                 # UC auto-upgrades managed tables on its own (vended-capable)
                 # storage to catalogManaged the moment they are created — and a
                 # catalogManaged table is unreadable by delta-rs: its reads must
@@ -8324,7 +8844,7 @@ def build_seed_asset(cfg: ReverseEtlSyncConfig):
     return seed
 ````
 
-### 29. `orchestration/assets/reverse_etl_topic.py`
+### 30. `orchestration/assets/reverse_etl_topic.py`
 
 **Lines:** 57 · **SHA-256:** `654b579d2b83`
 
@@ -8388,7 +8908,7 @@ def build_topic_asset(
     return kafka_topic
 ````
 
-### 30. `orchestration/assets/kafka_topics_setup.py`
+### 31. `orchestration/assets/kafka_topics_setup.py`
 
 **Lines:** 101 · **SHA-256:** `f0cb16299b5a`
 
@@ -8496,7 +9016,7 @@ def kafka_output_topics_setup(context: AssetExecutionContext):
     }
 ````
 
-### 31. `orchestration/assets/reverse_etl_state.py`
+### 32. `orchestration/assets/reverse_etl_state.py`
 
 **Lines:** 314 · **SHA-256:** `11cdc95452c1`
 
@@ -8817,9 +9337,9 @@ def build_sync_state(cfg, postgres=None, databricks=None) -> SyncState:
     return PostgresSyncState(postgres, cfg.state_table)
 ````
 
-### 32. `orchestration/assets/reverse_etl_connections.py`
+### 33. `orchestration/assets/reverse_etl_connections.py`
 
-**Lines:** 300 · **SHA-256:** `1910235d82e1`
+**Lines:** 306 · **SHA-256:** `6df636fc3079`
 
 ````python
 """The env contract (docs/poc/REVERSE_ETL_RELEASE_DESIGN.md): one env-fed function per connection.
@@ -9075,17 +9595,23 @@ def source_schema(
     the way the sync reads them: on `databricks_sql` the warehouse's information_schema
     serves the schema (the SP has no blob access on the vendable UC storage — a delta-rs
     read of the table's location 403s on the unity-storage paths) and the ids are
-    unrecordable there ({} — the documented trade-off); on `delta_rss` delta-rs reads both
-    under a vended credential — the same per-call vend the sync's data read uses, because
-    the bare location 403s on the vended account (the SP holds no storage RBAC there by
-    design; in a sync run the sync has already set the credential, but a standalone asset
-    run — the recovery's SR target, the notebook job, the drt setup — must vend its own).
-    Every schema consumer goes through this one place, so the engine choice lives in the
-    sync's config alone."""
-    if getattr(cfg, "read_engine", "delta_rss") == "databricks_sql":
+    unrecordable there ({} — the documented trade-off); on `delta_sharing` the share's
+    table metadata serves it (no warehouse, no storage, catalogManaged read natively);
+    on `delta_rss` delta-rs reads both under a vended credential — the same per-call
+    vend the sync's data read uses, because the bare location 403s on the vended
+    account (the SP holds no storage RBAC there by design; in a sync run the sync has
+    already set the credential, but a standalone asset run — the recovery's SR target,
+    the notebook job, the drt setup — must vend its own). Every schema consumer goes
+    through this one place, so the engine choice lives in the sync's config alone."""
+    engine = getattr(cfg, "read_engine", "delta_rss")
+    if engine == "databricks_sql":
         from kaizen_dagster_reverse_etl.core.databricks_sql_reader import get_row_fields as _sql_row_fields
 
         return _sql_row_fields(databricks, token, cfg.source_fqn), {}
+    if engine == "delta_sharing":
+        from kaizen_dagster_reverse_etl.core import sharing_reader
+
+        return sharing_reader.get_row_fields(cfg), {}
     from kaizen_dagster_reverse_etl.core import delta_reader
     from kaizen_dagster_reverse_etl.core.connections import DatabricksApi as LibraryDatabricks
 
@@ -9124,7 +9650,7 @@ def http() -> Http:
     return Http()
 ````
 
-### 33. `orchestration/assets/databricks_cost_meter.py`
+### 34. `orchestration/assets/databricks_cost_meter.py`
 
 **Lines:** 48 · **SHA-256:** `b613810ae24f`
 
@@ -9179,9 +9705,9 @@ def snapshot() -> dict:
         return {"warehouse_seconds": round(_SECONDS, 2), "statements": _STATEMENTS}
 ````
 
-### 34. `orchestration/assets/reverse_etl_initialized.py`
+### 35. `orchestration/assets/reverse_etl_initialized.py`
 
-**Lines:** 193 · **SHA-256:** `89550998fd8e`
+**Lines:** 197 · **SHA-256:** `352ed3256e3f`
 
 ````python
 """Completion gate for setup/rebuild jobs: a materialized target is not enough —
@@ -9248,7 +9774,11 @@ def build_initialized_asset(cfg: ReverseEtlSyncConfig):
     ]
     sr_cfg = (
         starrocks_target_config(
-            cfg.targets_config(), source_fqn=cfg.source_fqn, read_engine=cfg.read_engine
+            cfg.targets_config(),
+            source_fqn=cfg.source_fqn,
+            read_engine=cfg.read_engine,
+            sharing_profile=getattr(cfg, "sharing_profile", ""),
+            sharing_share=getattr(cfg, "sharing_share", ""),
         )
         if "starrocks" in cfg.targets
         else None
@@ -9379,7 +9909,7 @@ def build_initialized_asset(cfg: ReverseEtlSyncConfig):
     return initialized
 ````
 
-### 35. `orchestration/assets/reverse_etl_reset.py`
+### 36. `orchestration/assets/reverse_etl_reset.py`
 
 **Lines:** 197 · **SHA-256:** `0a4fbf021ac5`
 
@@ -9583,7 +10113,7 @@ def build_reset_asset(cfg: ReverseEtlSyncConfig):
     return reset_all
 ````
 
-### 36. `orchestration/assets/reverse_etl_change.py`
+### 37. `orchestration/assets/reverse_etl_change.py`
 
 **Lines:** 273 · **SHA-256:** `2b13b5494100`
 
@@ -9863,7 +10393,7 @@ def build_change_job(cfg: ReverseEtlSyncConfig, make_change_asset):
     )
 ````
 
-### 37. `orchestration/assets/reverse_etl_risingwave_setup.py`
+### 38. `orchestration/assets/reverse_etl_risingwave_setup.py`
 
 **Lines:** 366 · **SHA-256:** `a018a153bb5b`
 
@@ -10236,7 +10766,7 @@ def build_risingwave_table_asset(cfg: RisingwaveTargetConfig):
     return risingwave_table
 ````
 
-### 38. `orchestration/assets/reverse_etl_postgres_setup.py`
+### 39. `orchestration/assets/reverse_etl_postgres_setup.py`
 
 **Lines:** 110 · **SHA-256:** `44b4f082e955`
 
@@ -10353,7 +10883,7 @@ def drop_absent_columns(postgres, cfg: ReverseEtlSyncConfig, source_names: set[s
         conn.close()
 ````
 
-### 39. `orchestration/assets/reverse_etl_debezium_sink.py`
+### 40. `orchestration/assets/reverse_etl_debezium_sink.py`
 
 **Lines:** 151 · **SHA-256:** `7ac076ff1d30`
 
@@ -10511,7 +11041,7 @@ def build_debezium_sink_asset(cfg: PostgresTargetConfig):
     return debezium_jdbc_sink
 ````
 
-### 40. `orchestration/assets/reverse_etl_starrocks_target.py`
+### 41. `orchestration/assets/reverse_etl_starrocks_target.py`
 
 **Lines:** 434 · **SHA-256:** `69efe2101c98`
 
@@ -10952,7 +11482,7 @@ def build_starrocks_target_asset(cfg: StarrocksTargetConfig):
     return starrocks_target
 ````
 
-### 41. `orchestration/assets/reverse_etl_duckdb_target.py`
+### 42. `orchestration/assets/reverse_etl_duckdb_target.py`
 
 **Lines:** 135 · **SHA-256:** `c302bd9fd63d`
 
@@ -11094,7 +11624,7 @@ def build_duckdb_target_asset(cfg: DuckdbTargetConfig):
     return duckdb_target
 ````
 
-### 42. `orchestration/assets/reverse_etl_health.py`
+### 43. `orchestration/assets/reverse_etl_health.py`
 
 **Lines:** 152 · **SHA-256:** `cca1d6627cda`
 
@@ -11253,7 +11783,7 @@ def build_sink_health_job_and_schedule(cfg: PostgresTargetConfig, check, cron: s
     return job, schedule
 ````
 
-### 43. `orchestration/assets/reverse_etl_consumer.py`
+### 44. `orchestration/assets/reverse_etl_consumer.py`
 
 **Lines:** 140 · **SHA-256:** `6578714d1e71`
 
@@ -11400,9 +11930,9 @@ reverse_etl_consumer_job = define_asset_job(
 )
 ````
 
-### 44. `orchestration/assets/reverse_etl_notebook_job.py`
+### 45. `orchestration/assets/reverse_etl_notebook_job.py`
 
-**Lines:** 171 · **SHA-256:** `1abd092e9018`
+**Lines:** 177 · **SHA-256:** `0dba4244aa31`
 
 ````python
 """Dagster job that triggers the reverse-ETL sync notebook on Databricks for one sync.
@@ -11523,7 +12053,13 @@ def trigger_notebook_sync(context: OpExecutionContext, config: TriggerNotebookSy
         columns_added = add_missing_columns(
             risingwave,
             registry,
-            risingwave_target_config(sync_config.targets_config(), source_fqn=sync_config.source_fqn),
+            risingwave_target_config(
+                sync_config.targets_config(),
+                source_fqn=sync_config.source_fqn,
+                read_engine=getattr(sync_config, "read_engine", "delta_rss"),
+                sharing_profile=getattr(sync_config, "sharing_profile", ""),
+                sharing_share=getattr(sync_config, "sharing_share", ""),
+            ),
             connections.source_row_fields(databricks, token, sync_config),
         )
         if columns_added:
@@ -11578,7 +12114,7 @@ def reverse_etl_notebook_sync_job():
     trigger_notebook_sync()
 ````
 
-### 45. `orchestration/assets/reverse_etl_jobotron.py`
+### 46. `orchestration/assets/reverse_etl_jobotron.py`
 
 **Lines:** 351 · **SHA-256:** `67d98106005a`
 
@@ -11940,7 +12476,7 @@ jobotron_demo_defs = Definitions.merge(
 
 The UI and shell entry points, warm interactive launch path, container runtime configuration, and Databricks notebook comparison path. The notebook is not the library sync; it is retained to document the comparison workflow.
 
-### 46. `scripts/reverse_etl_demo_server.py`
+### 47. `scripts/reverse_etl_demo_server.py`
 
 **Lines:** 1461 · **SHA-256:** `999c70fd7010`
 
@@ -13408,7 +13944,7 @@ if __name__ == "__main__":
         sys.exit(1)
 ````
 
-### 47. `bin/3_run_reverse_etl_demo.sh`
+### 48. `bin/3_run_reverse_etl_demo.sh`
 
 **Lines:** 159 · **SHA-256:** `2ba46c820074`
 
@@ -13574,7 +14110,7 @@ while true; do
 done
 ````
 
-### 48. `bin/2_recover_demo_state.sh`
+### 49. `bin/2_recover_demo_state.sh`
 
 **Lines:** 571 · **SHA-256:** `c5f26ca9e65d`
 
@@ -14152,7 +14688,7 @@ echo "✅ Recovery complete."
 echo "   Total recovery time: $((SECONDS - START))s"
 ````
 
-### 49. `bin/3_rebuild_reverse_etl.sh`
+### 50. `bin/3_rebuild_reverse_etl.sh`
 
 **Lines:** 106 · **SHA-256:** `e0c9fbca1250`
 
@@ -14265,7 +14801,7 @@ if failed or len(results) < expected:
 PYEOF
 ````
 
-### 50. `orchestration/reverse_etl_run_launcher.py`
+### 51. `orchestration/reverse_etl_run_launcher.py`
 
 **Lines:** 105 · **SHA-256:** `147ca8977248`
 
@@ -14377,7 +14913,7 @@ class ReverseEtlWarmRunLauncher(DefaultRunLauncher):
         return True
 ````
 
-### 51. `orchestration/reverse_etl_warm_worker.py`
+### 52. `orchestration/reverse_etl_warm_worker.py`
 
 **Lines:** 379 · **SHA-256:** `f97bab919bed`
 
@@ -14763,7 +15299,7 @@ if __name__ == "__main__":
     raise SystemExit(main())
 ````
 
-### 52. `dagster.yaml`
+### 53. `dagster.yaml`
 
 **Lines:** 25 · **SHA-256:** `384fb3ef272a`
 
@@ -14795,7 +15331,7 @@ compute_logs:
     base_dir: ./dagster_storage/logs
 ````
 
-### 53. `docker-entrypoint-dagster.sh`
+### 54. `docker-entrypoint-dagster.sh`
 
 **Lines:** 101 · **SHA-256:** `594f0a9c22a8`
 
@@ -14903,7 +15439,7 @@ fi
 exec "$@"
 ````
 
-### 54. `Dockerfile.dagster`
+### 55. `Dockerfile.dagster`
 
 **Lines:** 126 · **SHA-256:** `6ecfc268e899`
 
@@ -15036,7 +15572,7 @@ ENTRYPOINT ["/usr/local/bin/docker-entrypoint-dagster.sh"]
 CMD ["dagster-webserver", "-m", "orchestration.definitions", "--host", "0.0.0.0", "--port", "3000"]
 ````
 
-### 55. `notebooks/reverse_etl_cdf_to_kafka.py`
+### 56. `notebooks/reverse_etl_cdf_to_kafka.py`
 
 **Lines:** 484 · **SHA-256:** `cab3f605346e`
 
@@ -15531,15 +16067,15 @@ for key, value in messages[:3]:
 
 Complete Python test modules from the library and project. Binary/Parquet fixtures and golden payloads are not embedded; the test code shows their expected paths and wire contracts.
 
-### 56. `dagster-workspace/libraries/kaizen-dagster-reverse-etl/tests/__init__.py`
+### 57. `dagster-workspace/libraries/kaizen-dagster-reverse-etl/tests/__init__.py`
 
-**Lines:** 0 · **SHA-256:** `e3b0c44298fc`
+**Lines:** 1 · **SHA-256:** `e3b0c44298fc`
 
 ````python
 
 ````
 
-### 57. `dagster-workspace/libraries/kaizen-dagster-reverse-etl/tests/conftest.py`
+### 58. `dagster-workspace/libraries/kaizen-dagster-reverse-etl/tests/conftest.py`
 
 **Lines:** 244 · **SHA-256:** `f735dd5a6834`
 
@@ -15790,9 +16326,9 @@ def sync(
     return run
 ````
 
-### 58. `dagster-workspace/libraries/kaizen-dagster-reverse-etl/tests/mutation_check.py`
+### 59. `dagster-workspace/libraries/kaizen-dagster-reverse-etl/tests/mutation_check.py`
 
-**Lines:** 564 · **SHA-256:** `e8aa14cc1408`
+**Lines:** 612 · **SHA-256:** `bd3decb1aacb`
 
 ````python
 """Mutation checks for the library source (ported from the risingwave-test demo harness when
@@ -16269,6 +16805,54 @@ MUTATIONS: list[Mutation] = [
         'f"The watermark state table {self.table} does not exist"',
         "tests/test_preconditions.py",
     ),
+    Mutation(
+        "sharing",
+        "the delta response format not requested",
+        "{SRC}/core/sharing_reader.py",
+        "use_delta_format=True,",
+        "use_delta_format=False,",
+        "tests/test_delta_sharing_engine.py",
+    ),
+    Mutation(
+        "sharing",
+        "rows not ordered by commit version",
+        "{SRC}/core/sharing_reader.py",
+        'out.sort(key=lambda row: (row[COMMIT_VERSION_COLUMN] is None, row[COMMIT_VERSION_COLUMN]))',
+        "pass",
+        "tests/test_delta_sharing_engine.py",
+    ),
+    Mutation(
+        "sharing",
+        "timestamps not rendered as the contract's string",
+        "{SRC}/core/sharing_reader.py",
+        'return moment.strftime(_TIMESTAMP_FORMAT) + "Z"',
+        "return str(moment)",
+        "tests/test_delta_sharing_engine.py",
+    ),
+    Mutation(
+        "sharing",
+        "a rejected credential passes through unwrapped",
+        "{SRC}/core/sharing_reader.py",
+        'return "401" in text or "403" in text or "FORBIDDEN" in text.upper()',
+        "return False",
+        "tests/test_delta_sharing_engine.py",
+    ),
+    Mutation(
+        "sharing",
+        "the read range left open-ended",
+        "{SRC}/core/sharing_reader.py",
+        "ending_version=until_version,",
+        "ending_version=None,",
+        "tests/test_delta_sharing_engine.py",
+    ),
+    Mutation(
+        "sharing",
+        "rows_match_fields ignores the metadata columns",
+        "{SRC}/core/sharing_reader.py",
+        "return set(rows[0]) == {name for name, _type, _nullable in fields} | metadata",
+        "return set(rows[0]) == {name for name, _type, _nullable in fields}",
+        "tests/test_delta_sharing_engine.py",
+    ),
 ]
 
 
@@ -16361,9 +16945,9 @@ if __name__ == "__main__":
     raise SystemExit(main(sys.argv[1:]))
 ````
 
-### 59. `dagster-workspace/libraries/kaizen-dagster-reverse-etl/tests/reverse_etl_fakes.py`
+### 60. `dagster-workspace/libraries/kaizen-dagster-reverse-etl/tests/reverse_etl_fakes.py`
 
-**Lines:** 591 · **SHA-256:** `d1eae7064a39`
+**Lines:** 593 · **SHA-256:** `3e0911440327`
 
 ````python
 """Fakes for the reverse-ETL tests, shaped like the connection surfaces in
@@ -16447,7 +17031,9 @@ class _FakeCursor:
                 if index >= len(db.state_identities)
                 or db.state_identities[index][0] == wanted
             ]
-            self._rows = sorted(rows, key=lambda row: -int(cast("int", row[0])))
+            # Freshest APPEND first — the real backend's ORDER BY updated_at DESC;
+            # the list order IS the append order, so newest entries come first.
+            self._rows = list(reversed(rows))
         elif text.startswith("SELECT sync_name, label FROM reverse_etl_sync_state"):
             self._rows = [
                 (identity[0], identity[2])
@@ -16959,7 +17545,7 @@ def use_local_azure(monkeypatch: pytest.MonkeyPatch, root: object) -> None:
     monkeypatch.setattr(pafs, "AzureFileSystem", local_azure_filesystem)
 ````
 
-### 60. `dagster-workspace/libraries/kaizen-dagster-reverse-etl/tests/support.py`
+### 61. `dagster-workspace/libraries/kaizen-dagster-reverse-etl/tests/support.py`
 
 **Lines:** 338 · **SHA-256:** `97cb07b3ea0c`
 
@@ -17304,7 +17890,7 @@ class RecordingHooks:
         return {"hook_idle": "yes"}
 ````
 
-### 61. `dagster-workspace/libraries/kaizen-dagster-reverse-etl/tests/test_asset_key_prefix.py`
+### 62. `dagster-workspace/libraries/kaizen-dagster-reverse-etl/tests/test_asset_key_prefix.py`
 
 **Lines:** 116 · **SHA-256:** `4afe1bf84c3f`
 
@@ -17427,7 +18013,7 @@ class TestValidation:
         assert validate_asset_key_prefix(("a", "b")) == ("a", "b")
 ````
 
-### 62. `dagster-workspace/libraries/kaizen-dagster-reverse-etl/tests/test_databricks_sql_engine.py`
+### 63. `dagster-workspace/libraries/kaizen-dagster-reverse-etl/tests/test_databricks_sql_engine.py`
 
 **Lines:** 741 · **SHA-256:** `89e965d36c7e`
 
@@ -18175,7 +18761,7 @@ def _fake_http_get(responses: dict[str, dict[str, object]]):
     return get
 ````
 
-### 63. `dagster-workspace/libraries/kaizen-dagster-reverse-etl/tests/test_defs_folder_load.py`
+### 64. `dagster-workspace/libraries/kaizen-dagster-reverse-etl/tests/test_defs_folder_load.py`
 
 **Lines:** 91 · **SHA-256:** `1b26420072ad`
 
@@ -18273,7 +18859,7 @@ def test_the_sync_binds_no_resources_and_builds_no_jobs(
         assert asset.required_resource_keys <= {"io_manager"}
 ````
 
-### 64. `dagster-workspace/libraries/kaizen-dagster-reverse-etl/tests/test_delta_reader.py`
+### 65. `dagster-workspace/libraries/kaizen-dagster-reverse-etl/tests/test_delta_reader.py`
 
 **Lines:** 782 · **SHA-256:** `7a3576cab813`
 
@@ -19062,7 +19648,7 @@ class TestDeletionVectorGuards:
             reader.read_changes(CFG, path, 0, 0)
 ````
 
-### 65. `dagster-workspace/libraries/kaizen-dagster-reverse-etl/tests/test_delta_reader_dv.py`
+### 66. `dagster-workspace/libraries/kaizen-dagster-reverse-etl/tests/test_delta_reader_dv.py`
 
 **Lines:** 290 · **SHA-256:** `1c302144c778`
 
@@ -19359,7 +19945,7 @@ class TestWhyTheFastPathIsRequired:
         )
 ````
 
-### 66. `dagster-workspace/libraries/kaizen-dagster-reverse-etl/tests/test_import_hygiene.py`
+### 67. `dagster-workspace/libraries/kaizen-dagster-reverse-etl/tests/test_import_hygiene.py`
 
 **Lines:** 123 · **SHA-256:** `babb8f4b4527`
 
@@ -19489,7 +20075,7 @@ def test_the_scan_flags_a_demo_import_and_passes_a_clean_one(tmp_path: Path) -> 
     )
 ````
 
-### 67. `dagster-workspace/libraries/kaizen-dagster-reverse-etl/tests/test_preconditions.py`
+### 68. `dagster-workspace/libraries/kaizen-dagster-reverse-etl/tests/test_preconditions.py`
 
 **Lines:** 115 · **SHA-256:** `41bc5e9c1a7b`
 
@@ -19611,7 +20197,7 @@ class TestWatermarkGuard:
         assert result.success and len(produced) == 1
 ````
 
-### 68. `dagster-workspace/libraries/kaizen-dagster-reverse-etl/tests/test_properties.py`
+### 69. `dagster-workspace/libraries/kaizen-dagster-reverse-etl/tests/test_properties.py`
 
 **Lines:** 302 · **SHA-256:** `5c454c0996a5`
 
@@ -19920,9 +20506,9 @@ def test_row_comparison_is_symmetric_and_reads_a_missing_column_as_null(old, new
     assert reader._changed_payload_columns(old, new, skip) == changed
 ````
 
-### 69. `dagster-workspace/libraries/kaizen-dagster-reverse-etl/tests/test_state_backends.py`
+### 70. `dagster-workspace/libraries/kaizen-dagster-reverse-etl/tests/test_state_backends.py`
 
-**Lines:** 531 · **SHA-256:** `0786e24cdfb6`
+**Lines:** 556 · **SHA-256:** `d5f0847dd520`
 
 ````python
 """The watermark state backends: Postgres (the shared table), DuckDB (a local file), Delta
@@ -19933,6 +20519,7 @@ runs use the fake; the DuckDB, Delta and Iceberg runs run real stores in the tmp
 watermark guard's identity columns (source_fqn, label) and its decision table live here too — all
 backends must behave the same (release design)."""
 
+import time
 from dataclasses import replace
 from pathlib import Path
 from typing import cast
@@ -20109,6 +20696,30 @@ class TestBothBackends:
         ]  # replayed
         # Append-only: the replay's row on top of the first run's, freshest first.
         assert [v for v, _ in read_back(backend, res, tmp_path)] == [1, 0]
+
+    def test_the_freshest_append_wins_not_the_highest_version(
+        self, backend: str, tmp_path: Path
+    ) -> None:
+        """'Freshest-row-wins' means the newest APPEND, not the highest version: a
+        drop+recreate starts a new version space, and the old space's high watermark
+        must not out-rank the new table's baseline (found live 2026-12-18 —
+        watermark 440 from the old space out-ranked the recreated table's 9 and
+        idled the sync past an unread insert)."""
+        cfg = make_config(**state_options(backend, tmp_path))
+        if backend == "postgres":
+            state = build_sync_state(cfg, as_connectable(FakeDatabase([], "postgres")))
+        else:
+            if backend == "delta":
+                # The Delta store's log must exist before the backend opens it.
+                DeltaSyncState(str(tmp_path / DELTA_STATE_PATH_NAME)).create()
+            state = build_state(backend, cfg, None, tmp_path)
+        state.require()  # duckdb creates its store here; the others validate
+        _ = state.read(cfg.sync_name)
+        state.write(cfg.sync_name, 440, None)
+        time.sleep(0.002)  # the append times must differ
+        state.write(cfg.sync_name, 9, None)
+        rows = state.read(cfg.sync_name)
+        assert [v for v, _ in rows] == [9, 440]
 
     def test_the_run_records_the_source_and_label_for_the_guard(
         self, backend: str, sync: SyncRunner, source: SourceTable, tmp_path: Path
@@ -20458,7 +21069,7 @@ class TestIcebergOnly:
         assert second.read("sync_a") == [(1, '[{"name":"id"}]'), (0, "[]")]
 ````
 
-### 70. `dagster-workspace/libraries/kaizen-dagster-reverse-etl/tests/test_sync_avro.py`
+### 71. `dagster-workspace/libraries/kaizen-dagster-reverse-etl/tests/test_sync_avro.py`
 
 **Lines:** 93 · **SHA-256:** `48eb81edf29b`
 
@@ -20558,7 +21169,7 @@ def test_a_new_schema_is_registered_before_the_run_commits_its_watermark(
     assert registered < committed
 ````
 
-### 71. `dagster-workspace/libraries/kaizen-dagster-reverse-etl/tests/test_sync_config_surface.py`
+### 72. `dagster-workspace/libraries/kaizen-dagster-reverse-etl/tests/test_sync_config_surface.py`
 
 **Lines:** 50 · **SHA-256:** `f5271908c0c8`
 
@@ -20615,7 +21226,7 @@ def test_every_cfg_attribute_the_sync_module_reads_exists_on_the_base_config():
     )
 ````
 
-### 72. `dagster-workspace/libraries/kaizen-dagster-reverse-etl/tests/test_sync_history_and_chunks.py`
+### 73. `dagster-workspace/libraries/kaizen-dagster-reverse-etl/tests/test_sync_history_and_chunks.py`
 
 **Lines:** 198 · **SHA-256:** `a3883244eb73`
 
@@ -20820,7 +21431,7 @@ def test_a_schema_only_chunk_at_the_end_still_advances_the_watermark(
     assert recorded_schema(state_rows) == [("id", 1), ("title", 2), ("born", 3)]
 ````
 
-### 73. `dagster-workspace/libraries/kaizen-dagster-reverse-etl/tests/test_sync_hooks.py`
+### 74. `dagster-workspace/libraries/kaizen-dagster-reverse-etl/tests/test_sync_hooks.py`
 
 **Lines:** 358 · **SHA-256:** `2dfc9c45c17d`
 
@@ -21185,7 +21796,7 @@ class TestWithoutHooks:
         ]
 ````
 
-### 74. `dagster-workspace/libraries/kaizen-dagster-reverse-etl/tests/test_sync_messages.py`
+### 75. `dagster-workspace/libraries/kaizen-dagster-reverse-etl/tests/test_sync_messages.py`
 
 **Lines:** 141 · **SHA-256:** `899377d4e265`
 
@@ -21333,7 +21944,7 @@ def test_a_new_source_column_is_carried_in_the_messages_and_in_the_recorded_sche
     ]
 ````
 
-### 75. `dagster-workspace/libraries/kaizen-dagster-reverse-etl/tests/test_sync_schema_changes.py`
+### 76. `dagster-workspace/libraries/kaizen-dagster-reverse-etl/tests/test_sync_schema_changes.py`
 
 **Lines:** 259 · **SHA-256:** `ee949c665de8`
 
@@ -21599,7 +22210,7 @@ def test_a_rename_in_the_same_chunk_as_earlier_rows_keeps_their_values_at_the_de
     ] == ["b"]
 ````
 
-### 76. `dagster-workspace/libraries/kaizen-dagster-reverse-etl/tests/test_vended_credential.py`
+### 77. `dagster-workspace/libraries/kaizen-dagster-reverse-etl/tests/test_vended_credential.py`
 
 **Lines:** 214 · **SHA-256:** `003293b32b51`
 
@@ -21820,7 +22431,7 @@ class TestTheSyncsVendedRun:
         assert delta_reader._vended_credential is None  # pyright: ignore[reportPrivateUsage]
 ````
 
-### 77. `dagster-workspace/libraries/kaizen-dagster-reverse-etl/tests/test_wire_format.py`
+### 78. `dagster-workspace/libraries/kaizen-dagster-reverse-etl/tests/test_wire_format.py`
 
 **Lines:** 174 · **SHA-256:** `c8e03fa64537`
 
@@ -22001,9 +22612,9 @@ class TestAvroPayloads:
         check_golden(f"avro/{case}.value.hex", message[1][5:].hex() + "\n")
 ````
 
-### 78. `tests/components/cdf_demo/test_cdf_demo_attributes.py`
+### 79. `tests/components/cdf_demo/test_cdf_demo_attributes.py`
 
-**Lines:** 232 · **SHA-256:** `72df5fbdc7b1`
+**Lines:** 234 · **SHA-256:** `a92eace4c8f4`
 
 ````python
 """ReverseEtlCdfDemo's attributes: what it requires, what it defaults, and how each one reaches the sync's config
@@ -22185,6 +22796,8 @@ OVERRIDES = {
     "targets__starrocks_table": "reverse_etl_delta_target",
     "sync__read_engine": "databricks_sql",
     "sync__storage_credential": "vended",
+    "sync__sharing_profile": "/tmp/open_sharing_test.share",
+    "sync__sharing_share": "open_sharing_test",
 }
 
 
@@ -22240,7 +22853,7 @@ class TestInvalidCombinations:
             component(targets__targets=["duckdb"]).to_config()
 ````
 
-### 79. `tests/components/cdf_demo/test_cdf_demo_defs.py`
+### 80. `tests/components/cdf_demo/test_cdf_demo_defs.py`
 
 **Lines:** 351 · **SHA-256:** `280722cd78ad`
 
@@ -22598,7 +23211,7 @@ class TestLoadable:
         assert len(job_names(merged)) == 8
 ````
 
-### 80. `tests/components/cdf_demo/test_cdf_demo_yaml.py`
+### 81. `tests/components/cdf_demo/test_cdf_demo_yaml.py`
 
 **Lines:** 116 · **SHA-256:** `7f4a48e21f5d`
 
@@ -22721,7 +23334,7 @@ class TestTheInfrastructureNamesAreExplicit:
             assert {field: attributes[block][field] for field in names} == names
 ````
 
-### 81. `tests/components/cdf_sync/test_cdf_sync_attributes.py`
+### 82. `tests/components/cdf_sync/test_cdf_sync_attributes.py`
 
 **Lines:** 126 · **SHA-256:** `04a9616ef259`
 
@@ -22854,7 +23467,7 @@ class TestOverrides:
         }
 ````
 
-### 82. `tests/components/cdf_sync/test_cdf_sync_defs.py`
+### 83. `tests/components/cdf_sync/test_cdf_sync_defs.py`
 
 **Lines:** 125 · **SHA-256:** `a443a3e80115`
 
@@ -22986,7 +23599,7 @@ class TestTheTopicBootstrap:
         assert admin.created_configs == [{"cleanup.policy": "compact"}]
 ````
 
-### 83. `tests/components/compat/test_defs_folder_load.py`
+### 84. `tests/components/compat/test_defs_folder_load.py`
 
 **Lines:** 85 · **SHA-256:** `9f5e07311cc8`
 
@@ -23078,7 +23691,7 @@ def test_the_health_side_travels_with_the_target(monkeypatch, tmp_path):
         assert defs.resolve_job_def(job.name) is not None
 ````
 
-### 84. `tests/conftest.py`
+### 85. `tests/conftest.py`
 
 **Lines:** 42 · **SHA-256:** `8baae5905601`
 
@@ -23127,7 +23740,7 @@ def defs_with_fakes(resources, monkeypatch):
     return build
 ````
 
-### 85. `tests/fakes.py`
+### 86. `tests/fakes.py`
 
 **Lines:** 460 · **SHA-256:** `5cf5306ddc21`
 
@@ -23594,7 +24207,7 @@ def use_local_azure(monkeypatch, root, modules) -> None:
     monkeypatch.setattr(pafs, "AzureFileSystem", lambda **options: pafs.SubTreeFileSystem(str(root), pafs.LocalFileSystem()))
 ````
 
-### 86. `tests/sync_asset/conftest.py`
+### 87. `tests/sync_asset/conftest.py`
 
 **Lines:** 138 · **SHA-256:** `ce79a9858879`
 
@@ -23739,7 +24352,7 @@ def sync(source, calls, resources, state_rows, registry, encoding, monkeypatch, 
     return run
 ````
 
-### 87. `tests/sync_asset/test_state_backends.py`
+### 88. `tests/sync_asset/test_state_backends.py`
 
 **Lines:** 275 · **SHA-256:** `132c8eba19d9`
 
@@ -24021,7 +24634,7 @@ class TestTheGuardMigration:
         assert state.rows_for_source("c.s.t") == [("reverse_etl_x", "x")]
 ````
 
-### 88. `tests/sync_asset/test_sync_history_and_chunks.py`
+### 89. `tests/sync_asset/test_sync_history_and_chunks.py`
 
 **Lines:** 73 · **SHA-256:** `d742bef3c542`
 
@@ -24101,7 +24714,7 @@ def test_a_schema_only_chunk_at_the_end_still_advances_the_watermark(source, syn
     assert [s for s in statements(calls, "postgres") if 'RENAME COLUMN "name" TO "title"' in s]
 ````
 
-### 89. `tests/sync_asset/test_sync_hooks.py`
+### 90. `tests/sync_asset/test_sync_hooks.py`
 
 **Lines:** 321 · **SHA-256:** `022912d2bbfe`
 
@@ -24429,9 +25042,9 @@ class TestWithoutHooks:
         assert [column["name"] for column in json.loads(state_rows[-1][1])] == ["id", "name", "born"]
 ````
 
-### 90. `tests/sync_asset/test_sync_schema_changes.py`
+### 91. `tests/sync_asset/test_sync_schema_changes.py`
 
-**Lines:** 193 · **SHA-256:** `20ddad368c39`
+**Lines:** 192 · **SHA-256:** `20ddad368c39`
 
 ````python
 """The sync asset when the source schema changes: add, rename and drop on column-mapped tables (the production fast path), several changes inside one unsynced window, and at both 1 and the default 10 versions per chunk.
@@ -24628,7 +25241,7 @@ def test_a_rename_in_the_same_chunk_as_earlier_rows_keeps_their_values_at_the_de
     assert [p.value["after"].get("title", p.value["after"].get("name")) for p in produced] == ["b"]
 ````
 
-### 91. `tests/test_control_plane_cache.py`
+### 92. `tests/test_control_plane_cache.py`
 
 **Lines:** 83 · **SHA-256:** `7f728c13a288`
 
@@ -24718,7 +25331,7 @@ def test_a_cached_token_is_reused_until_it_expires(monkeypatch):
     assert api().cached_token() == "token-2"
 ````
 
-### 92. `tests/test_delta_reader.py`
+### 93. `tests/test_delta_reader.py`
 
 **Lines:** 547 · **SHA-256:** `66c7bfe612e7`
 
@@ -25272,7 +25885,7 @@ class TestDeletionVectorGuards:
             reader.read_changes(CFG, path, 0, 0)
 ````
 
-### 93. `tests/test_delta_reader_dv.py`
+### 94. `tests/test_delta_reader_dv.py`
 
 **Lines:** 206 · **SHA-256:** `ec9be14f0a35`
 
@@ -25485,7 +26098,7 @@ class TestWhyTheFastPathIsRequired:
         assert isinstance(pa.table(DeltaTable(str(table_path)).deletion_vectors().read_all()), pa.Table)
 ````
 
-### 94. `tests/test_notebook_job.py`
+### 95. `tests/test_notebook_job.py`
 
 **Lines:** 178 · **SHA-256:** `6a42bf266fee`
 
@@ -25670,7 +26283,7 @@ class TestLoadingTheSyncConfig:
             notebook._load_sync_config("nope")
 ````
 
-### 95. `tests/test_notebook_parity.py`
+### 96. `tests/test_notebook_parity.py`
 
 **Lines:** 176 · **SHA-256:** `c60d9d416dae`
 
@@ -25853,7 +26466,7 @@ def test_values_are_coerced_the_same_way(notebook, value, connect_type):
     assert outcome(notebook.coerce, value, connect_type) == outcome(cdf.coerce, value, connect_type)
 ````
 
-### 96. `tests/test_properties.py`
+### 97. `tests/test_properties.py`
 
 **Lines:** 223 · **SHA-256:** `e3c9c315fbed`
 
@@ -26083,7 +26696,7 @@ def test_row_comparison_is_symmetric_and_reads_a_missing_column_as_null(old, new
     assert reader._changed_payload_columns(old, new, skip) == changed
 ````
 
-### 97. `tests/test_reverse_etl_consumer.py`
+### 98. `tests/test_reverse_etl_consumer.py`
 
 **Lines:** 166 · **SHA-256:** `8beab135f00f`
 
@@ -26256,7 +26869,7 @@ class TestTheJob:
         assert "key.converter.schema.registry.url" not in config
 ````
 
-### 98. `tests/test_reverse_etl_definitions.py`
+### 99. `tests/test_reverse_etl_definitions.py`
 
 **Lines:** 111 · **SHA-256:** `dc4af52eec6d`
 
@@ -26374,7 +26987,7 @@ def test_company_source_has_no_seed_or_make_change_definition():
     assert "reverse_etl_company_make_change_job" not in jobs
 ````
 
-### 99. `tests/test_reverse_etl_warm_worker.py`
+### 100. `tests/test_reverse_etl_warm_worker.py`
 
 **Lines:** 397 · **SHA-256:** `06ab7876fd0c`
 
@@ -26778,7 +27391,7 @@ def test_real_core_execution_preserves_same_run_history(monkeypatch, tmp_path, f
         assert all(entry.run_id == run.run_id for entry in instance.all_logs(run.run_id))
 ````
 
-### 100. `tests/test_risingwave_setup.py`
+### 101. `tests/test_risingwave_setup.py`
 
 **Lines:** 429 · **SHA-256:** `d3e80be7b4cd`
 
@@ -27214,7 +27827,7 @@ def test_field_only_schema_reads_skip_the_delta_column_id_lookup(monkeypatch):
     assert connections.source_row_fields(databricks, "token", cfg) == FIELDS
 ````
 
-### 101. `tests/test_types.py`
+### 102. `tests/test_types.py`
 
 **Lines:** 227 · **SHA-256:** `26d0e43f2a09`
 
@@ -27448,7 +28061,7 @@ def test_reader_turns_dates_into_iso_strings_and_keeps_timestamps_formatted():
     assert rows[0]["t"] == "2026-10-25T10:00:00.000005Z"
 ````
 
-### 102. `tests/test_wire_format.py`
+### 103. `tests/test_wire_format.py`
 
 **Lines:** 123 · **SHA-256:** `b64be25553c3`
 
@@ -27578,9 +28191,9 @@ class TestAvroPayloads:
         check_golden(f"avro/{case}.value.hex", message[1][5:].hex() + "\n")
 ````
 
-### 103. `tests/test_table_setup.py`
+### 104. `tests/test_table_setup.py`
 
-**Lines:** 190 · **SHA-256:** `414478e487d6`
+**Lines:** 226 · **SHA-256:** `e92032885499`
 
 ````python
 """The table-setup asset: an existing table is checked, never created from the key alone.
@@ -27717,6 +28330,42 @@ def test_catalog_managed_blocks_a_delta_rs_source_but_not_its_state():
     incompatible["properties"]["delta.feature.catalogManaged"] = "supported"
     assert not demo_assets._source_matches(incompatible, cfg)
     assert demo_assets._state_matches(state_metadata())
+
+
+def test_a_sharing_engine_source_may_be_catalog_managed():
+    """The delta_sharing engine reads catalogManaged tables natively (the share's
+    server-side version handling) — a catalogManaged-without-UniForm source is the
+    production shape, not an incompatibility."""
+    cfg = make_config(
+        read_engine="delta_sharing",
+        uniform=False,
+        sharing_profile="/tmp/open_sharing_test.share",
+        sharing_share="open_sharing_test",
+    )
+    source = source_metadata()
+    source["properties"]["delta.feature.catalogManaged"] = "supported"
+    for name in (
+        "delta.enableIcebergCompatV2",
+        "delta.universalFormat.enabledFormats",
+    ):
+        source["properties"].pop(name, None)
+    assert demo_assets._source_matches(source, cfg)
+
+
+def test_a_sharing_engine_setup_keeps_the_catalog_managed_stamp(calls, monkeypatch, resources):
+    """UC stamps catalogManaged on the managed source at CREATE; the delta-rs era
+    dropped it right after. The sharing engine needs no drop — the setup creates
+    the table and leaves the stamp in place."""
+    cfg = make_config(
+        read_engine="delta_sharing",
+        uniform=False,
+        sharing_profile="/tmp/open_sharing_test.share",
+        sharing_share="open_sharing_test",
+    )
+    assert run_setup(cfg, monkeypatch, resources).success
+    statements = [c for c in creates(calls) if "CREATE TABLE IF NOT EXISTS" in c[1]]
+    assert len(statements) == 1
+    assert not [c for c in calls if c[0] == "databricks" and "DROP FEATURE catalogManaged" in c[1]]
 
 
 def test_seed_prefetch_is_opt_in(calls, monkeypatch, resources):

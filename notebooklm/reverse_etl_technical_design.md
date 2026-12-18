@@ -1105,6 +1105,65 @@ both the configuration and instantiated filesystem to `shim.AbfsPassthroughFs`.
 Historical 4.1.x findings elsewhere in the docs remain dated observations, not claims
 about this runtime.
 
+### 13.6 The Delta Sharing read engine (2026-12-18)
+
+APR-351 moved from exploration to a live share: Infra opened an open Delta Sharing
+share (`open_sharing_test`) over `de_dev.sr_poc_vented_test2` with a Token recipient
+(activation link → single-line JSON profile at `~/.databricks/shares/`, mounted
+read-only into both Dagster containers) and an OIDC-federation recipient still
+pending. Open sharing costs **zero DBU** on both the catalog and data paths — no
+warehouse, no serverless, no SQL statement history.
+
+The library gained a third read engine (0.2.23→0.2.26): `read_engine:
+delta_sharing` + `sharing_profile`/`sharing_share`. `core/sharing_reader.py`
+mirrors `databricks_sql_reader`'s surface (`get_current_version`, `get_row_fields`,
+`read_changes`, `iter_snapshot_rows`, `rows_match_fields`), and `sync.py` dispatches
+a light engine as `sql_engine or sharing_engine` across all 23 branch sites, with
+three-way `extraction`/`databricks_compute` labels (`databricks_sql` /
+`delta_sharing` / `delta_rs`). Two protocol facts shaped it: the official
+`delta-sharing` client is the only reliable path (raw protocol curls 404 on the
+open-sharing endpoint), and CDF must request `use_delta_format=True` — the default
+arrow format is rejected by `delta.columnMapping.mode=name` tables
+(`DS_UNSUPPORTED_DELTA_TABLE_FEATURES`). 23 flow/unit tests plus a dedicated
+six-mutation group cover the engine.
+
+The delta source flipped back to **catalogManaged without UniForm** — the real
+tables' shape — and stays that way: the sharing engine reads catalogManaged
+natively (UC tracks versions server-side; the client polls them), so the demo no
+longer needs the plain-Delta experiment, and the library's setup no longer drops
+the UC stamp for the sharing engine. Live verification: row-for-row parity with
+`table_changes()` across a 1.1M-row CDF range, ~4.8x faster on big diffs, zero
+warehouse seconds on every run. All five syncs (avro, cdf, orders, company, delta)
+now run on the share and were rebuilt and delivered through it.
+
+The live prototype caught two genuine library bugs, both fixed with regression
+tests and mutations:
+
+- **A watermark ahead of the source silently skipped changes.** After a
+  drop-and-recreate of a source, recorded versions (440) dwarf the new table's
+  version space (≤10); the no-op guard treated the gap as "nothing new," baselined
+  past unread changes, and the UI showed SUCCESS with stale targets. The sync now
+  fails loudly and points at the forced-snapshot re-baseline.
+- **State backends ordered by version, not append time.** A lower-version row
+  appended later must win; the read now orders by `updated_at DESC,
+  last_commit_version DESC` in all four backends (postgres, duckdb, delta,
+  iceberg).
+
+The share's Iceberg face closed the reader side for other engines: PyIceberg's
+REST catalog connects with `warehouse` = the **share name** (the metastore catalog
+name is rejected), and 18 of the share's 20 tables expose an Iceberg face — the
+only two without one are the plain-Delta experiments. StarRocks got a
+`databricks_share` external catalog on that endpoint (REST catalog + bearer token,
+wired into `starrocks/init_catalog.sh` with compose env), making the shared tables
+queryable from SR with zero UC-side configuration.
+
+The same week, iceberg-kafka-connect **1.12.0** was verified against UC managed
+Iceberg: the 45-jar Maven assembly needs explicit `hadoop-client-api/runtime` 3.4.1,
+Debezium scans `KAFKA_CONNECT_PLUGINS_DIR=/kafka/connect` one level deep, and —
+the auth correction — UC vending requires an **Entra-minted** AAD token
+(`login.microsoftonline.com` client-credentials); the Databricks OIDC endpoint
+rejects the Entra SP secret with `invalid_client`.
+
 ---
 
 ## 14. Alternatives considered and rejected

@@ -43,10 +43,19 @@ class SyncAttributes(dg.Model):
     state_catalog: str | None = None
     state_schema: str | None = None
     # How the sync reads the source's change feed: "delta_rss" (default, delta-rs over
-    # the source's storage with the SP's storage identity) or "databricks_sql" (the
+    # the source's storage with the SP's storage identity), "databricks_sql" (the
     # same CDF rows via table_changes() on the warehouse — no storage access at all;
-    # the option-b engine, see the library's core/databricks_sql_reader.py).
+    # the option-b engine, see the library's core/databricks_sql_reader.py), or
+    # "delta_sharing" (the same CDF rows over a Delta Sharing share — zero DBU, no
+    # storage identity and no warehouse; the server-side version handling also reads
+    # catalogManaged tables delta-rs cannot, see the library's core/sharing_reader.py).
     read_engine: str | None = None
+    # The delta_sharing engine's fields: the path to the recipient's credential file
+    # (downloaded from the activation link; a bearer credential, so it lives outside
+    # the repo, bind-mounted read-only into the Dagster containers) and the share's
+    # name. The table URI is `{sharing_profile}#{sharing_share}.{schema}.{table}`.
+    sharing_profile: str | None = None
+    sharing_share: str | None = None
     # How the delta-rs engine authenticates against the source's storage:
     # "service_principal" (default, the env SP's client credentials) or "vended"
     # (UC vends a short-lived, table-scoped read credential per run — no storage
@@ -171,7 +180,7 @@ class ReverseEtlCdfDemo(dg.Component, dg.Model, dg.Resolvable):
         overrides.update(
             {
                 field: getattr(self.sync, field)
-                for field in ("uniform", "propagate_drops", "encoding", "schema_registry_url", "state_backend", "state_path", "state_schema", "state_catalog", "read_engine", "storage_credential")
+                for field in ("uniform", "propagate_drops", "encoding", "schema_registry_url", "state_backend", "state_path", "state_schema", "state_catalog", "read_engine", "storage_credential", "sharing_profile", "sharing_share")
                 if getattr(self.sync, field) is not None
             }
         )

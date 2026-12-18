@@ -293,7 +293,7 @@
   <div class="grid">
     <div>
       <ul>
-        <li><b>A Delta table with Change Data Feed on</b>. Four of the five demo sources also carry UniForm (StarRocks reads them through UC's Iceberg face — UniForm is the price of admission there); the delta source is deliberately PLAIN Delta, because its sync reads the change feed with delta-rs over storage under a per-run vended credential (UC's temporary table credentials) — zero DBU, no storage identity anywhere, and the SP's catalog-plane credentials are the only ones it holds. delta-rs cannot read a catalogManaged table (the deltalake binding lacks the max-catalog-version API), which is exactly why the plain-Delta source and the SQL-engine syncs split the way they do. The CDF stays on for the notebook comparison path, which reads the same function.</li>
+        <li><b>A Delta table with Change Data Feed on</b>. Four of the five demo sources also carry UniForm (StarRocks reads them through UC's Iceberg face — UniForm is the price of admission there); the delta source is catalogManaged Delta <b>without</b> UniForm — the shape of the project's real tables. Every sync reads the change feed over Infra's open <b>Delta Sharing share</b> (the official <code>delta-sharing</code> client) — zero DBU, no storage identity anywhere, no warehouse compute, and no reader-side protocol constraint: UC tracks versions server-side, so catalogManaged tables read natively and nothing gets dropped at CREATE. The CDF stays on for the notebook comparison path, which reads the same function.</li>
         <li><b>A key column that never repeats and never changes.</b> Here it is <code>id</code>, the business key, declared <code>BIGINT NOT NULL</code> at creation — the demo retired its surrogate <code>rid</code> identity column (2026-12-12): the seeds and the change helper supply key values explicitly, and Unity Catalog primary keys are informational anyway, so the sync keys on what the table's own grain is. Every target is keyed on it.</li>
         <li><b>The key must exist from creation.</b> The setup asset builds the table with the key column leading the DDL; pointing the sync at an existing table brings your own key instead.</li>
         <li><b>UniForm on for every demo source.</b> The extra properties let Iceberg readers (StarRocks through UC) query the same table. They need column mapping on and deletion vectors off, and must be set at creation, because turning them on later is a schema commit — harmless for the sync (the reconstruction diffs snapshots and handles schema changes natively), but a metadata-generation event for the Iceberg side. The Iceberg side is read-only.</li>
@@ -336,9 +336,10 @@ TBLPROPERTIES (
 -- table creation for external engines). Read and written with pyiceberg
 -- through UC's Iceberg REST catalog with VENDED credentials — no Delta
 -- table, no delta-rs, no storage identity, and no warehouse SQL for the
--- state itself: the sync's Databricks cost is the change reads (the version
--- probe, the schema read and the table_changes read — change-proportional),
--- shown above as the Databricks cost line. The library's postgres backend
+-- state itself: the sync's Databricks cost is structurally zero (2026-12-18:
+-- the change reads moved to the Delta Sharing share — versions, metadata and
+-- CDF, no warehouse involved), shown above as the Databricks cost line.
+-- The library's postgres backend
 -- (reverse_etl_sync_state) remains for other deployments. Append-only,
 -- freshest row wins; source_fqn + label ride along as the rename guard's
 -- anchor.</pre>
@@ -348,7 +349,7 @@ TBLPROPERTIES (
 
 <section class="notes">
   <h2>Components and jobs</h2>
-  <p class="sub">The same flow as a component map: where everything runs, and the sink-health checks. The sync asset (option A) is the demo's sync path — it reads the change feed through the SQL warehouse\'s table_changes() and keeps its watermark in a UC Iceberg table reached with vended credentials, so every run meters <b>a handful of warehouse statements</b> (the probe, a schema read, one <code>table_changes</code> per ≤10-version chunk — change-proportional), shown above as the Databricks cost line. Option B (the Databricks notebook) is the comparison path: it derives the same per-sync state table name, so it runs on the same watermarks. Full picture: <code>docs/poc/REVERSE_ETL_LIVE_DEMO.md</code>.</p>
+  <p class="sub">The same flow as a component map: where everything runs, and the sink-health checks. The sync asset (option A) is the demo's sync path — it reads the change feed over Infra's open Delta Sharing share (the <code>delta-sharing</code> client: current versions, metadata, CDF in delta format) and keeps its watermark in a UC Iceberg table reached with vended credentials, so every run meters <b>zero Databricks compute</b> — the Databricks cost line proves it. Option B (the Databricks notebook) is the comparison path: it derives the same per-sync state table name, so it runs on the same watermarks. Full picture: <code>docs/poc/REVERSE_ETL_LIVE_DEMO.md</code>.</p>
   <details style="margin-top: 12px">
     <summary style="cursor: pointer; font-size: 15px; font-weight: 500">Show the architecture diagram</summary>
     <img src="img/reverse_etl_components.svg" alt="Reverse-ETL components: the Databricks source table, the state tables and targets, Dagster jobs and the sync asset, the Kafka topic and registry" style="width: 100%; max-width: 1800px; margin-top: 12px; border: 0.5px solid var(--card-border); border-radius: 12px; background: white">
@@ -360,9 +361,9 @@ TBLPROPERTIES (
 <script src="/js/highlight.yaml.min.js"></script>
 <script>
 const S = [
-  { num: '1', t: 'Rows change in Databricks', a: 'change', d: 'Each commit creates one new version of the Databricks table, however many rows it changes. Adding, renaming or dropping a column is a commit too. The source keeps Change Data Feed on: the delta sync reads the feed\'s changes with delta-rs over storage under a per-run vended credential (zero DBU, no storage identity), and the notebook comparison path reads the same function — nothing has to be precomputed.', n: ['src'], e: [] },
+  { num: '1', t: 'Rows change in Databricks', a: 'change', d: 'Each commit creates one new version of the Databricks table, however many rows it changes. Adding, renaming or dropping a column is a commit too. The source keeps Change Data Feed on: every sync reads the feed\'s changes over Infra\'s open Delta Sharing share (zero DBU, no storage identity, no warehouse), and the notebook comparison path reads the same function — nothing has to be precomputed.', n: ['src'], e: [] },
   { num: '2', t: 'The sync reads the watermark', a: 'sync', d: 'The sync is always triggered from Dagster, but the processing can run in Dagster (as an asset) or in Databricks (as a notebook, started by a Dagster job). The steps are the same. It asks the state table which table version was already synced — every demo sync keeps its watermark in a UC Iceberg table (one per sync, sr_poc_vented_test2.reverse_etl_&lt;label&gt;_state) read and written with pyiceberg through UC\'s Iceberg REST catalog with vended credentials; the library also ships a Postgres backend for deployments that prefer it. On the first run that is empty. Option B (the notebook) runs on the same watermarks: it derives the same table name, so it works for every sync — but never trigger notebook and asset on fresh changes at once, they share the watermark.', n: ['state', 'sync'], e: ['e2'] },
-  { num: '3', t: 'The sync reads the changes', a: 'sync', d: 'The sync reads the Change Data Feed since the watermark. Reset and set up instead reads the current table snapshot as inserts, without replaying historical CDF. The delta sync reads it with delta-rs over storage under a per-run vended credential (UC\'s temporary table credentials — a user-delegation SAS scoped to the table\'s own path): the feed is reconstructed by diffing per-version snapshots (what Spark\'s readChangeFeed does internally) — zero DBU, no storage identity, real columnMapping ids (a rename stays a rename, and chunks are split at schema changes so every chunk reads with one schema). The UniForm syncs read the same rows through the SQL warehouse\'s table_changes() instead — they must (delta-rs cannot read a catalogManaged table), one statement per ≤10-version chunk, cost sized by the change; their SQL surfaces carry no columnMapping ids, so a rename reads as drop + add, and a schema change inside the window re-snapshots the whole table instead of reading (Delta\'s CDF refuses incompatible schema spans on column-mapped tables). An update arrives as pre- and post-images and the sync joins them into one event with before, after and op; deletes arrive as tombstones. A read that fails fails the whole run — the watermark does not move, and the next run replays.', n: ['src', 'sync'], e: ['e1'] },
+  { num: '3', t: 'The sync reads the changes', a: 'sync', d: 'The sync reads the Change Data Feed since the watermark. Reset and set up instead reads the current table snapshot as inserts, without replaying historical CDF. Every demo sync reads it over Infra\'s open Delta Sharing share — the official client serves current versions, metadata and CDF in delta format: zero DBU, no storage identity, no warehouse, and catalogManaged tables read natively (UC tracks versions server-side, so nothing is dropped at CREATE). Column-mapped names come through as names — a rename stays a rename — and chunks are split at schema changes so every chunk reads with one schema; a schema change inside the window re-snapshots the whole table instead of reading (Delta\'s CDF refuses incompatible schema spans on column-mapped tables). An update arrives as pre- and post-images and the sync joins them into one event with before, after and op; deletes arrive as tombstones. A read that fails fails the whole run — the watermark does not move, and the next run replays. A watermark ahead of the source (the table was dropped and recreated) fails loudly instead of silently skipping changes.', n: ['src', 'sync'], e: ['e1'] },
   { num: '4', t: 'Events go to Kafka; readers deliver independently', a: 'sync', d: 'Each change becomes a Debezium event in Kafka. Avro syncs register key/value schemas first; JSON syncs carry embedded schemas. Kafka Connect, RisingWave and StarRocks consume the topic independently while production continues. Kafka confirmation and target delivery are separate: each reader appears done only after its own checks pass and its row count matches Databricks.', n: ['src', 'sync', 'reg', 'kafka', 'connect', 'pg', 'rw', 'sr'], e: ['e1', 'e3', 'e4', 'e5', 'e6', 'e7', 'e9', 'e10', 'e11', 'e12'] },
   { num: '5', t: 'The watermark moves', a: 'sync', d: 'Only after the messages are produced does the sync append the new version to its UC Iceberg state table (the library\'s postgres backend writes a plain INSERT instead) — no Databricks compute either way. The next run starts after it. If a forced snapshot leaves the watermark at the same source version, this step is skipped.', n: ['sync', 'state'], e: ['e8'] }
 ];
@@ -639,7 +640,7 @@ function costText(cost) {
 
 function costSub(cost) {
   // the cost line is highlighted in every card: amber when compute was
-  // metered, green when it is the vended sync's 0s proof
+  // metered, green when it is the share-sync's 0s proof
   const zero = !cost || (!cost.warehouse_seconds && !cost.cluster_seconds);
   return { text: costText(cost), cls: zero ? 'costline zero' : 'costline' };
 }
@@ -1242,17 +1243,19 @@ const SYNC_LABELS = {
   delta: 'delta (UniForm · Avro)',
   company: 'company (existing table · JSON)',
 };
-// The source tables' flavors, matching each sync's defs.yaml: every demo sync
-// creates its source as Delta + UniForm (uniform: true is the config default —
-// the last plain-Delta holdout flipped on 2026-12-11, because StarRocks's
-// databricks_uc catalog reads the tables through UC's Iceberg face). company's
+// The source tables' flavors, matching each sync's defs.yaml: four demo syncs
+// create their source as Delta + UniForm (uniform: true is the config default —
+// StarRocks's databricks_uc catalog reads the tables through UC's Iceberg face).
+// The delta sync's source is catalogManaged Delta WITHOUT UniForm (uniform:
+// false, kept — the real tables' shape; the sharing engine needs no UniForm).
+// company's
 // source is an existing table: the migration CTAS-copied it to the vendable
 // schema as UniForm too, and its setup only verifies it.
 const SOURCE_SUBTITLES = {
   avro: 'Delta + Iceberg (UniForm)',
   cdf: 'Delta + Iceberg (UniForm)',
   orders: 'Delta + Iceberg (UniForm)',
-  delta: 'Plain Delta · CDF (vended reads)',
+  delta: 'CatalogManaged Delta · CDF (Delta Sharing)',
   company: 'Delta + Iceberg (UniForm)',
 };
 // Syncs whose source is an existing table: no make-change jobs, so the change
@@ -1289,7 +1292,7 @@ function setStateBackend(name) {
   const syncHint = $('sync-hint');
   if (syncHint) syncHint.textContent = isIceberg
     ? "Reads the new commits and fans them out to this sync's selected targets."
-    : 'delta-rs reads the versions after the watermark — produces the events, then moves the watermark with a plain Postgres write.';
+    : 'The sync\'s configured reader reads the versions after the watermark — produces the events, then moves the watermark with a plain Postgres write.';
   const resetHint = $('reset-hint');
   if (resetHint) resetHint.textContent = CHANGELESS_SYNCS.has(SYNC)
     ? "Keeps the external source table; rebuilds this sync's watermark, topic and selected targets. Other syncs are untouched."

@@ -80,3 +80,6 @@ htmlcov
 # Misc
 *.bak
 *.tmp
+# The demo's browser-check artifacts (Chrome profiles, screenshots) — multi-GB,
+# never needed inside an image; they filled the Docker VM during rebuilds.
+logs

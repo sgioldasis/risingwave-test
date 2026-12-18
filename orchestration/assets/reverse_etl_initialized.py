@@ -62,7 +62,11 @@ def build_initialized_asset(cfg: ReverseEtlSyncConfig):
     ]
     sr_cfg = (
         starrocks_target_config(
-            cfg.targets_config(), source_fqn=cfg.source_fqn, read_engine=cfg.read_engine
+            cfg.targets_config(),
+            source_fqn=cfg.source_fqn,
+            read_engine=cfg.read_engine,
+            sharing_profile=getattr(cfg, "sharing_profile", ""),
+            sharing_share=getattr(cfg, "sharing_share", ""),
         )
         if "starrocks" in cfg.targets
         else None

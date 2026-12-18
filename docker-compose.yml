@@ -1028,6 +1028,9 @@ services:
       - "./sync_state:/workspace/sync_state"
       - "./pyproject.toml:/workspace/pyproject.toml:ro"
       - "./uv.lock:/workspace/uv.lock:ro"
+      # The Delta Sharing recipient profiles (bearer credentials) live OUTSIDE the
+      # repo — the delta sync's sharing_profile points in here read-only.
+      - "${HOME}/.databricks/shares:/secrets/sharing:ro"
     depends_on:
       frontend-node-0:
         condition: service_healthy
@@ -1112,6 +1115,9 @@ services:
       - "./sync_state:/workspace/sync_state"
       - "./pyproject.toml:/workspace/pyproject.toml:ro"
       - "./uv.lock:/workspace/uv.lock:ro"
+      # Same Delta Sharing profile mount as the webserver (the daemon runs the
+      # sync's sensor/automation path).
+      - "${HOME}/.databricks/shares:/secrets/sharing:ro"
     depends_on:
       dagster-webserver:
         condition: service_healthy
@@ -1273,6 +1279,11 @@ services:
     hostname: starrocks
     container_name: starrocks
     user: root
+    # The FE entrypoint (common.sh) raises max user processes to 65535 and dies on
+    # EPERM when the Docker VM's default (48185 since the 2026-12-18 Docker restart)
+    # is lower. Setting it at create time makes the raise a no-op.
+    ulimits:
+      nproc: 65535
     volumes:
       - "./starrocks/fe-entrypoint.sh:/fe-entrypoint.sh:ro"
     environment:
@@ -1560,6 +1571,8 @@ services:
     networks:
       iceberg_net:
     environment:
+      - DATABRICKS_SHARING_TOKEN=${DATABRICKS_SHARING_TOKEN-}
+      - DATABRICKS_SHARING_ICEBERG_URI=${DATABRICKS_SHARING_ICEBERG_URI-}
       - DATABRICKS_AZURE_CLIENT_ID=27a78a40-69f4-40e0-9768-ba39d58a6a55
       - DATABRICKS_AZURE_TENANT_ID=${DATABRICKS_AZURE_TENANT_ID-}
       - DATABRICKS_AZURE_CLIENT_SECRET=${DATABRICKS_AZURE_CLIENT_SECRET-}
@@ -1593,6 +1606,8 @@ services:
       - DATABRICKS_AZURE_CLIENT_SECRET=${DATABRICKS_AZURE_CLIENT_SECRET-}
       - POSTGRES_PASSWORD=${POSTGRES_PASSWORD-}
       - SKIP_LAKEKEEPER_CATALOG=1
+      - DATABRICKS_SHARING_TOKEN=${DATABRICKS_SHARING_TOKEN-}
+      - DATABRICKS_SHARING_ICEBERG_URI=${DATABRICKS_SHARING_ICEBERG_URI-}
     volumes:
       - "./starrocks/init_catalog.sh:/init_catalog.sh:ro"
     command: sh /init_catalog.sh
