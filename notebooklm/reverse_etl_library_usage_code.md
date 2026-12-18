@@ -37,7 +37,7 @@ orchestration/defs/reverse_etl_{avro,cdf,company,delta,orders}/defs.yaml
 
 | # | Source file | Lines | SHA-256 (first 12) |
 |---:|---|---:|---|
-| 1 | `pyproject.toml` | 150 | `9b514ffce159` |
+| 1 | `pyproject.toml` | 150 | `d469ab81ca22` |
 | 2 | `orchestration/defs/reverse_etl_avro/defs.yaml` | 72 | `49c1ce7253a0` |
 | 3 | `orchestration/defs/reverse_etl_cdf/defs.yaml` | 65 | `0b3e4cbba7e7` |
 | 4 | `orchestration/defs/reverse_etl_company/defs.yaml` | 40 | `911c3135da4b` |
@@ -169,7 +169,7 @@ Execution begins here: the five demo YAML instances, the lean Definitions entry 
 
 ### 1. `pyproject.toml`
 
-**Lines:** 150 · **SHA-256:** `9b514ffce159`
+**Lines:** 150 · **SHA-256:** `d469ab81ca22`
 
 ````toml
 [project]
@@ -209,7 +209,7 @@ dependencies = [
     "dbt-core>=1.11.8",
     "dbt-postgres>=1.9.0",
     "dbt-risingwave>=1.11.6",
-    "dbt-starrocks==1.12.2",
+    "dbt-starrocks==1.12.3",
     "sqlalchemy>=2.0.46",
     "duckdb>=1.2.0",
     # The demo server's DuckDB-over-Flight check (check_duckdb ->

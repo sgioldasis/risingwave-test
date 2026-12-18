@@ -35,7 +35,7 @@ dependencies = [
     "dbt-core>=1.11.8",
     "dbt-postgres>=1.9.0",
     "dbt-risingwave>=1.11.6",
-    "dbt-starrocks==1.12.2",
+    "dbt-starrocks==1.12.3",
     "sqlalchemy>=2.0.46",
     "duckdb>=1.2.0",
     # The demo server's DuckDB-over-Flight check (check_duckdb ->
