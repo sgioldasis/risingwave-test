@@ -23,7 +23,7 @@ def propagate(resources, monkeypatch):
     monkeypatch.setenv("KAFKA_OUTPUT_SASL_USERNAME", "user")
     monkeypatch.setenv("KAFKA_OUTPUT_SASL_PASSWORD", "pw")
 
-    def run(last_schema, column_ids=None, row_fields=None, propagate_drops=True, starrocks=False):
+    def run(last_schema, column_ids=None, row_fields=None, propagate_drops=True, starrocks=False, encoding="avro"):
         res = resources(
             postgres_columns=TARGET_COLUMNS,
             risingwave_columns=TARGET_COLUMNS,
@@ -44,7 +44,7 @@ def propagate(resources, monkeypatch):
         if starrocks:
             cfg = make_config(
                 propagate_drops=propagate_drops, targets=("risingwave", "postgres", "starrocks"),
-                starrocks_table="reverse_etl_unittest_target", encoding="avro",
+                starrocks_table="reverse_etl_unittest_target", encoding=encoding,
             )
             starrocks_conn = res["starrocks"]
             starrocks_cfg = starrocks_target_config(cfg.targets_config(), source_fqn=cfg.source_fqn)
@@ -88,12 +88,14 @@ def test_nothing_is_touched_when_drop_propagation_is_off(calls, propagate):
     assert calls == []
 
 
-def test_a_rename_reaches_starrocks_and_rebuilds_the_load_pinned_at_its_progress(calls, propagate):
+@pytest.mark.parametrize("encoding,path_root", [("avro", "$.after"), ("json", "$.payload.after")])
+def test_a_rename_reaches_starrocks_and_rebuilds_the_load_pinned_at_its_progress(calls, propagate, encoding, path_root):
     result = propagate(
         [{"name": "id", "id": 1}, {"name": "keep", "id": 2}, {"name": "old", "id": 3}],
         column_ids={"id": 1, "keep": 2, "new": 3},
         row_fields=ROW_FIELDS,
         starrocks=True,
+        encoding=encoding,
     )
     assert result["renamed"] == ["old -> new"]
     sr = statements(calls, "starrocks")
@@ -104,7 +106,7 @@ def test_a_rename_reaches_starrocks_and_rebuilds_the_load_pinned_at_its_progress
     # progress: partition 0 at offset 3, partition 1 (OFFSET_ZERO) at 0 -- nothing replays.
     assert '"kafka_partitions" = \'0,1\'' in create[0]
     assert '"kafka_offsets" = \'3,0\'' in create[0]
-    assert '$.after.new' in create[0]
+    assert f'{path_root}.new' in create[0]
     assert [s for s in sr if s.startswith("DROP ROUTINE LOAD")]
 
 

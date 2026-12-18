@@ -10,12 +10,12 @@
 #   A. StarRocks CN registration    -- FE metadata is container-local (no volume)
 #   C. the five demo syncs          -- RisingWave/Postgres/state volumes wiped by
 #                                      6_down.sh (the staging Kafka topics survive: external)
-#   D. reverse_etl db + PK table + Routine Load -- FE metadata again. A recreated load
-#                                      starts at the topic's END, so an empty table is
-#                                      replayed from offsets 0 (idempotent: PK upserts),
-#                                      then the load is normalized back to no offsets --
-#                                      left-in offsets would make the next schema-change
-#                                      rebuild replay the whole topic again.
+#   D. reverse_etl db + each configured PK table/Routine Load -- FE metadata again.
+#                                      A recreated load starts at the topic's END, so an
+#                                      empty table is replayed from offsets 0 (idempotent:
+#                                      PK upserts), then the load is normalized back to no
+#                                      offsets -- left-in offsets would make the next
+#                                      schema-change rebuild replay the whole topic again.
 #
 # Needs: containers up with Dagster healthy (3_run_reverse_etl_demo.sh sequences
 # this itself) and the VPN on for the sync rebuild. Safe to run standalone.
@@ -26,7 +26,7 @@
 #           UC's Iceberg REST) and over Arrow Flight (seconds; no VPN needed).
 #           Flight itself needs nothing: its port and JVM flag are set by the
 #           entrypoints on every start.
-#   full  -- also the five syncs (C) and the serving table + Routine Load (D),
+#   full  -- also the five syncs (C) and the serving tables + Routine Loads (D),
 #           i.e. the whole demo UI including the sync animation.
 
 set -e
@@ -38,74 +38,6 @@ START=$SECONDS  # bash builtin — a total-time line at each exit path
 log() { echo "[$((SECONDS))s] $*"; }
 
 MYSQL="docker exec starrocks mysql -h starrocks -P 9030 -u root"
-LOAD="reverse_etl_delta_rl"
-
-# stop + drop + create the Routine Load; $1 = "replay" (offsets 0) or "normalize" (no offsets).
-# The COLUMNS/jsonpaths mirror the asset's builder (reverse_etl_starrocks_target.py
-# _routine_load_ddl) — keep in sync if the asset's mapping changes.
-recreate_load() {
-    docker exec -i dagster-webserver python - "$1" "$LOAD" <<'PY'
-import json
-import sys
-
-import pymysql
-
-mode, load = sys.argv[1], sys.argv[2]
-env = {}
-for line in open("/workspace/.env"):
-    line = line.strip()
-    if line.startswith("KAFKA_OUTPUT_") and "=" in line:
-        k, v = line.split("=", 1)
-        env[k] = v.strip().strip('"')
-conn = pymysql.connect(host="starrocks", port=9030, user="root", database="reverse_etl", connect_timeout=5)
-with conn.cursor() as cur:
-    # Partition count from the live load (never assume a fixed topic shape).
-    parts = []
-    try:
-        cur.execute(f"SHOW ROUTINE LOAD FOR `reverse_etl`.`{load}`")
-        props = cur.fetchone()[cur.description and [d[0] for d in cur.description].index("DataSourceProperties")]
-        parts = json.loads(props).get("currentKafkaPartitions", "").split(",")
-    except Exception:
-        parts = []
-    if not parts:
-        raise SystemExit("cannot determine the topic's partitions — is the load present?")
-def ddl(with_offsets: bool) -> str:
-    off = ""
-    if with_offsets:
-        off = ("  \"kafka_partitions\" = '" + ",".join(parts) + "',\n"
-               "  \"kafka_offsets\" = '" + ",".join("0" for _ in parts) + "',\n")
-    return (
-        f"CREATE ROUTINE LOAD `reverse_etl`.`{load}` ON `reverse_etl_delta_target`\n"
-        "COLUMNS (`rid_a`,`id`,`description`,`updated_at_raw`,`op`,`rid_b`,"
-        "`rid`=if(`rid_a` IS NULL, `rid_b`, `rid_a`),"
-        "`updated_at`=str_to_date(`updated_at_raw`, '%Y-%m-%dT%H:%i:%s.%fZ'),"
-        "`__op`=if(`op` = 'd', 1, 0))\n"
-        "PROPERTIES (\"format\" = \"avro\", \"max_batch_interval\" = \"5\", \"task_consume_second\" = \"3\", "
-        "\"jsonpaths\" = '[\"$.after.rid\", \"$.after.id\", "
-        "\"$.after.description\", \"$.after.updated_at\", \"$.op\", \"$.before.rid\"]')\n"
-        "FROM KAFKA (\n"
-        f"  \"kafka_broker_list\" = '{env['KAFKA_OUTPUT_BOOTSTRAP']}',\n"
-        "  \"kafka_topic\" = 'reverse_etl_delta_topic',\n"
-        "  \"confluent.schema.registry.url\" = 'http://staging-schema-registry.kaizengaming.net/apis/ccompat/v7',\n"
-        + off +
-        "  \"property.security.protocol\" = 'SASL_SSL',\n"
-        "  \"property.sasl.mechanism\" = 'SCRAM-SHA-512',\n"
-        f"  \"property.sasl.username\" = '{env['KAFKA_OUTPUT_SASL_USERNAME']}',\n"
-        f"  \"property.sasl.password\" = '{env['KAFKA_OUTPUT_SASL_PASSWORD']}'\n"
-        ")"
-    )
-with conn.cursor() as cur:
-    for stmt in (f"STOP ROUTINE LOAD FOR `reverse_etl`.`{load}`",
-                 f"DROP ROUTINE LOAD FOR `reverse_etl`.`{load}`"):
-        try:
-            cur.execute(stmt)
-        except pymysql.err.ProgrammingError:
-            pass  # absent job on a fresh create
-    cur.execute(ddl(with_offsets=(mode == "replay")))
-conn.close()
-print(f"{mode}: load recreated ({'offsets 0' if mode == 'replay' else 'no offsets'})")
-PY
-}
 
 log "=== Probing demo state ==="
 PROBES=$(docker exec -i dagster-webserver python - <<'PY'
@@ -142,16 +74,8 @@ try:
 except Exception:
     out["risingwave"] = False
 out["serving_db"] = any(row.get("Database") == "reverse_etl" for row in sr("SHOW DATABASES"))
-load, count = None, None
-if out["serving_db"]:
-    loads = sr("SHOW ROUTINE LOAD", db="reverse_etl")
-    load = loads[0].get("State") if loads else None
-    try:
-        count = sr("SELECT COUNT(*) AS n FROM reverse_etl_delta_target", db="reverse_etl")[0]["n"]
-    except Exception:
-        count = None
-out["routine_load_state"] = load
-out["serving_rows"] = count
+loads = sr("SHOW ROUTINE LOAD", db="reverse_etl") if out["serving_db"] else []
+out["routine_loads"] = {row.get("Name"): row.get("State") for row in loads}
 print(json.dumps(out))
 PY
 )
@@ -355,156 +279,223 @@ else
     echo "✅ C. Demo syncs already in place (RisingWave target table present)"
 fi
 
-# --- D. StarRocks serving table + Routine Load (full mode only) ---------------------
+# --- D. StarRocks serving tables + Routine Loads (full mode only) -------------------
 if [ "$MODE" != "full" ]; then
     echo ""
     echo "✅ Read-path recovery complete."
     echo "   Total recovery time: $((SECONDS - START))s"
     exit 0
 fi
-# Re-probe the serving side here: the startup snapshot predates phase C, and the
-# delta rebuild job now builds the serving table + Routine Load itself — without a
-# fresh read, D would drop and recreate what C just made (seen 2026-12-13).
-SERVE_NOW=$(docker exec -i dagster-webserver python - <<'PY'
+# Re-probe after phase C: each rebuild creates its own selected serving target.
+# Missing targets are recovered through their Dagster jobs. If an FE wipe left an
+# empty table over a non-empty topic, replay it through the SAME encoding-aware
+# asset DDL as setup/schema propagation — never a second, Delta-only SQL mapping.
+log "=== D. Checking every configured StarRocks serving target ==="
+docker exec -i dagster-webserver python - <<'PY'
 import json
+import os
+import time
+import urllib.request
+from pathlib import Path
 
 import pymysql
+import yaml
 
-def sr(query, db=None):
-    conn = pymysql.connect(host="starrocks", port=9030, user="root", database=db, connect_timeout=5)
-    try:
-        with conn.cursor() as cur:
-            cur.execute(query)
-            if cur.description is None:
-                return []
-            names = [d[0] for d in cur.description]
-            return [dict(zip(names, row)) for row in cur.fetchall()]
-    finally:
-        conn.close()
+# docker exec does not load definitions.py, whose env loader normally supplies these.
+for line in open("/workspace/.env"):
+    line = line.strip()
+    if line.startswith("KAFKA_OUTPUT_") and "=" in line:
+        key, value = line.split("=", 1)
+        os.environ[key] = value.strip().strip('"')
 
-out = {}
-try:
-    out["serving_db"] = any(row.get("Database") == "reverse_etl" for row in sr("SHOW DATABASES"))
-    loads = sr("SHOW ROUTINE LOAD", db="reverse_etl") if out["serving_db"] else []
-    out["routine_load_state"] = loads[0].get("State") if loads else None
-except Exception:
-    out["serving_db"], out["routine_load_state"] = False, None
-print(json.dumps(out))
-PY
+from orchestration.assets.reverse_etl_config import starrocks_target_config
+from orchestration.assets.reverse_etl_initialized import _routine_load_caught_up
+from orchestration.assets.reverse_etl_starrocks_target import (
+    _STARROCKS_TYPE_BY_CONNECT_TYPE,
+    _partitions,
+    _routine_load_ddl,
+    _routine_load_state,
+    _stop_and_drop,
 )
-get2() { echo "$SERVE_NOW" | python3 -c "import json,sys;print(json.load(sys.stdin).get('$1',''))"; }
-if [ "$(get2 serving_db)" != "True" ] || [ -z "$(get2 routine_load_state)" ] || [ "$(get2 routine_load_state)" = "None" ]; then
-    log "=== D. Recreating the StarRocks serving table + Routine Load (Dagster asset) ==="
-    RUN_ID=$(python3 - <<'PY'
-import json, urllib.request
+from orchestration.components.reverse_etl_cdf_demo import ReverseEtlCdfDemo
 
 URL = "http://localhost:3000/graphql"
+
+
+def configured_targets():
+    targets = []
+    for path in sorted(Path("/workspace/orchestration/defs").glob("reverse_etl_*/defs.yaml")):
+        doc = yaml.safe_load(path.read_text()) or {}
+        if not str(doc.get("type", "")).endswith(".ReverseEtlCdfDemo"):
+            continue
+        sync = ReverseEtlCdfDemo(**doc.get("attributes", {})).to_config()
+        if "starrocks" in sync.targets:
+            targets.append(
+                starrocks_target_config(
+                    sync.targets_config(), source_fqn=sync.source_fqn, read_engine=sync.read_engine
+                )
+            )
+    return targets
+
+
 def gql(query, variables=None):
-    req = urllib.request.Request(URL, json.dumps({"query": query, "variables": variables or {}}).encode(),
-                                 {"content-type": "application/json"})
-    return json.load(urllib.request.urlopen(req, timeout=120))["data"]
+    request = urllib.request.Request(
+        URL,
+        json.dumps({"query": query, "variables": variables or {}}).encode(),
+        {"content-type": "application/json"},
+    )
+    return json.load(urllib.request.urlopen(request, timeout=120))["data"]
 
-repo = gql("{repositoriesOrError{... on RepositoryConnection{nodes{name location{name}}}}}")["repositoriesOrError"]["nodes"][0]
-# the named in-process job (reverse_etl_defs.py): one import instead of two —
-# the asset's vend read + SR scheduler wait dominate, a step subprocess would
-# just re-import the code before doing nothing
-selector = {"repositoryLocationName": repo["location"]["name"], "repositoryName": repo["name"],
-            "jobName": "reverse_etl_delta_starrocks_target_job"}
-out = gql("mutation($s:JobOrPipelineSelector!){launchRun(executionParams:{selector:$s})"
-          "{__typename ... on LaunchRunSuccess{run{runId}} ... on PythonError{message}}}", {"s": selector})["launchRun"]
-if out["__typename"] != "LaunchRunSuccess":
-    raise SystemExit(f"launch failed: {out}")
-print(out["run"]["runId"])
+
+def launch_and_poll(cfg):
+    print(f"=== D. Recreating {cfg.label}'s StarRocks table + {cfg.encoding} Routine Load ===", flush=True)
+    repo = gql("{repositoriesOrError{... on RepositoryConnection{nodes{name location{name}}}}}")[
+        "repositoriesOrError"
+    ]["nodes"][0]
+    # The named in-process job avoids a second code-server import for one asset.
+    selector = {
+        "repositoryLocationName": repo["location"]["name"],
+        "repositoryName": repo["name"],
+        "jobName": f"{cfg.sync_name}_starrocks_target_job",
+    }
+    out = gql(
+        "mutation($s:JobOrPipelineSelector!){launchRun(executionParams:{selector:$s})"
+        "{__typename ... on LaunchRunSuccess{run{runId}} ... on PythonError{message}}}",
+        {"s": selector},
+    )["launchRun"]
+    if out["__typename"] != "LaunchRunSuccess":
+        raise RuntimeError(f"{cfg.label}: target launch failed: {out}")
+    run_id = out["run"]["runId"]
+    query = "query($id:ID!){pipelineRunOrError(runId:$id){... on PipelineRun{status}}}"
+    for _ in range(150):
+        result = gql(query, {"id": run_id})["pipelineRunOrError"]
+        status = result.get("status")
+        if isinstance(status, dict):
+            status = status.get("value")
+        if status in ("SUCCESS", "FAILURE", "CANCELED"):
+            if status != "SUCCESS":
+                raise RuntimeError(f"{cfg.label}: target run {status} ({run_id}) — see Dagster")
+            print(f"✅ D. {cfg.label}: serving asset run succeeded", flush=True)
+            return
+        time.sleep(2)
+    raise RuntimeError(f"{cfg.label}: target run did not finish in 5 minutes ({run_id})")
+
+
+def probe(cur, cfg):
+    cur.execute("SELECT 1 FROM information_schema.schemata WHERE schema_name = %s", (cfg.starrocks_database,))
+    if cur.fetchone() is None:
+        return {"table": False, "rows": None, "job": {}}
+    job = _routine_load_state(cur, cfg)
+    cur.execute(
+        "SELECT 1 FROM information_schema.tables WHERE table_schema = %s AND table_name = %s",
+        (cfg.starrocks_database, cfg.starrocks_table),
+    )
+    table = cur.fetchone() is not None
+    rows = None
+    if table:
+        cur.execute(f"SELECT COUNT(*) FROM `{cfg.starrocks_database}`.`{cfg.starrocks_table}`")
+        rows = int(cur.fetchone()[0])
+    return {"table": table, "rows": rows, "job": job}
+
+
+def row_fields(cur, cfg):
+    """Recover the builder's input from the table it created; no source read or DML."""
+    cur.execute(
+        "SELECT column_name, data_type FROM information_schema.columns "
+        "WHERE table_schema = %s AND table_name = %s ORDER BY ordinal_position",
+        (cfg.starrocks_database, cfg.starrocks_table),
+    )
+    by_starrocks_type = {value: key for key, value in _STARROCKS_TYPE_BY_CONNECT_TYPE.items()}
+    fields = []
+    for name, data_type in cur.fetchall():
+        normalized = data_type.upper()
+        if normalized.startswith("VARCHAR"):
+            normalized = "VARCHAR(65533)"
+        try:
+            connect_type = by_starrocks_type[normalized]
+        except KeyError as error:
+            raise RuntimeError(f"{cfg.label}: cannot replay unsupported StarRocks type {data_type}") from error
+        fields.append((name, connect_type, False))
+    if not fields:
+        raise RuntimeError(f"{cfg.label}: serving table has no columns")
+    return fields
+
+
+def recreate_load(cur, cfg, replay):
+    job = _routine_load_state(cur, cfg)
+    partitions = _partitions(job)
+    if not partitions:
+        raise RuntimeError(f"{cfg.label}: cannot determine the topic's partitions from its load")
+    fields = row_fields(cur, cfg)
+    offsets = ",".join("0" for _ in partitions.split(",")) if replay else ""
+    _stop_and_drop(cur, cfg)
+    cur.execute(_routine_load_ddl(cfg, fields, partitions, offsets))
+    print(f"  {cfg.label}: load recreated ({'offsets 0' if replay else 'no offsets'})", flush=True)
+
+
+targets = configured_targets()
+conn = pymysql.connect(host="starrocks", port=9030, user="root", connect_timeout=5)
+try:
+    missing = []
+    with conn.cursor() as cur:
+        for cfg in targets:
+            current = probe(cur, cfg)
+            if current["table"] and current["job"]:
+                print(
+                    f"✅ D. {cfg.label}: table + {cfg.encoding} load already in place "
+                    f"({current['job'].get('State')}, {current['rows']} rows)",
+                    flush=True,
+                )
+            else:
+                missing.append(cfg)
+    for cfg in missing:
+        launch_and_poll(cfg)
+
+    # D2. Replay only an empty table over a topic that actually holds history.
+    with conn.cursor() as cur:
+        for cfg in targets:
+            current = probe(cur, cfg)
+            if not current["table"] or not current["job"]:
+                raise RuntimeError(f"{cfg.label}: table or Routine Load is still absent after recovery")
+            if current["rows"] != 0:
+                print(f"✅ D2. {cfg.label}: {current['rows']} rows — no replay needed", flush=True)
+                continue
+            latest = json.loads(current["job"].get("LatestSourcePosition") or "{}")
+            if not latest or all(int(position) == 0 for position in latest.values()):
+                print(f"✅ D2. {cfg.label}: topic has no history to replay", flush=True)
+                continue
+
+            print(f"=== D2. {cfg.label}: empty table, topic has history — replaying from offsets 0 ===", flush=True)
+            recreate_load(cur, cfg, replay=True)
+            caught_up = False
+            for _ in range(96):
+                job = _routine_load_state(cur, cfg)
+                if int(job.get("ErrorRows") or 0):
+                    raise RuntimeError(f"{cfg.label}: Routine Load rejected rows during replay")
+                if _routine_load_caught_up(job, 1):
+                    caught_up = True
+                    break
+                time.sleep(5)
+            current = probe(cur, cfg)
+            print(f"  {cfg.label}: replay rows now: {current['rows']}", flush=True)
+            if caught_up:
+                recreate_load(cur, cfg, replay=False)
+                print(f"✅ D2. {cfg.label}: replay caught up; load normalized", flush=True)
+            else:
+                print(
+                    f"⚠️  D2. {cfg.label}: not caught up within 8 minutes; offsets-0 load keeps running. "
+                    "Re-run recovery after it drains to normalize.",
+                    flush=True,
+                )
+
+        summary = {}
+        for cfg in targets:
+            current = probe(cur, cfg)
+            summary[cfg.label] = {"rows": current["rows"], "state": current["job"].get("State")}
+        print("Serving targets: " + json.dumps(summary), flush=True)
+finally:
+    conn.close()
 PY
-)
-    python3 - "$RUN_ID" <<'PY'
-import json, sys, time, urllib.request
-
-URL = "http://localhost:3000/graphql"
-q = 'query($id:ID!){pipelineRunOrError(runId:$id){... on PipelineRun{status stepStats{stepKey status}}}}'
-for _ in range(60):
-    req = urllib.request.Request(URL, json.dumps({"query": q, "variables": {"id": sys.argv[1]}}).encode(),
-                                 {"content-type": "application/json"})
-    d = json.load(urllib.request.urlopen(req, timeout=30))["data"]["pipelineRunOrError"]
-    st = d.get("status")
-    if isinstance(st, dict):
-        st = st.get("value")
-    if st in ("SUCCESS", "FAILURE", "CANCELED"):
-        if st != "SUCCESS":
-            raise SystemExit(f"asset run {st} — see the Dagster UI for the logs")
-        print("✅ serving asset run succeeded")
-        break
-    time.sleep(2)
-else:
-    raise SystemExit("asset run did not finish in 5 minutes")
-PY
-else
-    echo "✅ D. Serving db + Routine Load already in place ($(get2 routine_load_state))"
-fi
-
-# --- D2. Replay when the table is empty but the topic is not ------------------------
-ROWS=$($MYSQL -D reverse_etl --execute "SELECT COUNT(*) AS n FROM reverse_etl_delta_target" 2>/dev/null | tail -1 | tr -d ' ')
-if [ "$ROWS" = "0" ]; then
-    # A full rebuild (phase C) leaves the topics empty by design: the reset drops
-    # the Databricks sources, the setup recreates them seeded, and the demo grows
-    # from make-change clicks. Only replay when the topic actually holds history
-    # (the mid-session FE-wipe case: syncs intact, serving table wiped).
-    EMPTY=$($MYSQL -D reverse_etl --execute "SHOW ROUTINE LOAD\G" 2>/dev/null | python3 -c "
-import sys
-latest = None
-for line in sys.stdin:
-    if line.strip().startswith('LatestSourcePosition:'):
-        latest = line.split(':', 1)[1].strip()
-import json
-print(int(all(v == 0 for v in json.loads(latest).values())) if latest else 1)
-")
-    if [ "$EMPTY" = "1" ]; then
-        echo "✅ D2. Load has consumed nothing yet (the rebuild's seed events sit at offsets 0) —" \
-             "it picks them up as soon as it schedules. Nothing to replay."
-    else
-        log "=== D2. Table empty, topic has history — replaying the Routine Load from offsets 0 ==="
-        recreate_load replay
-    echo "  Waiting for the replay to catch up (up to 8 minutes)..."
-    CONVERGED=0
-    for i in $(seq 1 96); do
-        # Converged once every partition's Progress equals LatestSourcePosition
-        # (and is past OFFSET_ZERO, i.e. at least one consume task committed).
-        # Parse both as JSON dicts: StarRocks orders their keys differently
-        # (Progress 0-first, LatestSourcePosition 11-first), so raw string
-        # equality never matches even when fully caught up.
-        MATCH=$($MYSQL -D reverse_etl --execute "SHOW ROUTINE LOAD\G" 2>/dev/null | python3 -c "
-import json
-import sys
-progress = latest = None
-for line in sys.stdin:
-    s = line.strip()
-    if s.startswith('Progress:'):
-        progress = s.split(':', 1)[1].strip()
-    if s.startswith('LatestSourcePosition:'):
-        latest = s.split(':', 1)[1].strip()
-if progress is None or latest is None or 'OFFSET_ZERO' in progress:
-    print(0)
-else:
-    p = {k: int(v) for k, v in json.loads(progress).items()}
-    l = {k: int(v) for k, v in json.loads(latest).items()}
-    print(int(p == l and bool(p)))
-")
-        if [ "$MATCH" = "1" ]; then CONVERGED=1; break; fi
-        sleep 5
-    done
-    ROWS=$($MYSQL -D reverse_etl --execute "SELECT COUNT(*) AS n FROM reverse_etl_delta_target" 2>/dev/null | tail -1 | tr -d ' ')
-    echo "  Replay rows now: $ROWS"
-    if [ "$CONVERGED" = "1" ]; then
-        echo "  Caught up — normalizing the load back to no offsets (asset-canonical form)"
-        recreate_load normalize
-    else
-        echo "⚠️  Replay not caught up within 8 minutes — leaving the offsets-0 load running;" \
-             "it keeps consuming in the background. Re-run this script once it drains to normalize."
-    fi
-    fi
-else
-    echo "✅ D2. Serving table already holds data ($ROWS rows) — no replay needed"
-fi
 
 # --- E. Jobotron warm-up (full mode only, opt-in) ------------------------------------
 # The teardown's PostgreSQL drop (6_down.sh wipes every public table) also takes
@@ -578,4 +569,3 @@ fi
 echo ""
 echo "✅ Recovery complete."
 echo "   Total recovery time: $((SECONDS - START))s"
-$MYSQL -D reverse_etl --execute "SELECT COUNT(*) AS serving_rows FROM reverse_etl_delta_target" 2>/dev/null || true

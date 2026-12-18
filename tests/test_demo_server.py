@@ -342,7 +342,14 @@ def test_run_status_counts_the_source_after_a_successful_change(monkeypatch, sta
 
 def test_target_selection_comes_from_the_real_yaml():
     assert server._configured_targets("delta") == ["risingwave", "postgres", "starrocks"]
+    assert server._configured_targets("company") == ["risingwave", "postgres", "starrocks"]
     assert server._configured_targets("avro") == ["risingwave", "postgres"]
+
+
+def test_starrocks_mv_demo_wording_does_not_deny_company_target():
+    result = server.check_starrocks("company")
+    assert "MV rewrite demo" in result["error"]
+    assert "no StarRocks target" not in result["error"]
 
 
 @pytest.mark.parametrize("sync", server.SYNCS)

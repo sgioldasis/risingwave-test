@@ -1,6 +1,6 @@
 # Reverse-ETL Library Usage in RisingWave-Test — Documentation Compendium
 
-**Snapshot date:** 2026-12-16
+**Snapshot date:** 2026-12-18
 
 **Library:** `kaizen-dagster-reverse-etl` **0.2.22**
 
@@ -48,9 +48,9 @@ The existing `notebooklm/reverse_etl_library_code.md` is not duplicated here bec
 ### Part I — Current library and demo usage
 
 1. `dagster-workspace/libraries/kaizen-dagster-reverse-etl/README.md` — 219 lines
-2. `notebooklm/reverse_etl_technical_design.md` — 1138 lines
+2. `notebooklm/reverse_etl_technical_design.md` — 1153 lines
 3. `docs/poc/REVERSE_ETL_JOURNEY.md` — 200 lines
-4. `docs/poc/REVERSE_ETL_LIVE_DEMO.md` — 779 lines
+4. `docs/poc/REVERSE_ETL_LIVE_DEMO.md` — 791 lines
 5. `docs/poc/REVERSE_ETL_CODE_WALKTHROUGH.md` — 908 lines
 6. `docs/poc/REVERSE_ETL_COMPONENT_GUIDE.md` — 341 lines
 7. `docs/poc/REVERSE_ETL_EXISTING_TABLE.md` — 543 lines
@@ -72,7 +72,7 @@ The existing `notebooklm/reverse_etl_library_code.md` is not duplicated here bec
 17. `docs/poc/REVERSE_ETL_JOBOTRON.md` — 216 lines
 18. `docs/poc/REVERSE_ETL_SPARK_FREE_FINDINGS.md` — 270 lines
 19. `docs/poc/REVERSE_ETL_TOOL_EVALUATION.md` — 158 lines
-20. `docs/poc/REVERSE_ETL_VIEW_COPY.md` — 228 lines
+20. `docs/poc/REVERSE_ETL_VIEW_COPY.md` — 238 lines
 21. `docs/poc/REVERSE_ETL_VS_JOBOTRON.md` — 80 lines
 
 **Total consolidated documents: 21.**
@@ -1030,7 +1030,10 @@ source is deliberately **not visible** there (no Iceberg face) — StarRocks ser
 The three readers: Debezium JDBC sink →
 Postgres; RisingWave `FORMAT DEBEZIUM ENCODE AVRO` (native Debezium handling, applies
 each change, no connector); StarRocks Routine Load into a Primary Key table (deletes
-via the before-image fallback and the `__op` marker).
+via the before-image fallback and the `__op` marker). Delta and company select the
+StarRocks target; the other demo syncs select RisingWave and Postgres. StarRocks accepts
+Delta's Avro envelope directly and company's Connect JSON envelope under `payload`, so
+enabling company did not require changing its producer or wire encoding.
 
 ##### 13.2 Schema-change propagation (the hooks in action)
 
@@ -1200,6 +1203,18 @@ of the proven size. The reset flow clears the table when the demo is done.
   lowering the 12s Kafka timeout was measured to have no startup benefit).
   A wrong count or stuck consumer times out instead of letting the
   startup script announce an empty demo.
+- **StarRocks Routine Load accepts both demo encodings** (2026-12-18): Avro keeps
+  `$.after` / `$.before` / `$.op` and epoch-microsecond timestamps. Connect JSON nests the
+  envelope under `payload`, uses no registry, parses six-digit ISO timestamps with
+  `str_to_date`, and maps epoch-day `DATE` integers with `date_add('1970-01-01', INTERVAL raw DAY)`.
+  Both share the before-image delete-key fallback, `__op`, offset-pinned replay and schema-change
+  rebuilds. Company therefore selects StarRocks without leaving JSON or adding source seed/DML.
+  An isolated real-envelope smoke passed insert/update/delete, scalar/null/date/timestamp handling,
+  catch-up and cleanup. The company-only rebuild then took 35s and delivered 33 rows to each target;
+  StarRocks caught up with zero errors and 33 distinct keys while the source stayed at version 1.
+  Recovery discovers every configured target and reuses `_routine_load_ddl`;
+  it no longer carries a Delta-only Avro copy. The optional `description`/`updated_at` MV-rewrite
+  demo remains Delta-only; company has no synthetic rollup MV.
 - **The StarRocks serving load pins offsets 0 on a fresh create** (2026-12-13): a
   fresh Routine Load without explicit offsets starts at the topic END, which can skip
   existing or future snapshot events depending on step order. With no old job to learn
@@ -1450,8 +1465,6 @@ about this runtime.
 - The warehouse statement deadline (~600s client-side) is the wall no client change
   removes; the bulk-baseline pattern (batched commits) answers it for large first runs.
 
----
-
 ## Document 3: `docs/poc/REVERSE_ETL_JOURNEY.md`
 
 **Original source:** `docs/poc/REVERSE_ETL_JOURNEY.md`
@@ -1701,14 +1714,16 @@ costs **zero DBUs** and presents no storage identity anywhere; the setup asset d
 `catalogManaged` upgrade at CREATE (delta-io/delta-rs#4549 blocks delta-rs on such tables) and polls the log
 until the removal is published. The trade-off is visible in StarRocks, whose `databricks_uc` catalog reads tables
 through UniForm's Iceberg metadata — `reverse_etl_delta_source` does not appear there; StarRocks serves the
-delta *target* instead. The `delta` sync is also
-the one with a **third target**: a StarRocks Primary Key table fed by a Routine Load (Debezium Avro, the
-`starrocks` target in its `defs.yaml`), rebuilt by the setup job and kept in step with the source's schema
-changes by the same sync hooks that care for RisingWave and Postgres — adds before the messages, renames/drops
-after delivery; see [STARROCKS_SERVING_LAYER.md](STARROCKS_SERVING_LAYER.md) §12 for the ingestion DDL and the
-schema-change semantics. The `avro`/`cdf`/`orders`
-syncs remain two-target (RisingWave + Postgres), so the schema-change sections below describe those two; on the
-`delta` sync every statement about the targets holds for StarRocks as well.
+delta *target* instead. The `delta` and `company` syncs also select a **third target**: a StarRocks Primary Key
+table fed by a Routine Load (Debezium Avro for Delta, Connect JSON with an embedded schema for company), rebuilt
+by the setup job and kept in step with the source's schema changes by the same sync hooks that care for RisingWave
+and Postgres — adds before the messages, renames/drops after delivery. JSON uses the envelope under `payload`,
+needs no schema registry, parses ISO timestamps with microseconds, and converts Connect's epoch-day `DATE` values;
+see [STARROCKS_SERVING_LAYER.md](STARROCKS_SERVING_LAYER.md) §12 for both ingestion mappings and the schema-change
+semantics. The `avro`/`cdf`/`orders` syncs remain two-target (RisingWave + Postgres), so the schema-change sections
+below describe those two; on `delta` and `company` every statement about the targets holds for StarRocks as well.
+The optional MV-rewrite demonstration remains Delta-only because its rollup uses Delta's `description` and
+`updated_at` columns; company has a serving target but no company-specific MV.
 
 ##### Validated runtime images (2026-12-14)
 
@@ -1755,6 +1770,16 @@ so its TLS/SASL handshake overlaps state/source setup and the mandatory version 
 no-ops still create no producer. A same-session Delta A/B measured 42s/49s and 41s/50s on
 0.2.21 versus 40s/48s, 39s/43s and 38s/41s on 0.2.22 (Dagster/wrapper). All four parallel
 rebuilds then passed their exact-count, zero-lag and Routine Load gates in 61s overall.
+
+**Company JSON StarRocks validation (2026-12-18):** an isolated temporary Routine Load
+passed real-envelope insert/update/delete, scalar/null handling, epoch-day `DATE` and
+six-digit timestamp checks, then cleaned up its temporary Kafka/StarRocks objects. The
+company-only rebuild completed in **35s**. Postgres, RisingWave and StarRocks each reported
+`delivered` with **33 rows**; StarRocks was RUNNING and caught up with zero error rows,
+33 distinct `Company_ID` keys and correctly populated `Company_ReleaseDate` values. The
+external company source remained at **version 1, 33 rows**, and no company MV was created.
+The UI count API reports all three configured targets; only the optional MV-rewrite card
+remains Delta-specific.
 
 ##### Diagram
 
@@ -2442,8 +2467,6 @@ through the Databricks SQL editor, followed by the normal sync's schema-propagat
 - **A Dagster run fails at the Databricks step:** check the VPN and the credentials in `.env`.
 - **A column did not arrive in RisingWave:** it only fills a column from messages read after the column exists;
   run the sync asset again after the column is added, and see section 10.1 of the sink doc.
-
----
 
 ## Document 5: `docs/poc/REVERSE_ETL_CODE_WALKTHROUGH.md`
 
@@ -9943,6 +9966,8 @@ attributes:
     connector_name: reverse_etl_company_sink
     postgres_table: reverse_etl_company_target
     risingwave_table: reverse_etl_company_target
+    starrocks_table: reverse_etl_company_target
+    targets: ["risingwave", "postgres", "starrocks"]
 ```
 
 `source_columns` is left unset. It is optional: it is only the column DDL for
@@ -9965,18 +9990,25 @@ Wait about 30 seconds for `localhost:3000`, then confirm the
 ##### Step 4 — Run the setup job
 
 Dagster UI → Jobs → `reverse_etl_company_setup_job` → Launch run. It validates or creates
-the state table, the Kafka topic and Avro subjects, and the RisingWave target, runs a
-forced current-version snapshot (expected to emit 32 insert events), creates the Debezium
-JDBC sink to Postgres, and waits for both targets to contain 32 rows.
+the state table, Kafka topic and all three targets, then runs a forced current-version
+snapshot and waits for every target to deliver the source rows. Company remains Connect
+JSON with embedded schemas, so no Avro registry subjects are created. Its StarRocks target
+is a Primary Key table fed by a JSON Routine Load; the external source table is only read.
 
 ##### Step 5 — Verify
 
 ```bash
 psql -h localhost -U postgres -d postgres -c "SELECT COUNT(*) FROM reverse_etl_company_target;"
 psql -h localhost -p 4566 -U root -d dev -c "SELECT COUNT(*) FROM reverse_etl_company_target;"
+docker exec starrocks mysql -h starrocks -P 9030 -u root -D reverse_etl -e \
+  "SELECT COUNT(*), COUNT(DISTINCT Company_ID), MIN(Company_ReleaseDate), MAX(Company_ReleaseDate) FROM reverse_etl_company_target;"
 ```
 
-Both should return 32.
+All three targets should return the current source count, with one StarRocks row per
+`Company_ID` and populated release dates. The original 2026-10-25 verification had 32 rows.
+The JSON Routine Load maps `$.payload.after.<column>`, falls back to
+`$.payload.before.Company_ID` for deletes, converts Connect's epoch-day
+`Company_ReleaseDate` to a StarRocks `DATE`, and needs no schema registry.
 
 ##### Step 6 — Refresh later
 
@@ -10068,19 +10100,18 @@ so on a large table the gap would shrink or flip. Two trials, one row, one table
 
 #### 6. Types and names in the targets
 
-- **`DATE`** is carried as a real date: `Company_ReleaseDate` is `date` in both Postgres and RisingWave (see the
-  `DATE columns` paragraph in [REVERSE_ETL_DEBEZIUM_JDBC_SINK.md](REVERSE_ETL_DEBEZIUM_JDBC_SINK.md)).
+- **`DATE`** is carried as a real date: `Company_ReleaseDate` is `date` in Postgres, RisingWave and StarRocks (see the
+  `DATE columns` paragraph in [REVERSE_ETL_DEBEZIUM_JDBC_SINK.md](REVERSE_ETL_DEBEZIUM_JDBC_SINK.md)). Connect JSON
+  carries it as epoch days; StarRocks converts it with `date_add('1970-01-01', INTERVAL Company_ReleaseDate_raw DAY)`.
 - **Column case.** The sink runs with `quote.identifiers = true`, so `Company_ID` and the other mixed-case names
   keep their case in Postgres. Quote them when querying (`"Company_ID"`); RisingWave keeps the case too.
   Without it Postgres folds names to lowercase.
 - **Timestamps** are `timestamptz` in Postgres; RisingWave on Avro reads them as `varchar` plus a generated
   `<column>_ts`. This table has none.
 - **Rebuild after a type or quoting change.** Existing targets keep their old column types and names. Run
-  `reverse_etl_company_reset_job` (since 2026-11-05 it keeps the source copy — drop that yourself if the rebuild
-  needs a fresh copy), then run the setup job again.
+  `./bin/3_rebuild_reverse_etl.sh company`. It preserves the source copy, clears the company watermark, recreates
+  the topic and selected targets, and forces a fresh snapshot; refresh the source copy separately only if needed.
 - **Snapshot drift.** The copy does not follow the view until it is refreshed (step 6).
-
----
 
 ## Document 21: `docs/poc/REVERSE_ETL_VS_JOBOTRON.md`
 

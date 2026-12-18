@@ -22,7 +22,8 @@ def test_lean_reverse_etl_definitions_and_job_selections_are_loadable():
         } <= jobs
     for sync in ("avro", "cdf", "orders", "delta"):
         assert f"reverse_etl_{sync}_make_change_job" in jobs
-    assert "reverse_etl_delta_starrocks_target_job" in jobs
+    for sync in ("delta", "company"):
+        assert f"reverse_etl_{sync}_starrocks_target_job" in jobs
     assert {"reverse_etl_notebook_sync_job", "reverse_etl_consumer_job"} <= jobs
     for sync in ("cdf", "orders", "company"):
         assert {
@@ -88,3 +89,23 @@ def test_seeded_sources_use_one_scripted_truncate_and_insert_request():
         assert not script.startswith("BEGIN ATOMIC")
         assert script.index("TRUNCATE TABLE {source_table};") < script.index("INSERT INTO {source_table}")
         assert script.rstrip().endswith("END")
+
+
+def test_starrocks_recovery_discovers_targets_and_reuses_the_asset_ddl():
+    script = (Path(__file__).parent.parent / "bin" / "2_recover_demo_state.sh").read_text()
+    assert 'glob("reverse_etl_*/defs.yaml")' in script
+    assert "targets = configured_targets()" in script
+    assert "for cfg in targets:" in script
+    assert "_routine_load_ddl(cfg, fields, partitions, offsets)" in script
+    # Recovery must not grow a second, Delta/Avro-only mapping beside the asset's JSON one.
+    assert 'ON `reverse_etl_delta_target`' not in script
+    assert '"format" = "avro"' not in script
+
+
+def test_company_source_has_no_seed_or_make_change_definition():
+    root = Path(__file__).parent.parent
+    config = yaml.safe_load((root / "orchestration/defs/reverse_etl_company/defs.yaml").read_text())["attributes"]
+    assert "source_columns" not in config["sync"]
+    assert "seed_statements" not in config["sync"]
+    jobs = {job.name for job in defs.get_repository_def().get_all_jobs()}
+    assert "reverse_etl_company_make_change_job" not in jobs

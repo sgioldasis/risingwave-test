@@ -717,7 +717,10 @@ source is deliberately **not visible** there (no Iceberg face) — StarRocks ser
 The three readers: Debezium JDBC sink →
 Postgres; RisingWave `FORMAT DEBEZIUM ENCODE AVRO` (native Debezium handling, applies
 each change, no connector); StarRocks Routine Load into a Primary Key table (deletes
-via the before-image fallback and the `__op` marker).
+via the before-image fallback and the `__op` marker). Delta and company select the
+StarRocks target; the other demo syncs select RisingWave and Postgres. StarRocks accepts
+Delta's Avro envelope directly and company's Connect JSON envelope under `payload`, so
+enabling company did not require changing its producer or wire encoding.
 
 ### 13.2 Schema-change propagation (the hooks in action)
 
@@ -887,6 +890,18 @@ of the proven size. The reset flow clears the table when the demo is done.
   lowering the 12s Kafka timeout was measured to have no startup benefit).
   A wrong count or stuck consumer times out instead of letting the
   startup script announce an empty demo.
+- **StarRocks Routine Load accepts both demo encodings** (2026-12-18): Avro keeps
+  `$.after` / `$.before` / `$.op` and epoch-microsecond timestamps. Connect JSON nests the
+  envelope under `payload`, uses no registry, parses six-digit ISO timestamps with
+  `str_to_date`, and maps epoch-day `DATE` integers with `date_add('1970-01-01', INTERVAL raw DAY)`.
+  Both share the before-image delete-key fallback, `__op`, offset-pinned replay and schema-change
+  rebuilds. Company therefore selects StarRocks without leaving JSON or adding source seed/DML.
+  An isolated real-envelope smoke passed insert/update/delete, scalar/null/date/timestamp handling,
+  catch-up and cleanup. The company-only rebuild then took 35s and delivered 33 rows to each target;
+  StarRocks caught up with zero errors and 33 distinct keys while the source stayed at version 1.
+  Recovery discovers every configured target and reuses `_routine_load_ddl`;
+  it no longer carries a Delta-only Avro copy. The optional `description`/`updated_at` MV-rewrite
+  demo remains Delta-only; company has no synthetic rollup MV.
 - **The StarRocks serving load pins offsets 0 on a fresh create** (2026-12-13): a
   fresh Routine Load without explicit offsets starts at the topic END, which can skip
   existing or future snapshot events depending on step order. With no old job to learn

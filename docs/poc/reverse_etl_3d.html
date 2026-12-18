@@ -230,7 +230,7 @@
   <div class="sgroup">
     <div class="slabel">Pipeline</div>
     <button id="act-sync">Run sync (steps 2 – 6)</button>
-    <p class="hint" id="sync-hint">Zero-DBU vended reads of the new commits, fanned out to all three targets.</p>
+    <p class="hint" id="sync-hint">Reads the new commits and fans them out to this sync's selected targets.</p>
   </div>
   <div class="sgroup">
     <div class="slabel">Inspect</div>
@@ -246,7 +246,7 @@
   <div class="sgroup">
     <div class="slabel">Demo</div>
     <button id="do-rebuild" class="danger">Reset and set up</button>
-    <p class="hint" id="reset-hint">Drops and recreates everything for this sync — other syncs' watermarks are untouched.</p>
+    <p class="hint" id="reset-hint">Rebuilds this sync's topic and selected targets; source handling follows its YAML. Other syncs' watermarks are untouched.</p>
   </div>
 </aside>
 
@@ -1619,6 +1619,9 @@ async function post(body) {
 
 $("sync-select").onchange = () => {
   SYNC = $("sync-select").value;
+  $("reset-hint").textContent = SYNC === "company"
+    ? "Keeps the external source table; rebuilds this sync's watermark, topic and selected targets. Other syncs are untouched."
+    : "Drops and recreates this sync's source, topic and selected targets — other syncs' watermarks are untouched.";
   $("info").style.display = "none";
   refreshRowCounts();
 };

@@ -7,6 +7,9 @@ Run from the repo root:  .venv/bin/python -m pytest
 """
 
 import json
+import re
+from dataclasses import replace
+from pathlib import Path
 
 import pymysql
 import pytest
@@ -36,11 +39,11 @@ def sr_env(monkeypatch):
     monkeypatch.setenv("KAFKA_OUTPUT_SASL_PASSWORD", "pw")
 
 
-def cfg() -> StarrocksTargetConfig:
+def cfg(encoding="avro") -> StarrocksTargetConfig:
     return StarrocksTargetConfig(
         label="unittest", sync_name="reverse_etl_unittest", kafka_topic="reverse_etl_unittest_topic",
         key_column="rid", schema_registry_url="http://registry.invalid",
-        starrocks_table="reverse_etl_unittest_target", encoding="avro",
+        starrocks_table="reverse_etl_unittest_target", encoding=encoding,
         source_fqn="de_dev.sr_poc_external.reverse_etl_unittest_source",
     )
 
@@ -68,17 +71,89 @@ class TestRoutineLoadDdl:
         assert '"max_batch_interval" = "5"' in ddl
         assert '"task_consume_second" = "3"' in ddl
         assert "`rid` = if(`rid_a` IS NULL, `rid_b`, `rid_a`)" in ddl
+        assert '"format" = "avro"' in ddl
+        assert '"confluent.schema.registry.url"' in ddl
+        assert "$.payload" not in ddl
+
+    def test_json_uses_payload_paths_and_temporal_conversions(self, sr_env):
+        from orchestration.assets.reverse_etl_starrocks_target import (
+            DATE,
+            ZONED_TIMESTAMP,
+            _routine_load_ddl,
+        )
+
+        json_cfg = StarrocksTargetConfig(
+            label="company", sync_name="reverse_etl_company", kafka_topic="reverse_etl_company_topic",
+            key_column="Company_ID", starrocks_table="reverse_etl_company_target", encoding="json",
+            source_fqn="de_dev.sr_poc_vented_test2.reverse_etl_company_source",
+        )
+        fields = [
+            ("Company_ID", "int64", False),
+            ("Company_ReleaseDate", DATE, True),
+            ("seen", ZONED_TIMESTAMP, True),
+            ("note", "string", True),
+        ]
+        ddl = _routine_load_ddl(json_cfg, fields, partitions="0,1", offsets="4,5")
+        paths = json.loads(re.search(r'"jsonpaths" = \'([^\']*)\'', ddl).group(1))
+        assert paths == [
+            "$.payload.after.Company_ID",
+            "$.payload.after.Company_ReleaseDate",
+            "$.payload.after.seen",
+            "$.payload.after.note",
+            "$.payload.op",
+            "$.payload.before.Company_ID",
+        ]
+        assert '"format" = "json"' in ddl
+        assert '"confluent.schema.registry.url"' not in ddl
+        assert '"kafka_partitions" = \'0,1\'' in ddl
+        assert '"kafka_offsets" = \'4,5\'' in ddl
+        assert "`Company_ReleaseDate` = date_add('1970-01-01', INTERVAL `Company_ReleaseDate_raw` DAY)" in ddl
+        assert "`seen` = str_to_date(`seen_raw`, '%Y-%m-%dT%H:%i:%s.%fZ')" in ddl
+        assert "`Company_ID` = if(`Company_ID_a` IS NULL, `Company_ID_b`, `Company_ID_a`)" in ddl
+        assert "`__op` = if(`op` = 'd', 1, 0)" in ddl
+
+    def test_json_paths_resolve_the_real_connect_golden_envelopes(self, sr_env):
+        from orchestration.assets.reverse_etl_starrocks_target import _routine_load_ddl
+
+        ddl = _routine_load_ddl(replace(cfg("json"), key_column="id"), [("id", "int64", False), ("name", "string", True)])
+        paths = json.loads(re.search(r'"jsonpaths" = \'([^\']*)\'', ddl).group(1))
+
+        def resolve(document, path):
+            value = document
+            for part in path.removeprefix("$.").split("."):
+                if value is None:
+                    return None
+                value = value[part]
+            return value
+
+        keys = []
+        names = []
+        operations = []
+        for operation in ("insert", "update", "delete"):
+            document = json.loads(Path(f"tests/golden/connect_json/{operation}.value.json").read_text())
+            after_key = resolve(document, paths[0])
+            keys.append(after_key if after_key is not None else resolve(document, paths[-1]))
+            names.append(resolve(document, paths[1]))
+            operations.append(resolve(document, paths[-2]))
+        assert keys == [1, 1, 1]
+        assert names == ["a", "b", None]
+        assert operations == ["c", "u", "d"]
+
+    def test_unknown_encodings_are_rejected(self):
+        with pytest.raises(ValueError, match="json.*avro"):
+            cfg("protobuf")
 
 
-def test_a_new_column_is_added_and_the_load_rebuilt_from_the_beginning(calls, sr_env):
+@pytest.mark.parametrize("encoding,path_root", [("avro", "$.after"), ("json", "$.payload.after")])
+def test_a_new_column_is_added_and_the_load_rebuilt_from_the_beginning(calls, sr_env, encoding, path_root):
     res = FakeStarrocks(calls, columns=["rid", "keep"], routine_load=RUNNING_LOAD)
-    added = add_missing_columns_to_starrocks(res, cfg(), ROW_FIELDS)
+    added = add_missing_columns_to_starrocks(res, cfg(encoding), ROW_FIELDS)
     assert added == ["new"]
     sql = statements(calls)
     assert [s for s in sql if "ADD COLUMN `new` VARCHAR(65533)" in s]
     create = [s for s in sql if s.startswith("CREATE ROUTINE LOAD")]
     assert len(create) == 1 and '"kafka_offsets" = \'0,0,0\'' in create[0]  # beginning: the replay lands missed events
-    assert '$.after.new' in create[0]
+    assert f'{path_root}.new' in create[0]
 
 
 def test_nothing_is_touched_when_the_table_already_mirrors_the_source(calls, sr_env):
@@ -89,15 +164,16 @@ def test_nothing_is_touched_when_the_table_already_mirrors_the_source(calls, sr_
     assert not [s for s in sql if s.startswith(("DROP ROUTINE LOAD", "CREATE ROUTINE LOAD"))]
 
 
-def test_a_rename_preserves_data_and_the_load_resumes_at_its_progress(calls, sr_env):
+@pytest.mark.parametrize("encoding,path_root", [("avro", "$.after"), ("json", "$.payload.after")])
+def test_a_rename_preserves_data_and_the_load_resumes_at_its_progress(calls, sr_env, encoding, path_root):
     res = FakeStarrocks(calls, columns=["rid", "keep", "old"], routine_load=RUNNING_LOAD)
-    applied = propagate_schema_changes_to_starrocks(res, cfg(), [("old", "new")], [], ROW_FIELDS)
+    applied = propagate_schema_changes_to_starrocks(res, cfg(encoding), [("old", "new")], [], ROW_FIELDS)
     assert applied == {"renamed": ["old -> new"], "dropped": []}
     sql = statements(calls)
     assert [s for s in sql if "RENAME COLUMN `old` TO `new`" in s]
     create = [s for s in sql if s.startswith("CREATE ROUTINE LOAD")]
     assert len(create) == 1 and '"kafka_offsets" = \'7,0,0\'' in create[0]  # progress: nothing replays
-    assert '$.after.new' in create[0]
+    assert f'{path_root}.new' in create[0]
 
 
 def test_an_applied_rename_is_skipped_and_touches_no_load(calls, sr_env):

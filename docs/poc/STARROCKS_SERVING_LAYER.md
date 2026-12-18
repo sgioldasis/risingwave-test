@@ -701,6 +701,26 @@ setup needs one asset re-materialization — the rebuild recreates the table
 from the source's current columns and the replayed events populate the new
 field (verified live with `new_col_1`).
 
+**Connect JSON and the company target (2026-12-18).** The same asset now accepts both
+`encoding: avro` and `encoding: json`; `company` selects `starrocks` alongside RisingWave
+and Postgres while remaining JSON. Avro keeps the direct `$.after` / `$.before` / `$.op`
+paths and epoch-microsecond conversion. Connect JSON carries the same Debezium envelope
+under `payload` beside its embedded schema, so the generated paths are
+`$.payload.after.<column>`, `$.payload.before.<key>` and `$.payload.op`; no schema-registry
+property is emitted. JSON `ZonedTimestamp` strings use
+`str_to_date(raw, '%Y-%m-%dT%H:%i:%s.%fZ')`, preserving six fractional digits, and Connect
+JSON `DATE` integers use `date_add('1970-01-01', INTERVAL raw DAY)`. Deletes use the same
+before-image key fallback and `__op` mapping in both encodings. An isolated Routine Load
+smoke with the repository's real Connect JSON golden events passed insert, update, delete,
+scalar/null handling, `Company_ReleaseDate`-style epoch-day conversion, microsecond
+timestamps, catch-up and temporary-object cleanup. The subsequent company-only rebuild
+completed in 35s: all three targets delivered 33 rows, StarRocks reached RUNNING and caught
+up with zero error rows, `COUNT(*) = COUNT(DISTINCT Company_ID) = 33`, and 21 non-null
+release dates spanned 2012-01-01 to 2025-06-25. The source stayed at version 1 with 33 rows.
+Schema add/rename/drop handling and offset-pinned replay are encoding-independent; recovery
+discovers both configured targets and calls the asset's DDL builder rather than maintaining
+a second SQL mapping.
+
 **Column renames are silent on the wire, but the hooks propagate them
 (2026-11-08, verified live).** A Delta `ALTER TABLE RENAME COLUMN` is a
 metadata-only commit: CDF returns no rows, so the sync emits nothing and no
@@ -759,8 +779,11 @@ Three more SR 4.1.7 quirks the asset encodes:
 ### Transparent query rewrite on the synced table (2026-11-09)
 
 The demo page's **"StarRocks & MV rewrite"** button
-(`/api/check/<sync>/starrocks` in `scripts/reverse_etl_demo_server.py`, delta
-sync only) demonstrates SR's transparent query rewrite on the serving layer:
+(`/api/check/<sync>/starrocks` in `scripts/reverse_etl_demo_server.py`) uses the Delta
+sync for its optional MV-rewrite demonstration. Company also has a StarRocks serving
+target, but no company MV is invented: this particular rollup assumes Delta's
+`description` and `updated_at` columns. The Delta check demonstrates SR's transparent
+query rewrite on the serving layer:
 an async rollup MV (`mv_<sync>_target_rollup`, `COUNT` + `MAX(updated_at)` per
 `description`, `REFRESH ASYNC EVERY (INTERVAL 10 SECOND)`) over the synced
 Primary Key table. The check runs a plain `GROUP BY` **against the base

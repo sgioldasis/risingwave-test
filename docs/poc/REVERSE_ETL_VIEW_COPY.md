@@ -90,6 +90,8 @@ attributes:
     connector_name: reverse_etl_company_sink
     postgres_table: reverse_etl_company_target
     risingwave_table: reverse_etl_company_target
+    starrocks_table: reverse_etl_company_target
+    targets: ["risingwave", "postgres", "starrocks"]
 ```
 
 `source_columns` is left unset. It is optional: it is only the column DDL for
@@ -112,18 +114,25 @@ Wait about 30 seconds for `localhost:3000`, then confirm the
 ### Step 4 — Run the setup job
 
 Dagster UI → Jobs → `reverse_etl_company_setup_job` → Launch run. It validates or creates
-the state table, the Kafka topic and Avro subjects, and the RisingWave target, runs a
-forced current-version snapshot (expected to emit 32 insert events), creates the Debezium
-JDBC sink to Postgres, and waits for both targets to contain 32 rows.
+the state table, Kafka topic and all three targets, then runs a forced current-version
+snapshot and waits for every target to deliver the source rows. Company remains Connect
+JSON with embedded schemas, so no Avro registry subjects are created. Its StarRocks target
+is a Primary Key table fed by a JSON Routine Load; the external source table is only read.
 
 ### Step 5 — Verify
 
 ```bash
 psql -h localhost -U postgres -d postgres -c "SELECT COUNT(*) FROM reverse_etl_company_target;"
 psql -h localhost -p 4566 -U root -d dev -c "SELECT COUNT(*) FROM reverse_etl_company_target;"
+docker exec starrocks mysql -h starrocks -P 9030 -u root -D reverse_etl -e \
+  "SELECT COUNT(*), COUNT(DISTINCT Company_ID), MIN(Company_ReleaseDate), MAX(Company_ReleaseDate) FROM reverse_etl_company_target;"
 ```
 
-Both should return 32.
+All three targets should return the current source count, with one StarRocks row per
+`Company_ID` and populated release dates. The original 2026-10-25 verification had 32 rows.
+The JSON Routine Load maps `$.payload.after.<column>`, falls back to
+`$.payload.before.Company_ID` for deletes, converts Connect's epoch-day
+`Company_ReleaseDate` to a StarRocks `DATE`, and needs no schema registry.
 
 ### Step 6 — Refresh later
 
@@ -215,14 +224,15 @@ so on a large table the gap would shrink or flip. Two trials, one row, one table
 
 ## 6. Types and names in the targets
 
-- **`DATE`** is carried as a real date: `Company_ReleaseDate` is `date` in both Postgres and RisingWave (see the
-  `DATE columns` paragraph in [REVERSE_ETL_DEBEZIUM_JDBC_SINK.md](REVERSE_ETL_DEBEZIUM_JDBC_SINK.md)).
+- **`DATE`** is carried as a real date: `Company_ReleaseDate` is `date` in Postgres, RisingWave and StarRocks (see the
+  `DATE columns` paragraph in [REVERSE_ETL_DEBEZIUM_JDBC_SINK.md](REVERSE_ETL_DEBEZIUM_JDBC_SINK.md)). Connect JSON
+  carries it as epoch days; StarRocks converts it with `date_add('1970-01-01', INTERVAL Company_ReleaseDate_raw DAY)`.
 - **Column case.** The sink runs with `quote.identifiers = true`, so `Company_ID` and the other mixed-case names
   keep their case in Postgres. Quote them when querying (`"Company_ID"`); RisingWave keeps the case too.
   Without it Postgres folds names to lowercase.
 - **Timestamps** are `timestamptz` in Postgres; RisingWave on Avro reads them as `varchar` plus a generated
   `<column>_ts`. This table has none.
 - **Rebuild after a type or quoting change.** Existing targets keep their old column types and names. Run
-  `reverse_etl_company_reset_job` (since 2026-11-05 it keeps the source copy — drop that yourself if the rebuild
-  needs a fresh copy), then run the setup job again.
+  `./bin/3_rebuild_reverse_etl.sh company`. It preserves the source copy, clears the company watermark, recreates
+  the topic and selected targets, and forces a fresh snapshot; refresh the source copy separately only if needed.
 - **Snapshot drift.** The copy does not follow the view until it is refreshed (step 6).

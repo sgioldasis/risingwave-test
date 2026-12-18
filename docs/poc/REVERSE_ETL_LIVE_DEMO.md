@@ -36,14 +36,16 @@ costs **zero DBUs** and presents no storage identity anywhere; the setup asset d
 `catalogManaged` upgrade at CREATE (delta-io/delta-rs#4549 blocks delta-rs on such tables) and polls the log
 until the removal is published. The trade-off is visible in StarRocks, whose `databricks_uc` catalog reads tables
 through UniForm's Iceberg metadata — `reverse_etl_delta_source` does not appear there; StarRocks serves the
-delta *target* instead. The `delta` sync is also
-the one with a **third target**: a StarRocks Primary Key table fed by a Routine Load (Debezium Avro, the
-`starrocks` target in its `defs.yaml`), rebuilt by the setup job and kept in step with the source's schema
-changes by the same sync hooks that care for RisingWave and Postgres — adds before the messages, renames/drops
-after delivery; see [STARROCKS_SERVING_LAYER.md](STARROCKS_SERVING_LAYER.md) §12 for the ingestion DDL and the
-schema-change semantics. The `avro`/`cdf`/`orders`
-syncs remain two-target (RisingWave + Postgres), so the schema-change sections below describe those two; on the
-`delta` sync every statement about the targets holds for StarRocks as well.
+delta *target* instead. The `delta` and `company` syncs also select a **third target**: a StarRocks Primary Key
+table fed by a Routine Load (Debezium Avro for Delta, Connect JSON with an embedded schema for company), rebuilt
+by the setup job and kept in step with the source's schema changes by the same sync hooks that care for RisingWave
+and Postgres — adds before the messages, renames/drops after delivery. JSON uses the envelope under `payload`,
+needs no schema registry, parses ISO timestamps with microseconds, and converts Connect's epoch-day `DATE` values;
+see [STARROCKS_SERVING_LAYER.md](STARROCKS_SERVING_LAYER.md) §12 for both ingestion mappings and the schema-change
+semantics. The `avro`/`cdf`/`orders` syncs remain two-target (RisingWave + Postgres), so the schema-change sections
+below describe those two; on `delta` and `company` every statement about the targets holds for StarRocks as well.
+The optional MV-rewrite demonstration remains Delta-only because its rollup uses Delta's `description` and
+`updated_at` columns; company has a serving target but no company-specific MV.
 
 ### Validated runtime images (2026-12-14)
 
@@ -90,6 +92,16 @@ so its TLS/SASL handshake overlaps state/source setup and the mandatory version 
 no-ops still create no producer. A same-session Delta A/B measured 42s/49s and 41s/50s on
 0.2.21 versus 40s/48s, 39s/43s and 38s/41s on 0.2.22 (Dagster/wrapper). All four parallel
 rebuilds then passed their exact-count, zero-lag and Routine Load gates in 61s overall.
+
+**Company JSON StarRocks validation (2026-12-18):** an isolated temporary Routine Load
+passed real-envelope insert/update/delete, scalar/null handling, epoch-day `DATE` and
+six-digit timestamp checks, then cleaned up its temporary Kafka/StarRocks objects. The
+company-only rebuild completed in **35s**. Postgres, RisingWave and StarRocks each reported
+`delivered` with **33 rows**; StarRocks was RUNNING and caught up with zero error rows,
+33 distinct `Company_ID` keys and correctly populated `Company_ReleaseDate` values. The
+external company source remained at **version 1, 33 rows**, and no company MV was created.
+The UI count API reports all three configured targets; only the optional MV-rewrite card
+remains Delta-specific.
 
 ### Diagram
 

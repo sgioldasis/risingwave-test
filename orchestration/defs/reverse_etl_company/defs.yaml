@@ -34,3 +34,7 @@ attributes:
     connector_name: reverse_etl_company_sink
     postgres_table: reverse_etl_company_target
     risingwave_table: reverse_etl_company_target
+    # StarRocks serving-layer target: the same Primary Key table name in its own engine,
+    # fed by a JSON Routine Load on the existing company topic (embedded-schema payload).
+    starrocks_table: reverse_etl_company_target
+    targets: ["risingwave", "postgres", "starrocks"]

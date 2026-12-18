@@ -206,7 +206,7 @@
     <div class="sgroup">
       <div class="slabel">Pipeline</div>
       <button id="act-sync">Run sync (steps 2 – 6)</button>
-      <p class="hint" id="sync-hint">Zero-DBU vended reads of the new commits, fanned out to all three targets.</p>
+      <p class="hint" id="sync-hint">Reads the new commits and fans them out to this sync's selected targets.</p>
     </div>
     <div class="sgroup">
       <div class="slabel">Inspect</div>
@@ -223,7 +223,7 @@
     <div class="sgroup">
       <div class="slabel">Demo</div>
       <button id="do-rebuild" class="danger">Reset and set up</button>
-      <p class="hint" id="reset-hint">Drops and recreates everything for this sync — other syncs' watermarks are untouched.</p>
+      <p class="hint" id="reset-hint">Rebuilds this sync's topic and selected targets; source handling follows its YAML. Other syncs' watermarks are untouched.</p>
     </div>
     <div class="sgroup">
       <div class="slabel">Session cost</div>
@@ -1255,7 +1255,10 @@ $('act-duckdb').onclick = () => check('duckdb', d => {
 }, 0, ['src', 'sr']);
 
 $('do-rebuild').onclick = async () => {
-  if (!confirm('This drops the ' + SYNC + ' source table, clears its watermark rows (other syncs are untouched), and drops the Kafka topic, the connector and both targets, then creates them again. Continue?')) return;
+  const sourceAction = CHANGELESS_SYNCS.has(SYNC)
+    ? 'keeps the ' + SYNC + ' source table unchanged'
+    : 'drops and recreates the ' + SYNC + ' source table';
+  if (!confirm('This ' + sourceAction + ', clears its watermark rows (other syncs are untouched), and recreates the Kafka topic, connector and selected targets. Continue?')) return;
   const btn = $('do-rebuild');
   // One rebuild run (teardown + tables + topic + seed + the sync that delivers
   // the seeds, in a single Dagster job) provisions every component on the canvas
@@ -1317,12 +1320,12 @@ function setStateBackend(name) {
   if (legend) legend.textContent = isIceberg ? 'Targets' : 'Targets + state';
   const syncHint = $('sync-hint');
   if (syncHint) syncHint.textContent = isIceberg
-    ? 'Zero-DBU vended reads of the new commits, fanned out to all three targets.'
+    ? "Reads the new commits and fans them out to this sync's selected targets."
     : 'delta-rs reads the versions after the watermark — produces the events, then moves the watermark with a plain Postgres write.';
   const resetHint = $('reset-hint');
-  if (resetHint) resetHint.textContent = isIceberg
-    ? "Drops and recreates everything for this sync — other syncs' watermarks are untouched."
-    : "Drops and recreates everything for this sync — other syncs' watermarks are untouched.";
+  if (resetHint) resetHint.textContent = CHANGELESS_SYNCS.has(SYNC)
+    ? "Keeps the external source table; rebuilds this sync's watermark, topic and selected targets. Other syncs are untouched."
+    : "Drops and recreates this sync's source, topic and selected targets — other syncs' watermarks are untouched.";
 }
 const syncSelect = $('sync-select');
 for (const [name, label] of Object.entries(SYNC_LABELS)) {

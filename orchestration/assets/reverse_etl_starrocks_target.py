@@ -2,16 +2,15 @@
 current rows in a Primary Key table, fed by a Routine Load (docs/poc/STARROCKS_SERVING_LAYER.md
 §12 — the live-tested recipe this asset encodes).
 
-The wire contract is the producer's Debezium Avro envelope, so the ingestion is a mapping
-problem, and three lines do the work:
+The wire contract is the producer's Debezium Avro or Connect JSON envelope (JSON nests the
+envelope under `payload`), so the ingestion is a mapping problem, and three lines do the work:
 
-- the primary key comes from `$.after.<key>` for c/u events and falls back to
-  `$.before.<key>` for deletes (a Debezium delete event's `after` is null — mapping the
-  key from the after-image alone rejects the row before `__op` can apply);
+- the primary key comes from the after image for c/u events and falls back to the before image
+  for deletes (a Debezium delete event's `after` is null — mapping the key from the after image
+  alone rejects the row before `__op` can apply);
 - `__op = if(op = 'd', 1, 0)` converts the Debezium op to StarRocks's delete marker;
-- Debezium ZonedTimestamp columns arrive as ISO-8601 strings (Avro has no zone-aware
-  timestamp logical type) and are cast to DATETIME with str_to_date — microseconds
-  preserved, the source's `Z` offset fixed to UTC.
+- Avro ZonedTimestamp values arrive as epoch microseconds; Connect JSON uses ISO-8601 strings
+  and represents DATE as epoch days. Each encoding gets its own typed conversion.
 
 The asset rebuilds rather than reconciles: reset recreates the topic and the
 RisingWave/Postgres targets but cannot see StarRocks, so a target it
@@ -36,8 +35,8 @@ from . import reverse_etl_connections as connections
 from .reverse_etl_config import StarrocksTargetConfig
 
 # Kafka Connect schema type -> StarRocks type. ZONED_TIMESTAMP lands as DATETIME via the
-# str_to_date cast in the COLUMNS mapping below (the VARCHAR-on-the-wire contract keeps the
-# raw offset only if a target prefers it — the serving layer wants a typed column).
+# encoding-specific conversion in the COLUMNS mapping below (the VARCHAR-on-the-wire contract
+# keeps the raw offset only if a target prefers it — the serving layer wants a typed column).
 _STARROCKS_TYPE_BY_CONNECT_TYPE = {
     "int8": "TINYINT",
     "int16": "SMALLINT",
@@ -84,43 +83,49 @@ def _table_ddl(cfg: StarrocksTargetConfig, row_fields: list[RowField]) -> str:
 
 
 def _routine_load_ddl(cfg: StarrocksTargetConfig, row_fields: list[RowField], partitions: str = "", offsets: str = "") -> str:
-    """CREATE ROUTINE LOAD for the Debezium Avro envelope, built from the source's row fields.
+    """CREATE ROUTINE LOAD for the Debezium Avro or Connect JSON envelope.
 
-    jsonpaths address the envelope's nesting; COLUMNS names each path's value and derives the
-    two StarRocks specifics: the key's before-image fallback and the __op delete marker. A
-    ZonedTimestamp column arrives as epoch microseconds and reads into a _raw temp column,
-    derived to DATETIME via from_unixtime. The key and the timestamps read into temp names
-    (never the plain column names) so the derivations below can assign the real columns.
+    Avro exposes the envelope directly; Connect JSON nests it under `payload` beside the
+    embedded schema. COLUMNS maps each path and derives the key's before-image fallback,
+    temporal values, and the __op delete marker. Avro timestamps arrive as epoch microseconds;
+    JSON timestamps are ISO strings and JSON DATE values are epoch days.
 
     `partitions` (with `offsets`, defaulting to each partition's beginning) pins the start
     offsets in the CREATE itself — the replay path. The alternative, an ALTER after creation,
     is the worse shape on SR 4.1.7 twice over: it is only accepted on PAUSED jobs, and the
     pause/alter/resume churn can orphan the just-queued task (the scheduler drops tasks no
     longer in the job's list and never re-queues them)."""
+    json_encoding = cfg.encoding == "json"
+    root = "$.payload" if json_encoding else "$"
     key = cfg.key_column
     paths = []
     columns = []
     temps: list[tuple[str, str]] = []  # (temp column, connect type) that need a derivation
     for name, connect_type, _ in row_fields:
-        paths.append(f"$.after.{name}")
-        if connect_type == ZONED_TIMESTAMP:
+        paths.append(f"{root}.after.{name}")
+        if connect_type == ZONED_TIMESTAMP or (json_encoding and connect_type == DATE):
             columns.append(f"`{name}_raw`")
             temps.append((name, connect_type))
         elif name == key:
             columns.append(f"`{key}_a`")
         else:
             columns.append(f"`{name}`")
-    paths.append("$.op")
+    paths.append(f"{root}.op")
     columns.append("`op`")
-    paths.append(f"$.before.{key}")
+    paths.append(f"{root}.before.{key}")
     columns.append(f"`{key}_b`")
     # The derivations: key fallback first (c/u carry the after-image, deletes only the
-    # before-image), then the timestamp casts, then the delete marker.
+    # before-image), then the temporal casts, then the delete marker.
     derived = [f"`{key}` = if(`{key}_a` IS NULL, `{key}_b`, `{key}_a`)"]
     for name, connect_type in temps:
-        derived.append(
-            f"`{name}` = from_unixtime(`{name}_raw` div {_TIMESTAMP_MICROS}) + interval (`{name}_raw` % {_TIMESTAMP_MICROS}) microsecond"
-        )
+        if json_encoding and connect_type == DATE:
+            derived.append(f"`{name}` = date_add('1970-01-01', INTERVAL `{name}_raw` DAY)")
+        elif json_encoding:
+            derived.append(f"`{name}` = str_to_date(`{name}_raw`, '%Y-%m-%dT%H:%i:%s.%fZ')")
+        else:
+            derived.append(
+                f"`{name}` = from_unixtime(`{name}_raw` div {_TIMESTAMP_MICROS}) + interval (`{name}_raw` % {_TIMESTAMP_MICROS}) microsecond"
+            )
     derived.append("`__op` = if(`op` = 'd', 1, 0)")
 
     offsets = (
@@ -129,6 +134,7 @@ def _routine_load_ddl(cfg: StarrocksTargetConfig, row_fields: list[RowField], pa
         if partitions
         else ""
     )
+    registry = "" if json_encoding else f'  "confluent.schema.registry.url" = \'{cfg.schema_registry_url}\',\n'
     # Recovery/replay can start a load before data arrives. Use the supported 5s
     # idle-reschedule floor rather than the 10s default. Cold remote-Kafka
     # consumers exceeded the demo's 1s FE override and retried empty batches
@@ -137,11 +143,11 @@ def _routine_load_ddl(cfg: StarrocksTargetConfig, row_fields: list[RowField], pa
         f"CREATE ROUTINE LOAD `{cfg.starrocks_database}`.`{cfg.routine_load_name}` "
         f"ON `{cfg.starrocks_table}`\n"
         f"COLUMNS ({', '.join(columns + derived)})\n"
-        f'PROPERTIES ("format" = "avro", "jsonpaths" = \'{json.dumps(paths)}\', "max_batch_interval" = "5", "task_consume_second" = "3")\n'
+        f'PROPERTIES ("format" = "{cfg.encoding}", "jsonpaths" = \'{json.dumps(paths)}\', "max_batch_interval" = "5", "task_consume_second" = "3")\n'
         f"FROM KAFKA (\n"
         f'  "kafka_broker_list" = \'{os.environ["KAFKA_OUTPUT_BOOTSTRAP"]}\',\n'
         f'  "kafka_topic" = \'{cfg.kafka_topic}\',\n'
-        f'  "confluent.schema.registry.url" = \'{cfg.schema_registry_url}\',\n'
+        f"{registry}"
         f"{offsets}"
         f'  "property.security.protocol" = \'SASL_SSL\',\n'
         f'  "property.sasl.mechanism" = \'{os.environ.get("KAFKA_OUTPUT_SASL_MECHANISM", "SCRAM-SHA-512")}\',\n'
@@ -361,15 +367,15 @@ def build_starrocks_target_asset(cfg: StarrocksTargetConfig):
         deps=[AssetKey(dep) for dep in cfg.deps],
         description=(
             f"Rebuild the StarRocks Primary Key table {cfg.starrocks_database}."
-            f"{cfg.starrocks_table} and its Routine Load on {cfg.kafka_topic} (Debezium Avro, "
+            f"{cfg.starrocks_table} and its Routine Load on {cfg.kafka_topic} (Debezium JSON or Avro, "
             f"upserts by {cfg.key_column}, deletes via __op + before-image fallback): drop both, "
             "recreate, and start the load from the topic's beginning so the table converges on "
             "the topic's full state. See docs/poc/STARROCKS_SERVING_LAYER.md §12."
         ),
     )
     def starrocks_target(context: AssetExecutionContext):
-        if cfg.encoding != "avro":
-            raise ValueError(f"the starrocks target supports encoding='avro' only, got {cfg.encoding!r}")
+        if cfg.encoding not in ("json", "avro"):
+            raise ValueError(f"the starrocks target supports encoding='json' or 'avro', got {cfg.encoding!r}")
 
         databricks = connections.databricks()
         token = databricks.cached_token()

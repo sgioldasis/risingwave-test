@@ -531,8 +531,8 @@ class StarrocksTargetConfig:
     """The StarRocks target: a Primary Key table fed by a Routine Load on the sync's topic
     (docs/poc/STARROCKS_SERVING_LAYER.md §12). Native upserts keyed by the sync's key column;
     Debezium deletes handled in the COLUMNS mapping (before-image fallback + __op marker).
-    Avro encoding only: the JSON syncs embed the schema in every message under a different
-    envelope nesting the mapping below does not address."""
+    Debezium Avro and Connect JSON are both supported: Avro carries the envelope directly,
+    while Connect JSON nests it under the top-level `payload` beside the embedded schema."""
 
     # --- identity ---
     label: str
@@ -561,8 +561,8 @@ class StarrocksTargetConfig:
     deps: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
-        if self.encoding != "avro":
-            raise ValueError(f"the starrocks target supports encoding='avro' only, got {self.encoding!r}")
+        if self.encoding not in ("json", "avro"):
+            raise ValueError(f"the starrocks target supports encoding='json' or 'avro', got {self.encoding!r}")
         if not self.starrocks_table:
             raise ValueError("starrocks_table is required: the table name is a deployment decision, not a minted name")
         if not self.source_fqn:

@@ -12,7 +12,7 @@ localhost only.
   GET  /api/counts/<sync>    current source/target row counts for the table labels
   GET  /api/yaml/<sync>      exact defs.yaml for the selected sync
   GET  /api/check/<sync>/delivery/<target>   independent target delivery evidence
-  GET  /api/check/<sync>/readers | postgres | starrocks   (CDF syncs; starrocks = delta only)
+  GET  /api/check/<sync>/readers | postgres | starrocks   (CDF syncs; StarRocks MV demo = delta only)
   GET  /api/check/<sync>/federation   (delta only: StarRocks reading the source in place)
   GET  /api/check/<sync>/flight       (delta only: Arrow Flight SQL vs MySQL benchmark)
   GET  /api/check/<sync>/duckdb       (delta only: DuckDB over Flight, zero-copy Arrow)
@@ -1031,16 +1031,17 @@ def check_starrocks(sync: str) -> dict:
     """The StarRocks serving layer on the sync's target: an async rollup
     materialized view that the planner reaches transparently — a query written
     against the base table scans the MV, and EXPLAIN shows MaterializedView: true.
-    Only the delta sync wires a StarRocks target (Avro encoding is a target
-    requirement). The MV is demo-owned here rather than in the target asset
-    because the setup asset drops and recreates the target table on every setup,
+    Only the delta sync wires this optional MV demo (its rollup uses that source's
+    description/updated_at columns); other configured StarRocks targets use the
+    generic count/delivery checks. The MV is demo-owned here rather than in the
+    target asset because the setup asset drops and recreates the target table on every setup,
     which turns any MV over it inactive — this check recreates the MV when
     needed and refreshes it synchronously, so what it reports is always current.
     Needs pymysql in the helper's environment (the devbox venv has it)."""
     table = f"reverse_etl_{sync}_target"
     mv = f"mv_{sync}_target_rollup"
     if sync != "delta":
-        return {"error": f"no StarRocks target for sync '{sync}' — only delta wires one (Avro encoding is a target requirement)"}
+        return {"error": f"the StarRocks MV rewrite demo is only wired for sync 'delta', not '{sync}'"}
     try:
         import pymysql
 

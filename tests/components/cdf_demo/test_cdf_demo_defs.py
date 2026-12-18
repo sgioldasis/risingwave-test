@@ -260,9 +260,10 @@ class TestTargets:
         assert {dep.asset_key.to_user_string() for dep in target_spec.deps} == {"reverse_etl_unittest_to_kafka"}
         assert "reverse_etl_unittest_to_kafka" in {k.to_user_string() for k in resolved.asset_layer.executable_asset_keys}
 
-    def test_the_starrocks_load_starts_before_the_snapshot_sync(self, resources):
+    @pytest.mark.parametrize("encoding", ["json", "avro"])
+    def test_the_starrocks_load_starts_before_the_snapshot_sync(self, resources, encoding):
         defs = build(
-            sync__encoding="avro",
+            sync__encoding=encoding,
             sync__schema_registry_url="http://registry.invalid",
             targets__targets=["starrocks"],
             targets__starrocks_table="reverse_etl_unittest_target",

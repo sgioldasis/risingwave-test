@@ -386,6 +386,37 @@ MUTATIONS = [
     # --- the watermark guard (release design step 3): renames must fail loudly ---
     Mutation("preconditions", "require skips the guard columns", f"{ASSETS}/reverse_etl_state.py", "missing = sorted(set(GUARD_COLUMNS) - columns)", "missing = []", "tests/sync_asset"),
     Mutation("preconditions", "create skips the migration", f"{ASSETS}/reverse_etl_state.py", "                cur.execute(state_table_migration_ddl(self.table))", "                pass", "tests/sync_asset/test_state_backends.py"),
+    # --- StarRocks Connect JSON ingestion ---
+    Mutation(
+        "starrocks-json", "JSON payload wrapper lost", f"{ASSETS}/reverse_etl_starrocks_target.py",
+        '    root = "$.payload" if json_encoding else "$"', '    root = "$"', "tests/test_starrocks_target.py",
+    ),
+    Mutation(
+        "starrocks-json", "JSON load claims Avro", f"{ASSETS}/reverse_etl_starrocks_target.py",
+        'f\'PROPERTIES ("format" = "{cfg.encoding}", "jsonpaths"', 'f\'PROPERTIES ("format" = "avro", "jsonpaths"',
+        "tests/test_starrocks_target.py",
+    ),
+    Mutation(
+        "starrocks-json", "JSON requires the registry", f"{ASSETS}/reverse_etl_starrocks_target.py",
+        '    registry = "" if json_encoding else f\'  "confluent.schema.registry.url" = \\\'{cfg.schema_registry_url}\\\',\\n\'',
+        '    registry = f\'  "confluent.schema.registry.url" = \\\'{cfg.schema_registry_url}\\\',\\n\'',
+        "tests/test_starrocks_target.py",
+    ),
+    Mutation(
+        "starrocks-json", "JSON timestamp read as epoch micros", f"{ASSETS}/reverse_etl_starrocks_target.py",
+        '        elif json_encoding:\n            derived.append(f"`{name}` = str_to_date(`{name}_raw`, \'%Y-%m-%dT%H:%i:%s.%fZ\')")',
+        '        elif False:\n            derived.append(f"`{name}` = str_to_date(`{name}_raw`, \'%Y-%m-%dT%H:%i:%s.%fZ\')")',
+        "tests/test_starrocks_target.py",
+    ),
+    Mutation(
+        "starrocks-json", "JSON date epoch shifted", f"{ASSETS}/reverse_etl_starrocks_target.py",
+        "date_add('1970-01-01', INTERVAL", "date_add('1970-01-02', INTERVAL", "tests/test_starrocks_target.py",
+    ),
+    Mutation(
+        "starrocks-json", "delete loses the before-image key", f"{ASSETS}/reverse_etl_starrocks_target.py",
+        '    derived = [f"`{key}` = if(`{key}_a` IS NULL, `{key}_b`, `{key}_a`)"]',
+        '    derived = [f"`{key}` = `{key}_a`"]', "tests/test_starrocks_target.py",
+    ),
     # --- the sync's hooks (the demo's extension points) ---
     # --- the readiness gate ---
     Mutation("readiness", "cold Routine Load tasks lose their consume headroom", f"{ASSETS}/reverse_etl_starrocks_target.py", ', "task_consume_second" = "3"', "", "tests/test_starrocks_target.py"),
@@ -458,7 +489,7 @@ def main(groups: list[str]) -> int:
         shutil.copy(ROOT / "Dockerfile.dagster", work / "Dockerfile.dagster")
         shutil.copy(ROOT / "docker-compose.yml", work / "docker-compose.yml")
         (work / "bin").mkdir()
-        for script in ("1_up.sh", "3_run_reverse_etl_demo.sh", "3_rebuild_reverse_etl.sh"):
+        for script in ("1_up.sh", "2_recover_demo_state.sh", "3_run_reverse_etl_demo.sh", "3_rebuild_reverse_etl.sh"):
             shutil.copy(ROOT / "bin" / script, work / "bin" / script)
         # Without this a copy that cannot run its tests would make every mutation look caught.
         for target in sorted({m.tests for m in chosen}):
