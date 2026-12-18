@@ -69,6 +69,20 @@ def test_dagster_image_hash_covers_baked_runtime_configuration():
     assert "git hash-object uv.lock Dockerfile.dagster dagster.yaml docker-entrypoint-dagster.sh" in script
 
 
+def test_fresh_postgres_boots_recreate_the_dagster_database():
+    """Found live 2026-12-18 (the first post-migration start): 6_down wipes the
+    postgres-0 volume, so a fresh start recreated the container WITHOUT the
+    `dagster` database and the webserver retried forever on "database dagster
+    does not exist". The postgres image runs /docker-entrypoint-initdb.d/* only
+    on an empty data dir — exactly the wipe-on-reset cadence — so the compose
+    must mount the init script that creates the database."""
+    sql = (Path(__file__).parent.parent / "docker" / "postgres-init" / "01-dagster-db.sql").read_text()
+    assert "CREATE DATABASE dagster;" in sql
+    compose = (Path(__file__).parent.parent / "docker-compose.yml").read_text()
+    postgres_block = compose[compose.index("  postgres-0:") : compose.index("  lakekeeper-db:") :]
+    assert "postgres-init:/docker-entrypoint-initdb.d" in postgres_block
+
+
 def test_dagster_instance_storage_is_the_dedicated_postgres_database():
     """The 2026-12-18 migration: SQLite's single-writer lock stalled parallel
     rebuilds and UI polling ("Commit failed due to a concurrent update"). The

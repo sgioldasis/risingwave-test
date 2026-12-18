@@ -1257,6 +1257,15 @@ history with the stack — the same wipe-on-reset the SQLite volume had,
 now explicit in the docs. The `dagster-storage` volume survives for
 compute logs only.
 
+One live gap closed the same hour: the first post-migration start recreated
+the postgres-0 container **with a fresh volume** (6_down had wiped it), so the
+hand-created `dagster` database vanished and the webserver retried forever on
+`database "dagster" does not exist`. The fix is declarative and
+self-healing: a `docker/postgres-init/01-dagster-db.sql` mounted at the
+postgres image's `/docker-entrypoint-initdb.d` — init scripts run only on an
+empty data dir, which is exactly the wipe-on-reset cadence, so every fresh
+boot recreates the database without touching volume-preserving starts.
+
 ---
 
 ## 14. Alternatives considered and rejected

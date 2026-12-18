@@ -366,6 +366,14 @@ services:
       # PG18+ images store data in major-version subdirs (e.g. /var/lib/postgresql/18)
       # and refuse a legacy mount at /var/lib/postgresql/data — mount the parent.
       - "postgres-0:/var/lib/postgresql"
+      # Dagster instance storage lives in the `dagster` database here (dagster.yaml
+      # storage.postgres env-fed URL). 6_down wipes this volume, so every fresh
+      # boot must recreate the database — the postgres image runs
+      # /docker-entrypoint-initdb.d/* only on an empty data dir, which is
+      # exactly the wipe-on-reset cadence (found live 2026-12-18: the first
+      # post-migration start recreated postgres-0 empty and the webserver
+      # retried forever on "database dagster does not exist").
+      - "./docker/postgres-init:/docker-entrypoint-initdb.d:ro"
     deploy:
       resources:
         limits:
