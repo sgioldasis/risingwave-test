@@ -1216,6 +1216,16 @@ shape over a real DuckDB execution with a faked loader, the
 missing-profile activation hint, the rejected-credential message); the
 live call answers 33 rows in ~1.5s.
 
+The 100k-row bulk-insert demo then caught the one call site the sharing-field
+threading had missed: the demo server's `_target_row_count` built
+`risingwave_target_config()` without the sharing fields, and the config's own
+validation (the sharing engine requires them) raised — while RisingWave held all
+110,003 rows. The UI masked it twice over: the counts code surfaces only the
+exception *type* (a bare "ValueError" / "rows unavailable"), and the run's
+delivery check reports "RW unknown" on the same path. Fixed with the fields
+passed like every other call site, plus a regression test that fails on the old
+code and pins the exact count SQL.
+
 ---
 
 ## 14. Alternatives considered and rejected

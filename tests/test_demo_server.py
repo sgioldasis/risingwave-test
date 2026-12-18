@@ -672,3 +672,36 @@ class TestShareCheck:
         monkeypatch.setattr(delta_sharing, "load_as_arrow", reject)
         result = server.check_share("avro")
         assert "fresh profile" in result["error"]
+
+
+def test_the_delta_syncs_rw_count_builds_the_target_config_with_sharing_fields():
+    """Found live 2026-12-18 (RW 'rows unavailable' after a 100k bulk insert):
+    _target_row_count built risingwave_target_config WITHOUT the sharing
+    fields, and the config's own validation (delta_sharing requires them)
+    raised — the counts code surfaces only the exception type, so the UI
+    showed a bare 'ValueError' while RisingWave actually held every row."""
+    cfg = server._demo_sync_config("delta")
+    assert cfg.read_engine == "delta_sharing"
+    calls = {}
+
+    class FakeConn:
+        closed = False
+
+        def close(self):
+            self.closed = True
+
+    def fake_rows(conn, sql):
+        calls["sql"] = sql
+        return [(110003,)]
+
+    orig_connect = server.psycopg2.connect
+    server.psycopg2.connect = lambda **kwargs: calls.setdefault("conn", FakeConn())
+    orig_rows = server._rows
+    server._rows = fake_rows
+    try:
+        assert server._target_row_count(cfg, "risingwave") == 110003
+    finally:
+        server.psycopg2.connect = orig_connect
+        server._rows = orig_rows
+    assert calls["sql"] == "SELECT COUNT(*) FROM reverse_etl_delta_target"
+    assert calls["conn"].closed

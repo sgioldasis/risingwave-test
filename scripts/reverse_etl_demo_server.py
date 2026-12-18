@@ -715,7 +715,9 @@ def _target_row_count(cfg, target: str) -> int:
         from orchestration.assets.reverse_etl_config import risingwave_target_config
 
         rw_cfg = risingwave_target_config(
-            cfg.targets_config(), source_fqn=cfg.source_fqn, read_engine=cfg.read_engine
+            cfg.targets_config(), source_fqn=cfg.source_fqn, read_engine=cfg.read_engine,
+            sharing_profile=getattr(cfg, "sharing_profile", ""),
+            sharing_share=getattr(cfg, "sharing_share", ""),
         )
         table = rw_cfg.risingwave_table
         conn = psycopg2.connect(

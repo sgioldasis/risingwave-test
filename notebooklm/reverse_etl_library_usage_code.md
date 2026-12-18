@@ -98,7 +98,7 @@ orchestration/defs/reverse_etl_{avro,cdf,company,delta,orders}/defs.yaml
 
 | # | Source file | Lines | SHA-256 (first 12) |
 |---:|---|---:|---|
-| 47 | `scripts/reverse_etl_demo_server.py` | 1525 | `6a86dab28adc` |
+| 47 | `scripts/reverse_etl_demo_server.py` | 1527 | `9379522254de` |
 | 48 | `bin/3_run_reverse_etl_demo.sh` | 181 | `68b39445f9b1` |
 | 49 | `bin/2_recover_demo_state.sh` | 591 | `d41392d674a8` |
 | 50 | `bin/3_rebuild_reverse_etl.sh` | 106 | `e0c9fbca1250` |
@@ -12480,7 +12480,7 @@ The UI and shell entry points, warm interactive launch path, container runtime c
 
 ### 47. `scripts/reverse_etl_demo_server.py`
 
-**Lines:** 1525 · **SHA-256:** `6a86dab28adc`
+**Lines:** 1527 · **SHA-256:** `9379522254de`
 
 ````python
 """Helper for the reverse-ETL animation (docs/poc/reverse_etl_data_flow.html) and the
@@ -13200,7 +13200,9 @@ def _target_row_count(cfg, target: str) -> int:
         from orchestration.assets.reverse_etl_config import risingwave_target_config
 
         rw_cfg = risingwave_target_config(
-            cfg.targets_config(), source_fqn=cfg.source_fqn, read_engine=cfg.read_engine
+            cfg.targets_config(), source_fqn=cfg.source_fqn, read_engine=cfg.read_engine,
+            sharing_profile=getattr(cfg, "sharing_profile", ""),
+            sharing_share=getattr(cfg, "sharing_share", ""),
         )
         table = rw_cfg.risingwave_table
         conn = psycopg2.connect(
