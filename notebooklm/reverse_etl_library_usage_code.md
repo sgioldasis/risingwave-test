@@ -11942,7 +11942,7 @@ The UI and shell entry points, warm interactive launch path, container runtime c
 
 ### 46. `scripts/reverse_etl_demo_server.py`
 
-**Lines:** 1461 · **SHA-256:** `14d751ece856`
+**Lines:** 1461 · **SHA-256:** `999c70fd7010`
 
 ````python
 """Helper for the reverse-ETL animation (docs/poc/reverse_etl_data_flow.html) and the
@@ -13167,7 +13167,7 @@ def check_federation(sync: str) -> dict:
             "detail_source": detail_table,
             "rows": rows,
             "tables": tables,
-            "plain_delta": "reverse_etl_delta_source is the plain-Delta vended-credential trial (the sync reads it with delta-rs over a per-run vended SAS) -- it does not appear in this catalog",
+            "plain_delta": "reverse_etl_delta_source is the plain-Delta vended-credential trial (the sync reads it with delta-rs over a per-run vended SAS) -- it does not appear in this Iceberg catalog",
             "plan_scanned": next((n for n in ("IcebergScanNode", "DeltaLakeScanNode") if n in plan), ""),
             "latest": latest,
             "columns": columns,

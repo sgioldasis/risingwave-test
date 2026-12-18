@@ -930,7 +930,9 @@ of the proven size. The reset flow clears the table when the demo is done.
   reads; avro/cdf/orders/company: UniForm Delta), and 3D launch errors surface the helper's message
   instead of the bare status text. The Flight, DuckDB, and federation checks dropped their stale
   delta-only sync gates — all three read the avro sibling source (federation counts every UC source,
-  with the delta source's "not in the catalog" row as its documented steady state) and the cards name
+  with the delta source's "not in the Iceberg catalog" row as its documented steady state — the cards
+  say Iceberg catalog, not just catalog, because the source exists in UC and simply has no UniForm
+  face to serve) and the cards name
   it. The stale rid-identity
   comments in the four demo `defs.yaml`
   files were corrected (rid retired 2026-12-12). Measured on the current `databricks_uc` path:

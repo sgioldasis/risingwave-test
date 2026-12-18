@@ -1840,7 +1840,7 @@ function formatFederation(d) {
   const other = Object.entries(d.tables || {});
   if (other.length) {
     subs.push({ text: "The same catalog serves every demo sync's source (rows through it):", strong: true });
-    subs.push({ text: other.map(([t, n]) => t + ": " + (n === null ? "not in the catalog" : fmtN(n))).join("\n"), mono: true });
+    subs.push({ text: other.map(([t, n]) => t + ": " + (n === null ? "not in the Iceberg catalog" : fmtN(n))).join("\n"), mono: true });
   }
   const cols = d.columns || [];
   if (cols.length) {
