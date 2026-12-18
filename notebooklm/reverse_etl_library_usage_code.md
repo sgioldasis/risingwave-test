@@ -97,7 +97,7 @@ orchestration/defs/reverse_etl_{avro,cdf,company,delta,orders}/defs.yaml
 
 | # | Source file | Lines | SHA-256 (first 12) |
 |---:|---|---:|---|
-| 46 | `scripts/reverse_etl_demo_server.py` | 1462 | `7a6433bdf26a` |
+| 46 | `scripts/reverse_etl_demo_server.py` | 1461 | `7a6433bdf26a` |
 | 47 | `bin/3_run_reverse_etl_demo.sh` | 159 | `2ba46c820074` |
 | 48 | `bin/2_recover_demo_state.sh` | 571 | `c5f26ca9e65d` |
 | 49 | `bin/3_rebuild_reverse_etl.sh` | 106 | `e0c9fbca1250` |
@@ -11942,7 +11942,7 @@ The UI and shell entry points, warm interactive launch path, container runtime c
 
 ### 46. `scripts/reverse_etl_demo_server.py`
 
-**Lines:** 1462 · **SHA-256:** `af9f4d204150`
+**Lines:** 1461 · **SHA-256:** `14d751ece856`
 
 ````python
 """Helper for the reverse-ETL animation (docs/poc/reverse_etl_data_flow.html) and the
@@ -11960,7 +11960,7 @@ localhost only.
   GET  /api/yaml/<sync>      exact defs.yaml for the selected sync
   GET  /api/check/<sync>/delivery/<target>   independent target delivery evidence
   GET  /api/check/<sync>/readers | postgres | starrocks   (CDF syncs; StarRocks MV demo = delta only)
-  GET  /api/check/<sync>/federation   (delta only: StarRocks reading the source in place)
+  GET  /api/check/<sync>/federation   StarRocks reading the sources in place
   GET  /api/check/<sync>/flight       Arrow Flight SQL vs MySQL benchmark
   GET  /api/check/<sync>/duckdb       DuckDB over Flight, zero-copy Arrow
   GET  /api/check/jobotron/topics|postgres?market=<m>   (the instance's topic / mirror)
@@ -13084,9 +13084,8 @@ def check_federation(sync: str) -> dict:
     trial (the sync reads it with delta-rs over a per-run vended SAS — zero
     DBU, no storage identity), so it no longer appears in the databricks_uc
     catalog: the detail queries here run on the avro source, a UniForm
-    sibling. Delta sync only — the card reads that story."""
-    if sync != "delta":
-        return {"error": f"no federation for sync '{sync}' — only the delta source is wired"}
+    sibling. The sync argument is accepted for check-card symmetry; the check
+    reads every UC source regardless."""
     try:
         import pymysql
 

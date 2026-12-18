@@ -13,7 +13,7 @@ localhost only.
   GET  /api/yaml/<sync>      exact defs.yaml for the selected sync
   GET  /api/check/<sync>/delivery/<target>   independent target delivery evidence
   GET  /api/check/<sync>/readers | postgres | starrocks   (CDF syncs; StarRocks MV demo = delta only)
-  GET  /api/check/<sync>/federation   (delta only: StarRocks reading the source in place)
+  GET  /api/check/<sync>/federation   StarRocks reading the sources in place
   GET  /api/check/<sync>/flight       Arrow Flight SQL vs MySQL benchmark
   GET  /api/check/<sync>/duckdb       DuckDB over Flight, zero-copy Arrow
   GET  /api/check/jobotron/topics|postgres?market=<m>   (the instance's topic / mirror)
@@ -1137,9 +1137,8 @@ def check_federation(sync: str) -> dict:
     trial (the sync reads it with delta-rs over a per-run vended SAS — zero
     DBU, no storage identity), so it no longer appears in the databricks_uc
     catalog: the detail queries here run on the avro source, a UniForm
-    sibling. Delta sync only — the card reads that story."""
-    if sync != "delta":
-        return {"error": f"no federation for sync '{sync}' — only the delta source is wired"}
+    sibling. The sync argument is accepted for check-card symmetry; the check
+    reads every UC source regardless."""
     try:
         import pymysql
 

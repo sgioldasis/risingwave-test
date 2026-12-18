@@ -1241,8 +1241,10 @@ of the proven size. The reset flow clears the table when the demo is done.
   cannot write (integer would truncate the decimal silently) instead of emitting broken SQL. The UI
   option reads "bulk insert rows", the 3D source label is per-sync (delta: plain Delta with vended
   reads; avro/cdf/orders/company: UniForm Delta), and 3D launch errors surface the helper's message
-  instead of the bare status text. The Flight and DuckDB checks dropped their stale delta-only sync
-  gates — both demos read the avro sibling source and the cards name it. The stale rid-identity
+  instead of the bare status text. The Flight, DuckDB, and federation checks dropped their stale
+  delta-only sync gates — all three read the avro sibling source (federation counts every UC source,
+  with the delta source's "not in the catalog" row as its documented steady state) and the cards name
+  it. The stale rid-identity
   comments in the four demo `defs.yaml`
   files were corrected (rid retired 2026-12-12). Measured on the current `databricks_uc` path:
   a 1M-row pull runs 3.10s over MySQL vs 0.70s over Flight (~4.4x; point lookups stay ~2.5x slower
