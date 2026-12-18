@@ -172,9 +172,12 @@
     background: var(--card); border: 1px solid var(--card-border); border-radius: 12px; padding: 14px 16px;
     backdrop-filter: blur(6px); display: none; }
   #info-head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
-  #info-body { max-height: 28vh; overflow-y: auto; scrollbar-width: thin; }
-  #info.tall { top: 58px; bottom: 12px; }
-  #info.tall #info-body { max-height: calc(100vh - 128px); overflow: auto; }
+  /* every card sizes to its content: bottom-anchored, growing upward, capped
+     near the full viewport (a fixed element with both top and bottom would
+     stretch to fill regardless of content — a 2-row card rendered
+     full-height, seen live 2026-12-18 — and the old 28vh cap scrolled
+     medium-length cards like DuckDB over Flight for no reason). */
+  #info-body { max-height: calc(100vh - 128px); overflow-y: auto; scrollbar-width: thin; }
   #info h2 { font-size: 14px; margin: 0 0 6px; }
   #info .num { color: var(--active); font-family: ui-monospace, Menlo, monospace; margin-right: 6px; }
   #info p { font-size: 12.5px; color: var(--text); margin: 0; }
@@ -1917,7 +1920,7 @@ function formatShare(d) {
   return card("DuckDB reads the Delta Sharing share — zero DBU analytics:", subs, true);
 }
 
-$("act-share").onclick = () => inspect($("act-share"), "/api/check/" + SYNC + "/share", null, formatShare);
+$("act-share").onclick = () => inspect($("act-share"), "/api/check/" + SYNC + "/share", null, formatShare, { tall: true });
 
 
 // the sync selector: the demo server's sync list (same entries the 2D page offers)

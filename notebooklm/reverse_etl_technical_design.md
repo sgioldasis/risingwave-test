@@ -1231,10 +1231,17 @@ demo server parses the recipient profile's `expirationTime` best-effort
 and surfaces it in `/api/ping` (the helper pill shows a permanent
 "share token 29d" countdown), the share card, and the startup script's
 log line, so the 2027-01-17 rotation never sneaks up — and the
-**sync-aware share card**: the DuckDB-over-share card now reads the
-selected sync's own source with per-shape queries (`_SHARE_SPECS`: the
-demo trio's id/value/updated_at vs the company source's capitalized
-schema), labeled as the same path the sync engine reads.
+**sync-aware share card**: the DuckDB-over-share card reads the selected
+sync's own source, labeled as the same path the sync engine reads. Its
+queries **discover the table's schema from the Arrow types** (first integer
+column keys, first string column buckets, first timestamp as the time cut,
+each optional) — the shipped per-sync spec table lasted an hour: the delta
+source's string column is `description`, not `value`, and the card 400'd on
+the live click (BinderException). The time cut renders as deterministic UTC
+(DuckDB's str() shows the host's local offset). The 3D cards are also
+content-sized now — bottom-anchored, growing upward, capped near the
+viewport; the old 28vh cap scrolled medium cards for no reason, and the
+first tall fix (pinning top AND bottom) made a 2-row card full-height.
 
 ### 13.7 Dagster storage on Postgres (2026-12-18)
 

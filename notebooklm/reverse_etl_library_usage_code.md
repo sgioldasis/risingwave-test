@@ -98,7 +98,7 @@ orchestration/defs/reverse_etl_{avro,cdf,company,delta,orders}/defs.yaml
 
 | # | Source file | Lines | SHA-256 (first 12) |
 |---:|---|---:|---|
-| 47 | `scripts/reverse_etl_demo_server.py` | 1565 | `3133cd0ffefd` |
+| 47 | `scripts/reverse_etl_demo_server.py` | 1572 | `4d2bb0101084` |
 | 48 | `bin/3_run_reverse_etl_demo.sh` | 197 | `025185d487b8` |
 | 49 | `bin/2_recover_demo_state.sh` | 591 | `d41392d674a8` |
 | 50 | `bin/3_rebuild_reverse_etl.sh` | 106 | `e0c9fbca1250` |
@@ -155,7 +155,7 @@ orchestration/defs/reverse_etl_{avro,cdf,company,delta,orders}/defs.yaml
 | 96 | `tests/test_notebook_parity.py` | 176 | `c60d9d416dae` |
 | 97 | `tests/test_properties.py` | 223 | `e3c9c315fbed` |
 | 98 | `tests/test_reverse_etl_consumer.py` | 166 | `8beab135f00f` |
-| 99 | `tests/test_reverse_etl_definitions.py` | 132 | `685452de8c20` |
+| 99 | `tests/test_reverse_etl_definitions.py` | 146 | `95f9a33e5f2d` |
 | 100 | `tests/test_reverse_etl_warm_worker.py` | 397 | `06ab7876fd0c` |
 | 101 | `tests/test_risingwave_setup.py` | 429 | `d3e80be7b4cd` |
 | 102 | `tests/test_types.py` | 227 | `26d0e43f2a09` |
@@ -12481,7 +12481,7 @@ The UI and shell entry points, warm interactive launch path, container runtime c
 
 ### 47. `scripts/reverse_etl_demo_server.py`
 
-**Lines:** 1565 · **SHA-256:** `3133cd0ffefd`
+**Lines:** 1572 · **SHA-256:** `4d2bb0101084`
 
 ````python
 """Helper for the reverse-ETL animation (docs/poc/reverse_etl_data_flow.html) and the
@@ -13793,16 +13793,6 @@ def check_duckdb(sync: str) -> dict:
         return {"error": f"{type(e).__name__}: {e}"}
 
 
-_SHARE_SPECS: dict = {
-    # The card's DuckDB queries follow the selected sync's source shape: the
-    # demo trio (avro/cdf/orders/delta) carries id/value/updated_at, the
-    # changeless company source has its own capitalized schema and no
-    # updated_at column.
-    "company": {"key": "Company_ID", "makeup": "Company_Brand", "time": None},
-}
-_DEFAULT_SHARE_SPEC = {"key": "id", "makeup": "value", "time": "updated_at"}
-
-
 def _share_token_expiry() -> dict:
     """The recipient profile's expirationTime as a visibility dict, for the
     helper pill and the share card — best-effort, never an error (an absent
@@ -13820,33 +13810,49 @@ def _share_token_expiry() -> dict:
         return {}
 
 
-def _share_duckdb_report(load_arrow, table_uri: str, profile: str, spec: dict) -> dict:
+def _share_duckdb_report(load_arrow, table_uri: str, profile: str) -> dict:
     """The share check's core, split out for service-free tests: one
     load_as_arrow call over the share, then DuckDB SQL over the zero-copy
     Arrow table — no StarRocks, no warehouse, no storage identity. The
-    queries follow the sync's source shape (`spec`)."""
+    queries follow the table's ACTUAL schema, discovered from the Arrow
+    types (found live 2026-12-18: the delta source's string column is
+    `description`, not `value` — a hardcoded per-sync spec broke the moment
+    a source shape differed)."""
     import duckdb
+    import pyarrow as pa
 
     t0 = time.perf_counter()
     arrow = load_arrow(table_uri)
     seconds = round(time.perf_counter() - t0, 2)
+    key = next((f'"{f.name}"' for f in arrow.schema if pa.types.is_integer(f.type)), None)
+    makeup = next(
+        (f'"{f.name}"' for f in arrow.schema if pa.types.is_string(f.type) or pa.types.is_large_string(f.type)),
+        None,
+    )
+    time_col = next((f'"{f.name}"' for f in arrow.schema if pa.types.is_timestamp(f.type)), None)
     ddb = duckdb.connect()
     ddb.register("share_src", arrow)
-    bucket = f"COALESCE(NULLIF(TRIM({spec['makeup']}), ''), '(none)')"
-    makeup = ddb.sql(
-        f"SELECT {bucket} AS bucket, COUNT(*) AS rows FROM share_src "
-        "GROUP BY 1 ORDER BY rows DESC, bucket"
-    )
-    if spec["time"]:
+    makeup_result = None
+    if makeup:
+        bucket = f"COALESCE(NULLIF(TRIM({makeup}), ''), '(none)')"
+        makeup_result = ddb.sql(
+            f"SELECT {bucket} AS bucket, COUNT(*) AS rows FROM share_src "
+            "GROUP BY 1 ORDER BY rows DESC, bucket"
+        )
+    if time_col:
+        # deterministic UTC rendering — DuckDB str() of a timestamptz shows the
+        # host's local offset, which would flip with the machine's timezone
         stats = ddb.sql(
-            f"SELECT COUNT(*) AS rows, COUNT(DISTINCT {spec['key']}) AS distinct_ids, "
-            f"MIN({spec['time']}) AS first_updated, MAX({spec['time']}) AS last_updated "
+            f"SELECT COUNT(*) AS rows, COUNT(DISTINCT {key}) AS distinct_ids, "
+            f"strftime(MIN({time_col}) AT TIME ZONE 'UTC', '%Y-%m-%dT%H:%M:%SZ') AS first_updated, "
+            f"strftime(MAX({time_col}) AT TIME ZONE 'UTC', '%Y-%m-%dT%H:%M:%SZ') AS last_updated "
             "FROM share_src"
         )
     else:
         stats = ddb.sql(
-            f"SELECT COUNT(*) AS rows, COUNT(DISTINCT {spec['key']}) AS distinct_ids, "
-            f"COUNT(DISTINCT {spec['makeup']}) AS distinct_buckets FROM share_src"
+            f"SELECT COUNT(*) AS rows, COUNT(DISTINCT {key}) AS distinct_ids"
+            + (f", COUNT(DISTINCT {makeup}) AS distinct_buckets" if makeup else "")
+            + " FROM share_src"
         )
     return {
         "table": table_uri.rsplit(".", 1)[-1],
@@ -13854,7 +13860,9 @@ def _share_duckdb_report(load_arrow, table_uri: str, profile: str, spec: dict) -
         "mib": round(arrow.nbytes / 1024 / 1024, 2),
         "seconds": seconds,
         "profile": profile,
-        "makeup": {"columns": makeup.columns, "rows": [[str(v) for v in r] for r in makeup.fetchall()]},
+        "makeup": {"columns": makeup_result.columns, "rows": [[str(v) for v in r] for r in makeup_result.fetchall()]}
+        if makeup_result
+        else {"columns": [], "rows": []},
         "stats": {"columns": stats.columns, "rows": [[str(v) for v in r] for r in stats.fetchall()]},
     }
 
@@ -13864,8 +13872,8 @@ def check_share(sync: str) -> dict:
     server's host venv already has delta-sharing + duckdb, and the recipient
     profile under ~/.databricks/shares is the only credential involved — no
     StarRocks, no warehouse, zero DBU. The card reads the SELECTED sync's
-    source (queries follow the sync's shape via _SHARE_SPECS) and reports
-    the profile's token expiry. funnel_summary_historical is deliberately
+    source (queries discover the table's schema from the Arrow types) and
+    reports the profile's token expiry. funnel_summary_historical is deliberately
     not probed: its typewidening table feature 400s on both sharing read
     formats — its Iceberg face serves it instead (the StarRocks/federation
     cards read it through databricks_share)."""
@@ -13880,9 +13888,8 @@ def check_share(sync: str) -> dict:
     if not Path(profile).is_file():
         return {"error": f"sharing profile not found at {profile} — download it from the recipient's activation link"}
     table_uri = f"{profile}#open_sharing_test.sr_poc_vented_test2.reverse_etl_{sync}_source"
-    spec = _SHARE_SPECS.get(sync, _DEFAULT_SHARE_SPEC)
     try:
-        report = _share_duckdb_report(load_as_arrow, table_uri, profile, spec)
+        report = _share_duckdb_report(load_as_arrow, table_uri, profile)
         report.update(_share_token_expiry())
         return report
     except Exception as e:
@@ -27045,7 +27052,7 @@ class TestTheJob:
 
 ### 99. `tests/test_reverse_etl_definitions.py`
 
-**Lines:** 132 · **SHA-256:** `685452de8c20`
+**Lines:** 146 · **SHA-256:** `95f9a33e5f2d`
 
 ````python
 """The lean code location contains every job used by the reverse-ETL demo."""
@@ -27117,6 +27124,20 @@ def test_lean_entrypoint_supervises_the_warm_worker_process_group():
 def test_dagster_image_hash_covers_baked_runtime_configuration():
     script = (Path(__file__).parent.parent / "bin" / "1_up.sh").read_text()
     assert "git hash-object uv.lock Dockerfile.dagster dagster.yaml docker-entrypoint-dagster.sh" in script
+
+
+def test_fresh_postgres_boots_recreate_the_dagster_database():
+    """Found live 2026-12-18 (the first post-migration start): 6_down wipes the
+    postgres-0 volume, so a fresh start recreated the container WITHOUT the
+    `dagster` database and the webserver retried forever on "database dagster
+    does not exist". The postgres image runs /docker-entrypoint-initdb.d/* only
+    on an empty data dir — exactly the wipe-on-reset cadence — so the compose
+    must mount the init script that creates the database."""
+    sql = (Path(__file__).parent.parent / "docker" / "postgres-init" / "01-dagster-db.sql").read_text()
+    assert "CREATE DATABASE dagster;" in sql
+    compose = (Path(__file__).parent.parent / "docker-compose.yml").read_text()
+    postgres_block = compose[compose.index("  postgres-0:") : compose.index("  lakekeeper-db:") :]
+    assert "postgres-init:/docker-entrypoint-initdb.d" in postgres_block
 
 
 def test_dagster_instance_storage_is_the_dedicated_postgres_database():

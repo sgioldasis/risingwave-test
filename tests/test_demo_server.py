@@ -13,6 +13,7 @@ Run from the repo root:  .venv/bin/python -m pytest
 import copy
 import json
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -639,16 +640,15 @@ class TestShareCheck:
             "Company_Brand": pa.array(["BTN", "BTN", "EUR"]),
             "Company_CountryCode": pa.array(["GR", "DE", "GR"]),
         })
-        spec = server._SHARE_SPECS["company"]
         report = server._share_duckdb_report(
             lambda uri: table,
             f"{tmp_path}/p.share#open_sharing_test.s.reverse_etl_company_source",
             f"{tmp_path}/p.share",
-            spec,
         )
         assert report["rows"] == 3
         assert report["table"] == "reverse_etl_company_source"
         assert report["profile"] == f"{tmp_path}/p.share"
+        # discovery: the integer column keys, the first string column buckets
         assert report["makeup"]["columns"] == ["bucket", "rows"]
         assert report["makeup"]["rows"] == [["BTN", "2"], ["EUR", "1"]]
         assert report["stats"]["columns"] == ["rows", "distinct_ids", "distinct_buckets"]
@@ -658,22 +658,42 @@ class TestShareCheck:
     def test_the_trio_syncs_get_the_generic_shape_and_the_time_cut(self, tmp_path):
         import pyarrow as pa
 
+        ts = pa.timestamp("us", tz="UTC")
         table = pa.table({
             "id": pa.array([1, 2, 3, 4], pa.int64()),
             "value": pa.array(["a", "a", "b", None]),
-            "updated_at": pa.array(["2026-12-18 09:00:00", "2026-12-18 09:00:01", "2026-12-18 09:00:02", "2026-12-18 09:00:03"]),
+            "updated_at": pa.array([datetime(2026, 12, 18, 9, 0, i, tzinfo=timezone.utc) for i in range(4)], ts),
         })
         report = server._share_duckdb_report(
             lambda uri: table,
             f"{tmp_path}/p.share#open_sharing_test.s.reverse_etl_avro_source",
             f"{tmp_path}/p.share",
-            server._DEFAULT_SHARE_SPEC,
         )
         assert report["table"] == "reverse_etl_avro_source"
         # None buckets as '(none)'; '(none)' sorts before 'b' in ASCII.
         assert report["makeup"]["rows"] == [["a", "2"], ["(none)", "1"], ["b", "1"]]
         assert report["stats"]["columns"] == ["rows", "distinct_ids", "first_updated", "last_updated"]
-        assert report["stats"]["rows"][0] == ["4", "4", "2026-12-18 09:00:00", "2026-12-18 09:00:03"]
+        assert report["stats"]["rows"][0] == ["4", "4", "2026-12-18T09:00:00Z", "2026-12-18T09:00:03Z"]
+
+    def test_the_delta_source_shape_discovers_its_own_columns(self, tmp_path):
+        """The live break: the delta source's string column is `description`,
+        not `value` — the discovered schema must follow the table, not a
+        per-sync assumption."""
+        import pyarrow as pa
+
+        ts = pa.timestamp("us", tz="UTC")
+        table = pa.table({
+            "id": pa.array([1, 2], pa.int64()),
+            "description": pa.array(["alpha", "beta"]),
+            "updated_at": pa.array([datetime(2026, 12, 18, 9, 0, i, tzinfo=timezone.utc) for i in range(2)], ts),
+        })
+        report = server._share_duckdb_report(
+            lambda uri: table,
+            f"{tmp_path}/p.share#open_sharing_test.s.reverse_etl_delta_source",
+            f"{tmp_path}/p.share",
+        )
+        assert report["makeup"]["rows"] == [["alpha", "1"], ["beta", "1"]]
+        assert report["stats"]["rows"][0] == ["2", "2", "2026-12-18T09:00:00Z", "2026-12-18T09:00:01Z"]
 
     def test_check_share_targets_the_selected_syncs_source_and_carries_the_expiry(self, monkeypatch, tmp_path):
         import delta_sharing
