@@ -969,6 +969,11 @@ services:
       - PYTHONPATH=/workspace
       - DAGSTER_CODE_LOCATION=${DAGSTER_CODE_LOCATION:-orchestration.definitions}
       - REVERSE_ETL_WARM_ENABLED=${REVERSE_ETL_WARM_ENABLED:-1}
+      # Dagster instance storage (dagster.yaml storage.postgres_url env ref):
+      # the postgres-0 container's dedicated `dagster` database — replaces the
+      # SQLite volume, whose single-writer lock stalled parallel rebuilds and
+      # UI polling. Trust auth, same shape as RisingWave's metadata URL.
+      - DAGSTER_PG_URL=postgresql://postgres@postgres-0:5432/dagster
       # CDF read chunking (see reverse_etl_cdf_setup._CDF_CHUNK_VERSIONS): how
       # many Delta commits one read→produce round holds in the driver. Lower it
       # when bulk-loading big commits (10 x 100k-row commits wants 1); the
@@ -1034,6 +1039,8 @@ services:
     depends_on:
       frontend-node-0:
         condition: service_healthy
+      postgres-0:
+        condition: service_healthy
     networks:
       - iceberg_net
     extra_hosts:
@@ -1065,6 +1072,11 @@ services:
       - PYTHONPATH=/workspace
       - DAGSTER_CODE_LOCATION=${DAGSTER_CODE_LOCATION:-orchestration.definitions}
       - REVERSE_ETL_WARM_ENABLED=${REVERSE_ETL_WARM_ENABLED:-1}
+      # Dagster instance storage (dagster.yaml storage.postgres_url env ref):
+      # the postgres-0 container's dedicated `dagster` database — replaces the
+      # SQLite volume, whose single-writer lock stalled parallel rebuilds and
+      # UI polling. Trust auth, same shape as RisingWave's metadata URL.
+      - DAGSTER_PG_URL=postgresql://postgres@postgres-0:5432/dagster
       # CDF read chunking (see reverse_etl_cdf_setup._CDF_CHUNK_VERSIONS): how
       # many Delta commits one read→produce round holds in the driver. Lower it
       # when bulk-loading big commits (10 x 100k-row commits wants 1); the
@@ -1122,6 +1134,8 @@ services:
       dagster-webserver:
         condition: service_healthy
       frontend-node-0:
+        condition: service_healthy
+      postgres-0:
         condition: service_healthy
     networks:
       - iceberg_net

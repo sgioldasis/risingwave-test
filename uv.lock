@@ -3,12 +3,12 @@ revision = 5
 requires-python = ">=3.14"
 resolution-markers = [
     "python_full_version >= '3.15' and platform_python_implementation != 'PyPy' and sys_platform == 'win32'",
+    "python_full_version >= '3.15' and platform_python_implementation != 'PyPy' and sys_platform == 'emscripten'",
+    "python_full_version >= '3.15' and platform_python_implementation != 'PyPy' and sys_platform != 'emscripten' and sys_platform != 'win32'",
     "python_full_version < '3.15' and platform_python_implementation != 'PyPy' and sys_platform == 'win32'",
     "platform_python_implementation == 'PyPy' and sys_platform == 'win32'",
-    "python_full_version >= '3.15' and platform_python_implementation != 'PyPy' and sys_platform == 'emscripten'",
     "python_full_version < '3.15' and platform_python_implementation != 'PyPy' and sys_platform == 'emscripten'",
     "platform_python_implementation == 'PyPy' and sys_platform == 'emscripten'",
-    "python_full_version >= '3.15' and platform_python_implementation != 'PyPy' and sys_platform != 'emscripten' and sys_platform != 'win32'",
     "python_full_version < '3.15' and platform_python_implementation != 'PyPy' and sys_platform != 'emscripten' and sys_platform != 'win32'",
     "platform_python_implementation == 'PyPy' and sys_platform != 'emscripten' and sys_platform != 'win32'",
 ]
@@ -1092,6 +1092,19 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/b9/05/d238f98e14c06a8f3a5929b82b98a0b00e26ffee983eb60bbd570dee8071/dagster_pipes-1.13.34.tar.gz", hash = "sha256:41f6ef121e2597430952927d9408b083054b032a54a2d99f3f6742bd16953d6a", size = 141058, upload-time = "2026-12-15T18:49:53.601Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/5b/7d/9f33fccb5ad741d8da83b42b8926ae3a0536911c83a0ab0d2794c6361801/dagster_pipes-1.13.34-py3-none-any.whl", hash = "sha256:1f1b3c95d2261e5103b8a05ecf4db8ad83060ae086334f3d0c17092d7a347262", size = 21185, upload-time = "2026-12-15T18:49:52.444Z" },
+]
+
+[[package]]
+name = "dagster-postgres"
+version = "0.29.34"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "dagster" },
+    { name = "psycopg2-binary" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/f3/e8/5b325764fd18cd2a121ef58c86e29f3bfb6699954735f8b469d91b6acc7f/dagster_postgres-0.29.34.tar.gz", hash = "sha256:9edf9b5297b20c9feb9b245f4052488f9358062bd2336d8250650a95f628abee", size = 396079, upload-time = "2026-12-15T18:56:54.712Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/13/0f/7f2a8ecc50198ec43e7c6f9233cd9a8f8fde0bd304781020eb14cbd79889/dagster_postgres-0.29.34-py3-none-any.whl", hash = "sha256:808845d7180e94891fafac038b79edaac18f53406a32a041b92810c7392e6deb", size = 25681, upload-time = "2026-12-15T18:56:53.12Z" },
 ]
 
 [[package]]
@@ -3941,6 +3954,7 @@ dependencies = [
     { name = "dagster-dbt" },
     { name = "dagster-dg-cli" },
     { name = "dagster-drt" },
+    { name = "dagster-postgres" },
     { name = "dagster-webserver" },
     { name = "dash" },
     { name = "dash-bootstrap-components" },
@@ -3998,6 +4012,7 @@ requires-dist = [
     { name = "dagster-dbt", specifier = ">=0.29.3" },
     { name = "dagster-dg-cli", specifier = ">=1.13.26" },
     { name = "dagster-drt", specifier = ">=0.5.0,<0.6" },
+    { name = "dagster-postgres", specifier = ">=0.13.3" },
     { name = "dagster-webserver", specifier = ">=1.13.3" },
     { name = "dash", specifier = ">=3.4.0" },
     { name = "dash-bootstrap-components", specifier = ">=1.4.0" },

@@ -1236,6 +1236,27 @@ selected sync's own source with per-shape queries (`_SHARE_SPECS`: the
 demo trio's id/value/updated_at vs the company source's capitalized
 schema), labeled as the same path the sync engine reads.
 
+### 13.7 Dagster storage on Postgres (2026-12-18)
+
+The decided SQLite→Postgres migration shipped the same day: the Dagster
+instance storage is now the **`dagster` database inside the running
+`postgres-0` container** (which also holds RisingWave's `metadata` DB —
+separate databases, one instance). The trigger had been met: SQLite's
+single-writer lock stalled parallel rebuilds and UI polling with
+"Commit failed due to a concurrent update, retrying", and the demo's
+parallel-rebuild-plus-live-UI pattern is the norm. Three gotchas the
+migration surfaced, all recorded in the yaml comments and a regression
+test: the config nests the URL under `storage.postgres` (the flat
+`storage.postgres_url` is rejected), the image needed the
+`dagster-postgres` dependency (the webserver crashed with
+`Couldn't import module dagster_postgres` until it was added), and
+`dagster.yaml` is baked into the image, so yaml edits ride the standard
+input-hash rebuild. History policy: 6_down's devbox table-drop cannot
+touch the dagster DB; 6_down's postgres-0 *volume* wipe resets Dagster
+history with the stack — the same wipe-on-reset the SQLite volume had,
+now explicit in the docs. The `dagster-storage` volume survives for
+compute logs only.
+
 ---
 
 ## 14. Alternatives considered and rejected

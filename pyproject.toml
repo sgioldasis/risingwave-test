@@ -48,6 +48,7 @@ dependencies = [
     "dagster>=1.13.3",
     "dagster-dbt>=0.29.3",
     "dagster-dg-cli>=1.13.26",
+    "dagster-postgres>=0.29.34",
     "dagster-webserver>=1.13.3",
     "marimo>=0.10.0",
     # NOTE: Spark version is gated by the Iceberg runtime jar: Iceberg publishes

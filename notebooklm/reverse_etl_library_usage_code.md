@@ -37,7 +37,7 @@ orchestration/defs/reverse_etl_{avro,cdf,company,delta,orders}/defs.yaml
 
 | # | Source file | Lines | SHA-256 (first 12) |
 |---:|---|---:|---|
-| 1 | `pyproject.toml` | 150 | `769e82014d06` |
+| 1 | `pyproject.toml` | 151 | `db1c6f8cd6cb` |
 | 2 | `orchestration/defs/reverse_etl_avro/defs.yaml` | 78 | `4d8656762e62` |
 | 3 | `orchestration/defs/reverse_etl_cdf/defs.yaml` | 71 | `d69314d1e5a7` |
 | 4 | `orchestration/defs/reverse_etl_company/defs.yaml` | 46 | `f61ea632ce2a` |
@@ -104,7 +104,7 @@ orchestration/defs/reverse_etl_{avro,cdf,company,delta,orders}/defs.yaml
 | 50 | `bin/3_rebuild_reverse_etl.sh` | 106 | `e0c9fbca1250` |
 | 51 | `orchestration/reverse_etl_run_launcher.py` | 105 | `147ca8977248` |
 | 52 | `orchestration/reverse_etl_warm_worker.py` | 379 | `f97bab919bed` |
-| 53 | `dagster.yaml` | 25 | `384fb3ef272a` |
+| 53 | `dagster.yaml` | 34 | `1a5f3d420982` |
 | 54 | `docker-entrypoint-dagster.sh` | 101 | `594f0a9c22a8` |
 | 55 | `Dockerfile.dagster` | 126 | `6ecfc268e899` |
 | 56 | `notebooks/reverse_etl_cdf_to_kafka.py` | 484 | `cab3f605346e` |
@@ -155,7 +155,7 @@ orchestration/defs/reverse_etl_{avro,cdf,company,delta,orders}/defs.yaml
 | 96 | `tests/test_notebook_parity.py` | 176 | `c60d9d416dae` |
 | 97 | `tests/test_properties.py` | 223 | `e3c9c315fbed` |
 | 98 | `tests/test_reverse_etl_consumer.py` | 166 | `8beab135f00f` |
-| 99 | `tests/test_reverse_etl_definitions.py` | 111 | `dc4af52eec6d` |
+| 99 | `tests/test_reverse_etl_definitions.py` | 132 | `685452de8c20` |
 | 100 | `tests/test_reverse_etl_warm_worker.py` | 397 | `06ab7876fd0c` |
 | 101 | `tests/test_risingwave_setup.py` | 429 | `d3e80be7b4cd` |
 | 102 | `tests/test_types.py` | 227 | `26d0e43f2a09` |
@@ -170,7 +170,7 @@ Execution begins here: the five demo YAML instances, the lean Definitions entry 
 
 ### 1. `pyproject.toml`
 
-**Lines:** 150 · **SHA-256:** `769e82014d06`
+**Lines:** 151 · **SHA-256:** `db1c6f8cd6cb`
 
 ````toml
 [project]
@@ -223,6 +223,7 @@ dependencies = [
     "dagster>=1.13.3",
     "dagster-dbt>=0.29.3",
     "dagster-dg-cli>=1.13.26",
+    "dagster-postgres>=0.29.34",
     "dagster-webserver>=1.13.3",
     "marimo>=0.10.0",
     # NOTE: Spark version is gated by the Iceberg runtime jar: Iceberg publishes
@@ -15465,7 +15466,7 @@ if __name__ == "__main__":
 
 ### 53. `dagster.yaml`
 
-**Lines:** 25 · **SHA-256:** `384fb3ef272a`
+**Lines:** 34 · **SHA-256:** `1a5f3d420982`
 
 ````yaml
 # Dagster instance configuration
@@ -15482,10 +15483,19 @@ run_launcher:
   module: orchestration.reverse_etl_run_launcher
   class: ReverseEtlWarmRunLauncher
 
-# Local SQLite storage for runs and events
+# Storage in the postgres-0 container's dedicated `dagster` database (trust
+# auth — the same shape as RisingWave's metadata URL). Replaces the SQLite
+# volume, whose single-writer lock stalled parallel rebuilds and UI polling
+# with "Commit failed due to a concurrent update, retrying". Scoping notes:
+# 6_down's devbox table-drop cannot touch this database; 6_down's postgres-0
+# VOLUME wipe resets Dagster history with the stack — the same wipe-on-reset
+# the SQLite volume had (surfaced 2026-12-18; make it explicit if history
+# ever needs to survive downs — that means skipping the postgres-0 volume in
+# 6_down, which changes RisingWave's reset semantics).
 storage:
-  sqlite:
-    base_dir: ./dagster_storage
+  postgres:
+    postgres_url:
+      env: DAGSTER_PG_URL
 
 # Local compute logs
 compute_logs:
@@ -27035,7 +27045,7 @@ class TestTheJob:
 
 ### 99. `tests/test_reverse_etl_definitions.py`
 
-**Lines:** 111 · **SHA-256:** `dc4af52eec6d`
+**Lines:** 132 · **SHA-256:** `685452de8c20`
 
 ````python
 """The lean code location contains every job used by the reverse-ETL demo."""
@@ -27107,6 +27117,27 @@ def test_lean_entrypoint_supervises_the_warm_worker_process_group():
 def test_dagster_image_hash_covers_baked_runtime_configuration():
     script = (Path(__file__).parent.parent / "bin" / "1_up.sh").read_text()
     assert "git hash-object uv.lock Dockerfile.dagster dagster.yaml docker-entrypoint-dagster.sh" in script
+
+
+def test_dagster_instance_storage_is_the_dedicated_postgres_database():
+    """The 2026-12-18 migration: SQLite's single-writer lock stalled parallel
+    rebuilds and UI polling ("Commit failed due to a concurrent update"). The
+    storage block must point at the postgres-0 container's dedicated `dagster`
+    database via the env-fed URL, and both dagster services must carry the URL
+    and wait for postgres-0's health before booting against it. The devbox
+    table-drop in 6_down cannot touch this database; the postgres-0 VOLUME
+    wipe on 6_down resets history with the stack (the same wipe-on-reset the
+    SQLite volume had)."""
+    instance = (Path(__file__).parent.parent / "dagster.yaml").read_text()
+    assert "postgres:\n    postgres_url:\n      env: DAGSTER_PG_URL" in instance
+    assert "sqlite" not in instance
+    compose = (Path(__file__).parent.parent / "docker-compose.yml").read_text()
+    url = "DAGSTER_PG_URL=postgresql://postgres@postgres-0:5432/dagster"
+    assert compose.count(url) == 2  # webserver + daemon
+    daemon = compose[compose.index("  dagster-daemon:"):]
+    assert "postgres-0:\n        condition: service_healthy" in daemon
+    webserver = compose[compose.index("  dagster-webserver:") : compose.index("  dagster-daemon:") :]
+    assert "postgres-0:\n        condition: service_healthy" in webserver
 
 
 def test_dagster_image_precompiles_run_worker_bytecode():

@@ -12,10 +12,19 @@ run_launcher:
   module: orchestration.reverse_etl_run_launcher
   class: ReverseEtlWarmRunLauncher
 
-# Local SQLite storage for runs and events
+# Storage in the postgres-0 container's dedicated `dagster` database (trust
+# auth — the same shape as RisingWave's metadata URL). Replaces the SQLite
+# volume, whose single-writer lock stalled parallel rebuilds and UI polling
+# with "Commit failed due to a concurrent update, retrying". Scoping notes:
+# 6_down's devbox table-drop cannot touch this database; 6_down's postgres-0
+# VOLUME wipe resets Dagster history with the stack — the same wipe-on-reset
+# the SQLite volume had (surfaced 2026-12-18; make it explicit if history
+# ever needs to survive downs — that means skipping the postgres-0 volume in
+# 6_down, which changes RisingWave's reset semantics).
 storage:
-  sqlite:
-    base_dir: ./dagster_storage
+  postgres:
+    postgres_url:
+      env: DAGSTER_PG_URL
 
 # Local compute logs
 compute_logs:

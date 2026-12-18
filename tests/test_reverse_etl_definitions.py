@@ -69,6 +69,27 @@ def test_dagster_image_hash_covers_baked_runtime_configuration():
     assert "git hash-object uv.lock Dockerfile.dagster dagster.yaml docker-entrypoint-dagster.sh" in script
 
 
+def test_dagster_instance_storage_is_the_dedicated_postgres_database():
+    """The 2026-12-18 migration: SQLite's single-writer lock stalled parallel
+    rebuilds and UI polling ("Commit failed due to a concurrent update"). The
+    storage block must point at the postgres-0 container's dedicated `dagster`
+    database via the env-fed URL, and both dagster services must carry the URL
+    and wait for postgres-0's health before booting against it. The devbox
+    table-drop in 6_down cannot touch this database; the postgres-0 VOLUME
+    wipe on 6_down resets history with the stack (the same wipe-on-reset the
+    SQLite volume had)."""
+    instance = (Path(__file__).parent.parent / "dagster.yaml").read_text()
+    assert "postgres:\n    postgres_url:\n      env: DAGSTER_PG_URL" in instance
+    assert "sqlite" not in instance
+    compose = (Path(__file__).parent.parent / "docker-compose.yml").read_text()
+    url = "DAGSTER_PG_URL=postgresql://postgres@postgres-0:5432/dagster"
+    assert compose.count(url) == 2  # webserver + daemon
+    daemon = compose[compose.index("  dagster-daemon:"):]
+    assert "postgres-0:\n        condition: service_healthy" in daemon
+    webserver = compose[compose.index("  dagster-webserver:") : compose.index("  dagster-daemon:") :]
+    assert "postgres-0:\n        condition: service_healthy" in webserver
+
+
 def test_dagster_image_precompiles_run_worker_bytecode():
     dockerfile = (Path(__file__).parent.parent / "Dockerfile.dagster").read_text()
     compile_command = "/opt/dagster-venv/bin/python -m compileall -q -j 4"
