@@ -1,0 +1,531 @@
+"""The StarRocks demo UI server (scripts/starrocks_demo_ui_server.py):
+SQL shapes per feature, the rewrite-off session, action safety, cache
+behavior, and error classification — all against fakes, no services.
+
+There is no path-traversal test for /js/: the handler serves one exact,
+hard-coded filename, so no user input ever reaches a filesystem path.
+
+Run from the repo root:  .venv/bin/python -m pytest
+"""
+
+import json
+from datetime import datetime, timedelta, timezone
+from decimal import Decimal
+from types import SimpleNamespace
+
+import pytest
+
+from scripts import starrocks_demo_ui_server as server
+
+
+class FakeCursor:
+    def __init__(self, results, calls):
+        self.results = results
+        self.calls = calls
+        self.sql = None
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def execute(self, sql, *args, **kwargs):
+        self.sql = sql
+        self.calls.append(sql)
+        for pattern, behavior in self.results.items():
+            if pattern in sql:
+                if isinstance(behavior, Exception):
+                    raise behavior
+                cols, rows = behavior
+                self.description = [(c, None, None, None, None, None, None)
+                                    for c in cols]
+                self._rows = rows
+                return
+        raise AssertionError("no canned result for SQL: " + sql[:140])
+
+    def fetchall(self):
+        for pattern, behavior in self.results.items():
+            if pattern in self.sql and not isinstance(behavior, Exception):
+                return behavior[1]
+        return []
+
+
+class FakeConn:
+    def __init__(self, results, calls):
+        self.results = results
+        self.calls = calls
+
+    def cursor(self):
+        return FakeCursor(self.results, self.calls)
+
+    def close(self):
+        pass
+
+
+@pytest.fixture
+def fake_sr(monkeypatch):
+    """Route every _connect through a canned-results fake; record each call."""
+    connects: list = []
+    results: dict = {}
+    calls: list = []
+
+    def fake_connect(rewrite_off=False, read_timeout=None):
+        connects.append({"rewrite_off": rewrite_off,
+                         "read_timeout": read_timeout})
+        return FakeConn(results, calls)
+
+    monkeypatch.setattr(server, "_connect", fake_connect)
+    server._CACHE.clear()
+    return SimpleNamespace(connects=connects, results=results, calls=calls)
+
+
+def set_result(fake_sr, pattern, columns, rows):
+    fake_sr.results[pattern] = (columns, rows)
+
+
+def set_failure(fake_sr, pattern, exc):
+    fake_sr.results[pattern] = exc
+
+
+# ------------------------------------------------------------------ SQL shapes
+
+
+class TestSqlShapes:
+    def test_federated_serving_queries_the_view(self, fake_sr):
+        set_result(fake_sr, "dashboard_funnel_serving",
+                   ["day", "viewers", "carters", "purchasers"], [])
+        server._build_funnel_serving()
+        # both statements ran against the federated view: the daily rollup
+        # and the last-hour window series
+        assert "GROUP BY day ORDER BY day DESC LIMIT 30" in fake_sr.calls[0]
+        assert "INTERVAL 1 HOUR" in fake_sr.calls[1]
+        assert "dashboard_funnel_serving" in fake_sr.calls[1]
+
+    def test_federated_sql_mentions_both_catalogs(self):
+        # The page-1 statement is a view, so the federation lives in the
+        # view itself; what the test pins is that the REWRITE statement —
+        # the one place the UI runs raw cross-catalog SQL — names both.
+        assert "databricks_uc." in server.SQL_REWRITE_ROLLUP
+        assert "funnel_summary_historical" in server.SQL_REWRITE_ROLLUP
+
+    def test_distincts_uses_sketch_functions(self, fake_sr):
+        set_result(fake_sr, "funnel_distinct_comparison",
+                   ["viewers_exact"], [[1, 1, 1, 0.0]])
+        set_result(fake_sr, "page_views_direct",
+                   ["day", "viewers"], [])
+        set_result(fake_sr, "mv_funnel_distinct_daily",
+                   ["day", "viewers_bitmap"], [])
+        server._build_distincts()
+        sketch_sql = [k for k in fake_sr.results
+                      if k == "mv_funnel_distinct_daily"]
+        assert sketch_sql
+        # the builder's sketch query uses the union functions:
+        import inspect
+        src = inspect.getsource(server._build_distincts)
+        assert "BITMAP_UNION_COUNT" in src
+        assert "HLL_UNION_AGG" in src
+
+    def test_asof_sql_is_the_dataset_sql(self):
+        assert "ASOF JOIN" in server.SQL_ASOF
+        assert "e.event_time >= c.ts" in server.SQL_ASOF
+        assert "country_scores" in server.SQL_ASOF
+
+    def test_grouping_sets_sql_has_all_four_sets(self):
+        assert "GROUPING SETS ((u.country), (DATE(p.event_time)), " \
+               "(u.country, DATE(p.event_time)), ())" in server.SQL_GROUPING_SETS
+        assert "GROUPING(u.country)" in server.SQL_GROUPING_SETS
+
+    def test_grouping_sets_rows_sorted_by_level(self, fake_sr):
+        # the engine returns groups in arbitrary order; the payload must
+        # present subtotal-led blocks: each country's "(all days)" total
+        # tops its block, then its days newest-first; then the "(all
+        # countries)" per-day totals; grand total last (user review
+        # 2026-12-20)
+        set_result(fake_sr, "GROUPING SETS", ["country", "day", "page_views",
+                                              "g_country", "g_day"],
+                   [["(all countries)", "2026-12-20", 4336, 1, 0],
+                    ["RO", "(all days)", 1116, 0, 1],
+                    ["IT", "2026-12-17", 45, 0, 0],
+                    ["IT", "2026-12-19", 10, 0, 0],
+                    ["GR", "2026-12-20", 1779, 0, 0],
+                    ["(all countries)", "(all days)", 7000, 1, 1],
+                    ["ES", "(all days)", 200, 0, 1],
+                    ["GR", "(all days)", 2200, 0, 1]])
+        out = server._build_grouping_sets()
+        order = [(r[0], r[1]) for r in out["rows"]]
+        assert order == [
+            ("ES", "(all days)"),            # ES subtotal heads its (empty) block
+            ("GR", "(all days)"),            # GR subtotal...
+            ("GR", "2026-12-20"),            # ...then its days, newest first
+            ("IT", "2026-12-19"),            # IT has details but no subtotal
+            ("IT", "2026-12-17"),
+            ("RO", "(all days)"),            # RO subtotal alone
+            ("(all countries)", "2026-12-20"),  # day totals, newest first
+            ("(all countries)", "(all days)"),  # grand total last
+        ]
+        # per-day rollups are newest-first too
+        per_day = [r[1] for r in out["rows"] if (r[3], r[4]) == (1, 0)]
+        assert per_day == sorted(per_day, reverse=True)
+
+    def test_join_sql_joins_the_dimension(self):
+        assert "JOIN sr_local_db.dim_users" in server.SQL_REWRITE_JOIN
+        assert "page_views_direct" in server.SQL_REWRITE_JOIN
+
+    def test_sync_mv_page_queries_the_base_table(self, fake_sr):
+        # a synchronous (rollup) MV is not a standalone table: querying it
+        # by name fails with "Unknown table" even while the MV exists
+        # (seen live 2026-12-20). The page must name the base table and let
+        # the optimizer serve the aggregate from the MV.
+        set_result(fake_sr, "wallet_transactions_log",
+                   ["type", "total_amount"], [])
+        set_result(fake_sr, "wallet_type_totals_agg",
+                   ["type", "total_amount"], [])
+        out = server._build_wallet_sync_mv()
+        for sql in fake_sr.calls:
+            assert "mv_wallet_type_rollup" not in sql
+        assert any("wallet_transactions_log" in sql for sql in fake_sr.calls)
+
+
+# ------------------------------------------------------- rewrite-off session
+
+
+class TestRewriteOffSession:
+    def test_rewrite_off_sets_init_command(self, fake_sr):
+        set_result(fake_sr, "SELECT 1", [("x",)], [(1,)])
+        server._query("SELECT 1", rewrite_off=True)
+        assert fake_sr.connects[-1]["rewrite_off"] is True
+
+    def test_init_command_value(self):
+        assert server.REWRITE_OFF_INIT == \
+            "SET SESSION enable_materialized_view_rewrite=0"
+
+    def test_rewrite_pair_runs_both_sessions(self, fake_sr):
+        set_result(fake_sr, "funnel_summary_historical",
+                   ["day", "country", "viewers"], [])
+        server._rewrite_pair(server.SQL_REWRITE_ROLLUP)
+        offs = [c["rewrite_off"] for c in fake_sr.connects]
+        assert offs == [False, True]
+
+    def test_default_session_has_no_init_command(self, fake_sr):
+        set_result(fake_sr, "SELECT 1", [("x",)], [(1,)])
+        server._query("SELECT 1")
+        assert fake_sr.connects[-1]["rewrite_off"] is False
+
+
+# ------------------------------------------------------------ action safety
+
+
+class TestActionSafety:
+    def test_refresh_mv_rejects_unlisted_mv(self):
+        with pytest.raises(ValueError, match="mv must be one of"):
+            server._action_refresh_mv({"mv": "mv_wallet_type_rollup"})
+
+    def test_refresh_mv_rejects_sql_injection_shaped_mv(self):
+        with pytest.raises(ValueError):
+            server._action_refresh_mv(
+                {"mv": "x; DROP TABLE sr_local_db.wallet_transactions"})
+
+    def test_rewrite_explain_rejects_unlisted_query(self):
+        with pytest.raises(ValueError, match="query must be one of"):
+            server._action_rewrite_explain({"query": "everything"})
+
+    def test_refresh_mv_allowlist_contents(self):
+        # only the two long-rebuild MVs the pages offer buttons for
+        assert set(server.REFRESHABLE_MVS) == {
+            "mv_unified_funnel_summary", "mv_funnel_country_daily"}
+
+    def test_stream_load_labels_differ_across_calls(self):
+        a = server._next_label("sr_demo_ui")
+        b = server._next_label("sr_demo_ui")
+        assert a != b
+        assert a.startswith("sr_demo_ui_")
+        assert a[len("sr_demo_ui_"):].isdigit()
+
+    def test_stream_load_action_reposts_the_same_label(self, monkeypatch):
+        loads = []
+        monkeypatch.setattr(server, "_stream_load",
+                            lambda *a: loads.append(a) or {"Status": "Success"})
+        queries = []
+        monkeypatch.setattr(server, "_query",
+                            lambda sql, **k: queries.append(sql)
+                            or {"columns": ["label"], "rows": []})
+        server._action_stream_load({})
+        assert len(loads) == 2
+        # identical label + payload both times — that's the exactly-once demo
+        assert loads[0][1] == loads[1][1]
+        header = loads[0][3]
+        assert "loaded_at=now()" in header
+        assert "stream_load_demo" == loads[0][0]
+
+    def test_delete_action_never_truncates(self, monkeypatch):
+        monkeypatch.setattr(server, "_stream_load",
+                            lambda *a: {"Status": "Success"})
+        queries = []
+        monkeypatch.setattr(server, "_query",
+                            lambda sql, **k: queries.append(sql)
+                            or {"columns": ["tx_id"], "rows": []})
+        server._action_delete_via_load({})
+        assert queries, "action must touch the table via SQL"
+        for sql in queries:
+            assert "TRUNCATE" not in sql.upper()
+        assert any("CREATE TABLE IF NOT EXISTS" in q for q in queries)
+        assert any("__op" in q or "delete_via_load_demo" in q for q in queries)
+
+    def test_stream_load_curl_runs_inside_the_container(self, monkeypatch):
+        captured = {}
+
+        def fake_run(argv, **kwargs):
+            captured["argv"] = argv
+            captured["input"] = kwargs.get("input")
+            return SimpleNamespace(stdout='{"Status": "Success"}', stderr="")
+
+        monkeypatch.setattr(server.subprocess, "run", fake_run)
+        receipt = server._stream_load(
+            "stream_load_demo", "sr_demo_ui_1", "[{}]",
+            "label, item_id, qty, price, loaded_at=now()")
+        argv = captured["argv"]
+        assert argv[:5] == ["docker", "exec", "-i", "superset", "sh"]
+        cmd = argv[-1]
+        assert "Expect: 100-continue" in cmd, \
+            "the FE handshake the host port-forward hangs on"
+        assert "http://starrocks:8030/api/sr_local_db/stream_load_demo/_stream_load" in cmd
+        assert "--location-trusted" in cmd
+        assert receipt == {"Status": "Success"}
+        # text=True: the input rides as a string; subprocess does the encoding
+        assert captured["input"] == "[{}]"
+
+    def test_unparseable_receipt_is_wrapped_not_raised(self, monkeypatch):
+        monkeypatch.setattr(server.subprocess, "run",
+                            lambda *a, **k: SimpleNamespace(
+                                stdout="<html>502</html>", stderr=""))
+        receipt = server._stream_load(
+            "stream_load_demo", "l", "[]", "cols")
+        assert receipt["Status"] == "UNPARSEABLE"
+        assert "502" in receipt["Message"]
+
+
+class TestSeedHistory:
+    def test_days_allowlist(self):
+        with pytest.raises(ValueError):
+            server._action_seed_history({"days": 0})
+        with pytest.raises(ValueError):
+            server._action_seed_history({"days": 31})
+        with pytest.raises(ValueError, match="between 1 and 30"):
+            server._action_seed_history({"days": "many"})
+
+    def test_events_match_the_producer_contract(self, monkeypatch):
+        """Same topics, same keys, same timestamp shape as scripts/producer.py —
+        both consumers (Routine Loads, RW sources) must parse every event."""
+        sent = []
+
+        class FakeProducer:
+            # replaces _seed_producer itself (no-arg factory), so no conf here
+            def __init__(self):
+                pass
+
+            def produce(self, topic, value):
+                sent.append((topic, json.loads(value)))
+
+            def flush(self, timeout=None):
+                return 0
+
+        monkeypatch.setattr(server, "_seed_producer", FakeProducer)
+        out = server._action_seed_history({"days": 2})
+        topics = {t for t, _ in sent}
+        assert topics == {"page_views", "cart_events", "purchases"}
+        expected_keys = {
+            "page_views": {"user_id", "page_id", "event_time", "produced_at"},
+            "cart_events": {"user_id", "item_id", "event_time", "produced_at"},
+            "purchases": {"user_id", "amount", "event_time", "produced_at"},
+        }
+        now = datetime.now(timezone.utc)
+        for topic, msg in sent:
+            assert set(msg) == expected_keys[topic]
+            et = datetime.fromisoformat(msg["event_time"])
+            assert et.tzinfo is not None, "the routine load slices 26 chars: ISO with microseconds"
+            assert et.date() < now.date(), "event_time must be back-dated (never today)"
+            assert msg["produced_at"]  # provenance = real time
+        # funnel ratios hold: views > carts > purchases
+        by_topic = {t: sum(1 for tt, _ in sent if tt == t) for t in topics}
+        assert by_topic["page_views"] > by_topic["cart_events"] > by_topic["purchases"]
+        # purchase amounts stay in the producer's range
+        amounts = [m["amount"] for t, m in sent if t == "purchases"]
+        assert all(10 <= a <= 1000 for a in amounts)
+        counts = dict(out["rows"])
+        assert counts["page_views"] == by_topic["page_views"]
+
+    def test_rewrite_explain_returns_both_plan_heads(self, monkeypatch):
+        plans = []
+
+        def fake_query(sql, rewrite_off=False, read_timeout=None):
+            plans.append((sql, rewrite_off))
+            return {"columns": ["Explain String"], "took_ms": 1,
+                    "rows": [("MaterializedView: true" if not rewrite_off
+                              else "IcebergScanNode",)] + [(f"L{i}",) for i in range(20)]}
+
+        monkeypatch.setattr(server, "_query", fake_query)
+        out = server._action_rewrite_explain({"query": "rollup"})
+        assert [p[1] for p in plans] == [False, True]
+        assert "MaterializedView: true" in out["meta"]["on"]["plan_head"]
+        assert "IcebergScanNode" in out["meta"]["off"]["plan_head"]
+        # plan head is capped
+        assert out["meta"]["on"]["plan_head"].count("\n") < 15
+
+
+# ------------------------------------------------------------------ cache
+
+
+class TestCache:
+    def test_success_is_cached_within_ttl(self):
+        server._CACHE.clear()
+        calls = []
+
+        def build():
+            calls.append(1)
+            return {"columns": [], "rows": [], "error": None}
+
+        first = server._cached("k", 1000, build)
+        second = server._cached("k", 1000, build)
+        assert len(calls) == 1
+        assert first["cached"] is False
+        assert second["cached"] is True
+
+    def test_failure_is_never_cached(self):
+        server._CACHE.clear()
+        state = {"n": 0}
+
+        def build():
+            state["n"] += 1
+            if state["n"] == 1:
+                raise RuntimeError("boom")
+            return {"columns": [], "rows": [], "error": None}
+
+        wrapped = server._payload(build)
+        assert wrapped["error"]  # first attempt failed...
+        second = server._cached("k2", 1000, build)
+        assert second["error"] is None  # ...and was retried, not remembered
+
+    def test_force_bypasses_the_ttl(self):
+        server._CACHE.clear()
+        calls = []
+
+        def build():
+            calls.append(1)
+            return {"columns": [], "rows": [], "error": None}
+
+        server._cached("k3", 1000, build)
+        forced = server._cached("k3", 1000, build, force=True)
+        assert len(calls) == 2          # rebuilt despite the fresh entry
+        assert forced["cached"] is False
+        assert server._cached("k3", 1000, build)["cached"] is True  # re-cached
+
+
+# --------------------------------------------------------- error classification
+
+
+class TestErrorClassification:
+    def test_rw_down_names_risingwave(self):
+        msg = server._classify_error(Exception(
+            "Getting analyzing error. Detail message: "
+            "Unknown database 'public."))
+        assert "RisingWave" in msg
+        assert "cached" in msg.lower()
+
+    def test_databricks_down_names_the_vpn(self):
+        msg = server._classify_error(Exception(
+            "pymysql.err.OperationalError: (2003, 'Cannot connect to "
+            "databricks_uc: timed out')"))
+        assert "VPN" in msg
+
+    def test_sr_down_names_the_stack(self):
+        msg = server._classify_error(Exception(
+            "(2003, \"Can't connect to MySQL server on '127.0.0.1:9030'\")"))
+        assert "StarRocks" in msg
+        assert "3_run_starrocks_superset_demo.sh" in msg
+
+    def test_unknown_table_names_the_setup_rebuild(self):
+        # seen live: pages visited during the post-restart window while the
+        # Dagster setup job rebuilds the SR objects (2026-12-20)
+        msg = server._classify_error(Exception(
+            '(5502, "Getting analyzing error. Detail message: '
+            "Unknown table 'sr_local_db.mv_wallet_type_rollup'.\")"))
+        assert "rebuilds" in msg
+        assert "polls" in msg
+
+    def test_demo_row_endpoints_invite_instead_of_erroring(self, fake_sr):
+        # the UI-owned demo tables only exist after their action ran — the
+        # row endpoints must invite the click, not show a SQL error
+        set_failure(fake_sr, "stream_load_demo", Exception(
+            "(5502, \"Getting analyzing error. Detail message: "
+            "Unknown table 'sr_local_db.stream_load_demo'.\")"))
+        out = server._build_stream_load_rows()
+        assert "appears once you press" in out["error"]
+        assert out["rows"] == []
+
+
+class TestSeedHistory:
+
+    def test_unknown_errors_pass_through(self):
+        text = "something specific went wrong"
+        assert server._classify_error(Exception(text)) == text
+
+
+# ------------------------------------------------------------- json safety
+
+
+class TestJsonSafety:
+    def test_decimal_datetime_date_bytes(self):
+        import datetime as dt
+        assert server._json_safe(Decimal("1.5")) == "1.5"
+        assert server._json_safe(dt.datetime(2026, 12, 20, 8, 0)) == \
+            "2026-12-20 08:00:00"
+        assert server._json_safe(dt.date(2026, 12, 20)) == "2026-12-20"
+        assert server._json_safe(b"abfs://x") == "abfs://x"
+        assert server._json_safe(3) == 3
+
+    def test_payload_wraps_builder_errors(self):
+        def boom():
+            raise RuntimeError("(2003, \"Can't connect\")")
+        out = server._payload(boom)
+        assert out["error"]
+        assert out["columns"] == [] and out["rows"] == []
+
+    def test_payload_passes_through_success(self):
+        out = server._payload(lambda: {"columns": ["a"], "rows": [[1]]})
+        assert out["error"] is None
+        assert out["rows"] == [[1]]
+
+
+# ------------------------------------------------------------------ health
+
+
+class TestHealth:
+    def test_each_dependency_reported(self, fake_sr, monkeypatch):
+        # specific failure patterns must be inserted BEFORE the generic
+        # "SELECT 1" success pattern — the fake matches by substring, first hit wins
+        set_failure(fake_sr, "risingwave", Exception(
+            "Unknown database 'public.'"))
+        set_failure(fake_sr, "funnel_summary_historical", Exception(
+            "Cannot connect to databricks_uc: timed out"))
+        set_result(fake_sr, "SELECT 1", [("1",)], [(1,)])
+        class FakeResponse:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+            def read(self, n=-1):
+                return b"Healthy"
+
+        monkeypatch.setattr("urllib.request.urlopen",
+                            lambda *a, **k: FakeResponse())
+        out = server._build_health()
+        status = {r[0]: (r[1], r[2]) for r in out["rows"]}
+        assert status["starrocks"][0] is True
+        assert status["risingwave"][0] is False
+        assert "RisingWave" in status["risingwave"][1]
+        assert status["databricks"][0] is False
+        assert "VPN" in status["databricks"][1]
+        assert status["superset"][0] is True

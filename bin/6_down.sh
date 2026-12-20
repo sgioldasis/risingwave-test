@@ -35,6 +35,18 @@ else
     echo "No wallet producer process found"
 fi
 
+echo "=== Stopping StarRocks demo UI (:4003) ==="
+if pgrep -f "scripts/starrocks_demo_ui_server.py" > /dev/null 2>&1; then
+    pkill -f "scripts/starrocks_demo_ui_server.py" 2>/dev/null || true
+    sleep 1
+    if pgrep -f "scripts/starrocks_demo_ui_server.py" > /dev/null 2>&1; then
+        pkill -9 -f "scripts/starrocks_demo_ui_server.py" 2>/dev/null || true
+    fi
+    echo "✅ StarRocks demo UI stopped"
+else
+    echo "No StarRocks demo UI process found"
+fi
+
 # Also ensure producer port is closed if it uses one (though default is usually logic-based)
 # NOTE: -sTCP:LISTEN matters — an unfiltered lsof matches every process with a
 # CONNECTION on the port, including the browser (Zen) viewing the dashboard.

@@ -1,0 +1,1212 @@
+<!DOCTYPE html>
+<!--
+  StarRocks demo feature UI — one page per feature.
+
+  A guided tour of every feature the StarRocks demo showcases, in the order
+  the four Superset dashboards (http://localhost:3002) cover them, but with
+  native charts, a page per feature, and the explanation each dashboard's
+  title could never fit. Same house style as reverse_etl_3d.html: dark,
+  amber, frosted glass. Data comes live from StarRocks (:9030) through the
+  same-origin API server (scripts/starrocks_demo_ui_server.py, :4003).
+
+  Fully offline-capable: the only dependency is /js/echarts.min.js (vendored,
+  like three.module.js for the 3D page).
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>StarRocks demo — feature by feature</title>
+<link rel="icon" href="/favicon.ico">
+<style>
+:root{
+  --bg:#1f1e1d; --text:#f1efe8; --muted:#b4b2a9; --line:#5f5e5a;
+  --card:#2c2c2acc; --card-border:#444441; --active:#ef9f27;
+  --teal:#7fb5a8; --purple:#a48bb4; --dim:#6b6963; --bad:#e06c5f; --good:#7fb56a;
+  --mono:ui-monospace,SFMono-Regular,Menlo,monospace;
+}
+*{box-sizing:border-box}
+html,body{margin:0;padding:0}
+body{
+  background:
+    radial-gradient(1200px 500px at 70% -10%, rgba(239,159,39,.06), transparent 60%),
+    radial-gradient(900px 420px at 10% 110%, rgba(127,181,168,.05), transparent 60%),
+    var(--bg);
+  color:var(--text);
+  font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;
+  min-height:100vh;
+}
+#head{
+  position:sticky;top:0;z-index:20;display:flex;align-items:center;gap:10px;
+  padding:10px 16px;
+  background:linear-gradient(rgba(31,30,29,.92),rgba(31,30,29,.78));
+  backdrop-filter:blur(18px) saturate(1.4);
+  border-bottom:1px solid var(--card-border);
+}
+#head .nav{
+  width:34px;height:34px;border-radius:9px;border:1px solid var(--card-border);
+  background:rgba(255,255,255,.04);color:var(--text);font-size:16px;cursor:pointer;
+}
+#head .nav:hover{border-color:var(--active);color:var(--active)}
+#head .title{flex:1;min-width:0}
+#head .title h1{font-size:15px;margin:0;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#head .title .sub{font-size:12px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#head a.superset,#head button.refresh{
+  font-size:12px;padding:6px 11px;border-radius:8px;border:1px solid var(--card-border);
+  background:rgba(255,255,255,.04);color:var(--muted);text-decoration:none;cursor:pointer;
+}
+#head a.superset:hover,#head button.refresh:hover{color:var(--active);border-color:var(--active)}
+#stage{max-width:1180px;margin:0 auto;padding:18px 16px 60px}
+.card{
+  background:linear-gradient(180deg,rgba(255,255,255,.05),rgba(255,255,255,.02)),var(--card);
+  border:1px solid var(--card-border);border-radius:14px;
+  backdrop-filter:blur(18px) saturate(1.4);
+  padding:14px 16px;margin-bottom:14px;
+}
+.card h2{font-size:13px;margin:0 0 10px;font-weight:600;color:var(--muted);
+  text-transform:uppercase;letter-spacing:.06em}
+.blurb p{margin:6px 0;font-size:13.5px}
+.blurb .gotcha{color:var(--muted)}
+.blurb .gotcha::before{content:"⚠ ";color:var(--active)}
+.vs{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:12px}
+@media (max-width:760px){.vs{grid-template-columns:1fr}}
+.vs>div{border-radius:10px;padding:9px 12px;font-size:12.5px;line-height:1.45}
+.vs .with{border:1px solid rgba(127,181,106,.45);background:rgba(127,181,106,.08)}
+.vs .without{border:1px solid rgba(224,108,95,.3);background:rgba(224,108,95,.05);color:var(--muted)}
+.vs .h{font-size:10.5px;text-transform:uppercase;letter-spacing:.07em;font-weight:600;margin-bottom:4px}
+.vs .with .h{color:var(--good)}
+.vs .without .h{color:var(--bad)}
+.charts{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:14px}
+.charts.wide{grid-template-columns:1fr}
+.chart{height:300px;min-width:0}
+.chart.tall{height:380px}
+.kpis{display:flex;flex-wrap:wrap;gap:10px;margin-bottom:14px}
+.kpi{flex:1 1 150px;background:rgba(255,255,255,.03);border:1px solid var(--card-border);
+  border-radius:10px;padding:10px 12px}
+.kpi .k{font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:.05em}
+.kpi .v{font-size:20px;font-family:var(--mono);margin-top:2px}
+.kpi .v.warn{color:var(--active)}
+table.data{border-collapse:collapse;width:100%;font-family:var(--mono);font-size:12px}
+table.data th{color:var(--muted);text-align:left;font-weight:500;
+  border-bottom:1px solid var(--line);padding:5px 8px;position:sticky;top:0;
+  background:rgba(31,30,29,.95)}
+table.data td{border-bottom:1px solid rgba(255,255,255,.05);padding:4px 8px}
+table.data td.num{font-variant-numeric:tabular-nums;text-align:right}
+table.data th.num{text-align:right}
+table.data tr.ghost td{color:var(--muted);text-decoration:line-through;background:rgba(224,108,95,.07);box-shadow:inset 2px 0 0 var(--bad)}
+table.data tr.hl td{background:rgba(239,159,39,.10);box-shadow:inset 2px 0 0 var(--active)}
+table.data tr:hover td{background:rgba(239,159,39,.05)}
+.scroll{max-height:320px;overflow:auto;scrollbar-width:thin}
+details.sql{margin-top:12px}
+details.sql summary{cursor:pointer;font-size:12px;color:var(--muted)}
+details.sql summary:hover{color:var(--active)}
+details.sql pre{
+  font-family:var(--mono);font-size:12px;background:rgba(0,0,0,.28);
+  border:1px solid var(--card-border);border-radius:8px;padding:10px;
+  overflow:auto;white-space:pre-wrap;color:#d8d5cb;margin:8px 0 0}
+.actions{display:flex;flex-wrap:wrap;gap:10px;align-items:flex-start}
+button.act{
+  font-size:13px;padding:8px 14px;border-radius:9px;cursor:pointer;
+  border:1px solid var(--active);background:rgba(239,159,39,.12);color:var(--active);
+}
+button.act:hover{background:rgba(239,159,39,.22)}
+button.act:disabled{opacity:.45;cursor:wait}
+button.act:disabled::after{content:" — running…";color:var(--muted)}
+button.act .cap{display:block;font-size:11px;color:var(--muted);font-weight:400}
+.result{margin-top:12px;font-size:12.5px}
+.result .receipt{font-family:var(--mono);background:rgba(0,0,0,.28);
+  border:1px solid var(--card-border);border-radius:8px;padding:8px 10px;margin:6px 0}
+.result .receipt b{color:var(--active)}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:12px}
+.feature-card{display:block;text-decoration:none;color:var(--text);
+  border:1px solid var(--card-border);border-radius:12px;padding:12px 14px;
+  background:rgba(255,255,255,.03)}
+.feature-card:hover{border-color:var(--active)}
+.feature-card .n{font-size:11px;color:var(--muted);font-family:var(--mono)}
+.feature-card .t{font-size:14px;font-weight:600;margin:2px 0 4px}
+.feature-card .d{font-size:12px;color:var(--muted)}
+.health{display:flex;gap:10px;flex-wrap:wrap;margin-bottom:14px}
+.dot{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--muted);
+  border:1px solid var(--card-border);border-radius:999px;padding:4px 11px;
+  background:rgba(255,255,255,.03)}
+.dot i{width:8px;height:8px;border-radius:50%;background:var(--dim)}
+.dot.ok i{background:var(--good)}
+.dot.bad i{background:var(--bad)}
+.dot span{max-width:340px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.err{border:1px solid rgba(224,108,95,.4);background:rgba(224,108,95,.08);
+  color:#f0c9c2;border-radius:10px;padding:10px 12px;font-size:13px;margin:8px 0}
+.banner{position:fixed;left:50%;transform:translateX(-50%);bottom:18px;z-index:30;
+  font-size:12px;color:var(--muted);background:rgba(31,30,29,.9);
+  border:1px solid var(--card-border);border-radius:999px;padding:5px 14px;
+  backdrop-filter:blur(14px)}
+</style>
+</head>
+<body>
+<div id="head">
+  <button class="nav" id="home" title="Back to the overview">⌂</button>
+  <button class="nav" id="prev" title="Previous feature (←)">◀</button>
+  <button class="nav" id="next" title="Next feature (→)">▶</button>
+  <div class="title"><h1 id="h-title">StarRocks demo</h1><div class="sub" id="h-sub"></div></div>
+  <a class="superset" id="h-superset" target="_blank" href="http://localhost:3002">Open in Superset ↗</a>
+  <button class="refresh" id="h-refresh">↻ refresh</button>
+</div>
+<div id="stage"></div>
+<div class="banner" id="banner">← → to move between features</div>
+<script src="/js/echarts.min.js"></script>
+<script>
+"use strict";
+
+/* ------------------------------------------------------------------ data */
+
+let fetchForce = false;
+function get(path){
+  // the ↻ refresh button sets fetchForce just before re-rendering, so its
+  // fetches hit the server with ?force=1 and never replay the TTL cache
+  return fetch(path + (fetchForce ? (path.includes("?") ? "&" : "?") + "force=1" : ""))
+    .then(r => r.json());
+}
+function post(path, body){
+  return fetch(path, {method:"POST", headers:{"Content-Type":"application/json"},
+                      body: JSON.stringify(body || {})}).then(r => r.json());
+}
+function col(payload, name){ const i = payload.columns.indexOf(name); return i; }
+function rowsBy(payload){
+  // rows as objects keyed by column name
+  return payload.rows.map(r => Object.fromEntries(payload.columns.map((c,i)=>[c, r[i]])));
+}
+function fmt(n){
+  if (n === null || n === undefined) return "—";
+  if (typeof n === "number") return n.toLocaleString("en-US", {maximumFractionDigits: 2});
+  return String(n);
+}
+
+/* theme tokens for ECharts (from the CSS custom properties) */
+const C = {text:"#f1efe8", muted:"#b4b2a9", line:"#5f5e5a", amber:"#ef9f27",
+           teal:"#7fb5a8", purple:"#a48bb4", dim:"#6b6963", bad:"#e06c5f", good:"#7fb56a"};
+const PALETTE = [C.amber, C.teal, C.purple, C.dim];
+
+function baseChart(){
+  return {
+    color: PALETTE,
+    backgroundColor: "transparent",
+    textStyle: {color: C.text, fontFamily: "inherit"},
+    grid: {left: 8, right: 16, top: 34, bottom: 8, containLabel: true},
+    tooltip: {trigger: "axis", backgroundColor: "rgba(31,30,29,.96)",
+              borderColor: "#444441", textStyle: {color: C.text, fontSize: 12}},
+    legend: {textStyle: {color: C.muted, fontSize: 11}, top: 0, icon: "roundRect",
+             itemWidth: 12, itemHeight: 4},
+    xAxis: {axisLine: {lineStyle: {color: C.line}}, axisLabel: {color: C.muted, fontSize: 10},
+            axisTick: {show: false}},
+    yAxis: {splitLine: {lineStyle: {color: "rgba(255,255,255,.06)"}},
+            axisLabel: {color: C.muted, fontSize: 10}},
+  };
+}
+
+/* ------------------------------------------------------- feature catalogue
+   One entry per page. blurb is the explanation card (what / why / gotcha);
+   sql is the main statement the page visualizes; superset is the source
+   dashboard; poll is the auto-refresh cadence in seconds (0 = none). */
+
+const FEATURE_ORDER = [
+  {id:"", title:"Overview", sub:"Start here"},
+  {id:"federated-serving", title:"Federated hot + cold funnel serving",
+   superset:"funnel-dashboard",
+   sub:"One SQL surface over RisingWave (hot) and Databricks Iceberg (cold)",
+   blurb:[
+     "dashboard_funnel_serving is a dbt view that UNIONs the live funnel from RisingWave — read straight through the `risingwave` JDBC catalog, zero copies — with the historical funnel from `databricks_uc` (Databricks-managed Iceberg on your own storage, read via UC's Iceberg REST interface).",
+     "The seam is data-driven: the cold branch supplies everything up to RisingWave's earliest window, so hand-off happens exactly where the hot engine's history begins — no overlap, no gap.",
+     "The price is honest: each query federates to two engines (~2s), and this page needs BOTH RisingWave and the VPN up. Feature 2 exists precisely because that isn't always true."],
+   vs:{with:"One SQL surface over both engines — the dashboard never learns about RisingWave or Databricks; hot and cold join in one query, ~2s over 30 days of history.", without:"Two data sources stitched in app code: live queries against RW (which must stay up and hot) plus a second engine for history — or Databricks DBUs for every dashboard refresh."},
+   sql:"SELECT DATE(window_start) AS day, SUM(viewers) viewers, SUM(carters) carters, SUM(purchasers) purchasers\nFROM sr_local_db.dashboard_funnel_serving\nGROUP BY day ORDER BY day DESC LIMIT 30",
+   poll:30},
+  {id:"cached-serving", title:"Live vs cached serving (RisingWave-down resilience)",
+   superset:"funnel-dashboard",
+   sub:"The same funnel, served with zero live dependencies",
+   blurb:[
+     "dashboard_funnel_serving_cached_direct replaces the live RW branch with mv_unified_funnel_summary — a MANUAL-refresh async MV over the Databricks-cold history — UNION ALL a direct query-time window for everything newer than the MV's freshest window.",
+     "The cutoff `window_start > MAX(mv.window_start)` is what prevents double-counting: the MV owns history, the direct branch owns only the tail.",
+     "Refresh is manual on purpose: the full rebuild takes 13-117s (it re-reads the Iceberg table), so it's a Dagster-warmed artifact, not a per-query cost. Refresh it yourself with the button — expect it to take up to two minutes."],
+   vs:{with:"RW can die and the dashboard keeps serving — SR's own storage holds a deliberate checkpoint; refresh is a controlled 13-117s job, not an outage.", without:"Hot data lives only in RW: RW down = funnel down, or you hand-build snapshotting into Postgres and re-point the dashboard."},
+   sql:"SELECT DATE(window_start) AS day, SUM(viewers) viewers, …\nFROM sr_local_db.dashboard_funnel_serving_cached_direct\nGROUP BY day",
+   poll:30,
+   actions:[{kind:"refresh-mv", mv:"mv_unified_funnel_summary",
+             label:"Force-refresh the unified MV",
+             cap:"REFRESH … WITH SYNC MODE — can take 13-117s"}]},
+  {id:"ingest-aggregates", title:"Ingest-maintained aggregates (AGGREGATE KEY)",
+   superset:"funnel-dashboard",
+   sub:"Aggregation paid at ingest instead of at query time",
+   blurb:[
+     "funnel_daily_totals_agg is an AGGREGATE KEY table: three Routine Loads feed it page/cart/purchase events and the storage engine maintains SUM(viewers/carters/purchasers) per day as rows arrive. The query-time twin, funnel_summary_direct, recomputes 1-minute windows from the raw events on every read.",
+     "Same math, opposite cost profile: the AGGREGATE table answers instantly from pre-aggregated cells; the direct view always pays the raw scan — and trails by seconds because Routine Load has a 5s batch-interval floor.",
+     "This is the table model behind chart 17 of the funnel dashboard — the one that stays fast no matter how many days pile up."],
+   vs:{with:"The storage engine maintains the daily aggregate as rows land — dashboards read pre-built cells at any history depth, no scheduled jobs.", without:"Aggregate at query time over raw events (cost grows with history), or run your own scheduled rollup job and keep it correct forever."},
+   sql:"SELECT day, SUM(viewers) viewers, … FROM sr_local_db.funnel_daily_totals_agg GROUP BY day\n-- vs\nSELECT DATE(window_start) day, SUM(viewers) … FROM sr_local_db.funnel_summary_direct GROUP BY day",
+   poll:30},
+  {id:"approximate-distincts", title:"Exact, BITMAP and HLL distinct counts",
+   superset:"funnel-dashboard",
+   sub:"Three ways to count uniques — and when the approximation is exact",
+   blurb:[
+     "One view, three answers: COUNT(DISTINCT user_id) (exact, full state), BITMAP_UNION_COUNT (also exact — a bitmap IS the set — but mergeable and compact), and HLL_UNION_AGG (~1-2% error, fixed-size sketch).",
+     "The point isn't accuracy — it's mergeability. COUNT DISTINCT state grows with cardinality and can't be pre-combined; bitmap and HLL sketches can be unioned across days, shards and MVs, which is exactly what mv_funnel_distinct_daily does on a 1-minute refresh.",
+     "The error column tells you what HLL costs you; the per-day bars show all three agreeing."],
+   vs:{with:"Sketch aggregates (BITMAP/HLL) precomputed and merged by the engine — unique counts over any depth at dashboard speed.", without:"COUNT(DISTINCT) over the full history on every page load, or hand-rolled sketching in application code."},
+   sql:"SELECT viewers_exact, viewers_bitmap, viewers_hll, hll_error_pct\nFROM sr_local_db.funnel_distinct_comparison",
+   poll:30},
+  {id:"upsert-semantics", title:"Upsert semantics (PRIMARY KEY tables)",
+   superset:"wallet-upsert-demo",
+   sub:"Same wallet, three write paths, one current state",
+   blurb:[
+     "wallet_transactions is a PRIMARY KEY table fed by RisingWave's native sink (upserts stream straight in); wallet_transactions_direct_kafka holds the same events via a plain Routine Load (5s max_batch_interval floor — it trails the RW path by seconds, visible on the tables below).",
+     "Flagged rows come from a SECOND writer on a second topic that touches ONLY the status column (partial update) — one pipeline appends transactions, another flips status, no lost columns. Reversed rows show whole-row replacement netting amounts out.",
+     "Everything lands keyed by transaction_id: re-sending a key replaces the row. There is no INSERT that can duplicate."],
+   vs:{with:"Streams become current state: sub-second point lookups by key, a second writer updating ONE column (partial update), duplicates impossible by construction.", without:"Your own consumer + upsert logic, or append-only tables the dashboard dedups at read time — slower and lossy."},
+   sql:"SELECT transaction_id, type, amount, status, event_time\nFROM sr_local_db.wallet_transactions ORDER BY event_time DESC LIMIT 10\n-- vs wallet_transactions_direct_kafka (Routine Load, 5s floor)",
+   poll:10},
+  {id:"sync-rollup-mv", title:"Synchronous rollup MV (zero-lag aggregation)",
+   superset:"wallet-upsert-demo",
+   sub:"An aggregate index maintained by the storage engine itself",
+   blurb:[
+     "mv_wallet_type_rollup is a synchronous (rollup) MV over wallet_transactions_log: SUM / COUNT / MAX per wallet type maintained in lockstep with every write. There is no REFRESH statement at all — refresh IS the write.",
+     "It's the odd one out in this repo: every other MV here is asynchronous and needs an explicit REFRESH (which is where all the staleness-handling work went). Zero lag, zero refresh machinery.",
+     "Two gotchas, both learned the hard way: COUNT(*) is rejected at creation (use COUNT(real_column)), and a sync MV is NOT a standalone table — querying mv_wallet_type_rollup by name fails with \"Unknown table\". You query the BASE table below and the optimizer serves the aggregate from the MV; that transparency is the feature."],
+   vs:{with:"Zero-lag aggregate maintained by the engine itself — no REFRESH jobs, no staleness window, queries hit an index.", without:"Aggregate the full log at query time (cost grows with the log) or maintain a summary table with your own triggers/jobs."},
+   sql:"SELECT type, SUM(amount), COUNT(transaction_id), MAX(event_time)\nFROM sr_local_db.wallet_transactions_log GROUP BY type\n-- the optimizer serves this from mv_wallet_type_rollup — the base table is what you name",
+   poll:10},
+  {id:"rewrite-rollup", title:"Transparent query rewrite — async MV over Iceberg",
+   superset:"query-rewrite-demo",
+   sub:"Same SQL, two sessions: the optimizer picks the MV",
+   blurb:[
+     "Both charts below run the IDENTICAL SQL against databricks_uc.sr_poc_vented_test2.funnel_summary_historical. The ON session lets the optimizer redirect to mv_funnel_daily_country_rollup (an async MV, REFRESH EVERY 1 MINUTE, force-rebuilt each tick); the OFF session sets enable_materialized_view_rewrite=0 and raw-scans the Iceberg table.",
+     "ON trails OFF by 0-2 minutes: the MV refreshes on a 1-minute schedule and each force rebuild takes 20-46s. Mid-refresh, the ON query can briefly run at raw-scan speed. That's the design, not a bug — freshness was traded for a ~50x faster read, and you can see the trail yourself: hover today's point and the tooltip shows ON a few rows behind OFF, with historical days matching exactly.",
+     "The MV is built on DATE(window_start) deliberately: rewrite requires the query's day expression to match the MV's exactly, and Superset's sqlglot transpiles date_trunc into DATE() — the full story is in the MV's own DDL comment."],
+   vs:{with:"Build the MV once; every existing query is rewritten transparently — 33ms vs 172ms here, historically seconds-to-50x, zero query changes, zero DBUs.", without:"Every dashboard load raw-scans the Iceberg table through an external engine (Trino/Databricks: seconds per query + compute cost), or you materialize by hand and rewrite every query yourself — and keep them in sync."},
+   sql:"SELECT DATE(window_start) AS day, country, SUM(viewers) AS viewers\nFROM databricks_uc.sr_poc_vented_test2.funnel_summary_historical\nGROUP BY day, country",
+   poll:30,
+   actions:[{kind:"rewrite-explain", query:"rollup",
+             label:"EXPLAIN both sessions",
+             cap:"shows MaterializedView: on ON vs the IcebergScanNode on OFF"}]},
+  {id:"rewrite-join", title:"Join MV rewrite",
+   superset:"query-rewrite-demo",
+   sub:"Rewrite beyond a single table — with 'loose' consistency",
+   blurb:[
+     "page_views_direct ⋈ dim_users grouped by day and country rewrites onto mv_funnel_country_daily — a join MV, refreshed every minute over its two base tables.",
+     "Join MVs need query_rewrite_consistency='loose': the Routine Load commits every ~5s while the MV refreshes every minute, so the MV is always slightly behind. Strict consistency would make the rewrite permanently ineligible.",
+     "Hover today's point: the tooltip shows ON slightly BELOW OFF — that gap is the MV snapshot trailing the table by up to a minute, closing on its next refresh tick; historical days match exactly. The pair itself is the same trick as the rollup page: identical SQL, two sessions, the only difference is the session variable."],
+   vs:{with:"The 1M-row dimension join is precomputed; dashboards read the join result at index speed with a freshness ('loose') they choose.", without:"The join executes on every dashboard load — and every cache of it is maintained by hand."},
+   sql:"SELECT DATE(p.event_time) AS day, u.country, COUNT(*) AS page_views\nFROM sr_local_db.page_views_direct p\nJOIN sr_local_db.dim_users u ON p.user_id = u.user_id\nGROUP BY day, country",
+   poll:30,
+   actions:[{kind:"rewrite-explain", query:"join",
+             label:"EXPLAIN both sessions",
+             cap:"join MV substitution vs the hashed join"}]},
+  {id:"computed-columns", title:"Computed columns",
+   superset:"starrocks-serving-features",
+   sub:"Rates defined once in DDL, derived automatically on write",
+   blurb:[
+     "funnel_window_stats declares view_to_cart_rate and cart_to_buy_rate as computed columns: expressions over the base columns that the engine derives on every write. The INSERT (a 1-minute SUBMIT TASK upserting from funnel_summary_direct) lists only the base columns.",
+     "Every reader gets the same definition — no writer can compute a rate differently, no reader can forget it.",
+     "Gotcha: the expression's explicit type is required on 4.1.7. The KPI row shows the latest window's rates straight from the derived columns."],
+   vs:{with:"Rates defined once in DDL and derived by the engine at write time — every writer consistent, every reader guaranteed.", without:"Each producer computes the derived values itself (and can drift); readers trust app code."},
+   sql:"CREATE TABLE sr_local_db.funnel_window_stats (\n  window_start DATETIME, viewers BIGINT, carters BIGINT, purchasers BIGINT,\n  view_to_cart_rate DOUBLE AS round(carters / NULLIF(viewers,0), 2),\n  cart_to_buy_rate  DOUBLE AS round(purchasers / NULLIF(carters,0), 2)\n) PRIMARY KEY (window_start) …",
+   poll:15},
+  {id:"asof-join", title:"ASOF JOIN (point-in-time lookup)",
+   superset:"starrocks-serving-features",
+   sub:"Attach the version of a dimension that was true at event time",
+   blurb:[
+     "country_scores carries a slowly-changing risk score per country; every page view is joined to the score whose effective window CONTAINED the event: ASOF JOIN … ON e.country = c.country AND e.event_time >= c.ts.",
+     "A regular join would multiply events across every historical score; ASOF picks the single latest match at-or-before the event — the point-in-time semantics SCD2 joins need three CTEs to fake.",
+     "Both sides must be real tables (a subquery right side is rejected), and the temporal condition accepts BIGINT / DATE / DATETIME only."],
+   vs:{with:"Point-in-time lookup is a JOIN primitive — one statement, engine-optimized.", without:"Lateral joins / window-function gymnastics per query, or app-side matching."},
+   sql:"FROM (SELECT p.event_time, u.country FROM page_views_direct p JOIN dim_users u …) e\nASOF JOIN country_scores c ON e.country = c.country AND e.event_time >= c.ts",
+   poll:30},
+  {id:"grouping-sets", title:"GROUPING SETS (one scan, every granularity)",
+   superset:"starrocks-serving-features",
+   sub:"Country totals, daily totals, the detail, and the grand total — one pass",
+   blurb:[
+     "GROUPING SETS ((country), (day), (country, day), ()) computes all four rollup levels in a single scan of the joined tables. The GROUPING() flags mark which dimensions were collapsed to their '(all …)' row.",
+     "The alternative is four queries (or a UNION ALL of four GROUP BYs) — four scans, four joins. One pass matters exactly when the base join is the expensive part.",
+     "The table below is the raw output — watch the g_country/g_day flags change as rows move between detail and rollup levels."],
+   vs:{with:"Every rollup granularity in ONE scan of the base join.", without:"Four queries — or a UNION ALL of four GROUP BYs — four scans of the expensive join."},
+   sql:"SELECT COALESCE(u.country,'(all countries)') country, … , GROUPING(u.country) g_country, GROUPING(DATE(p.event_time)) g_day\nFROM page_views_direct p JOIN dim_users u …\nGROUP BY GROUPING SETS ((u.country), (DATE(p.event_time)), (u.country, DATE(p.event_time)), ())",
+   poll:30},
+  {id:"unique-key", title:"UNIQUE KEY tables + scheduled refresh",
+   superset:"starrocks-serving-features",
+   sub:"Whole-row REPLACE upserts, fed by a 1-minute SUBMIT TASK",
+   blurb:[
+     "wallet_type_totals_unique is a UNIQUE KEY table: like PRIMARY KEY, re-inserting a key replaces the whole row — but with no partial-update support and no delete-via-load. The simple choice for static dimension-style aggregates.",
+     "A SUBMIT TASK … SCHEDULE EVERY (INTERVAL 1 MINUTE) INSERTs the per-type SUM from wallet_transactions_direct_kafka; the insert is idempotent because the key upserts. Its twin, wallet_type_totals_agg (AGGREGATE KEY), maintains the same numbers at ingest instead.",
+     "The two bars below always agree — they differ in WHEN the work happens, not WHAT the result is."],
+   vs:{with:"Declarative scheduled upsert-refresh (SUBMIT TASK) — idempotent by key, no external orchestrator.", without:"Your own scheduler plus MERGE/upsert plumbing to keep the summary current."},
+   sql:"INSERT INTO wallet_type_totals_unique SELECT type, SUM(amount) total, now()\nFROM wallet_transactions_direct_kafka GROUP BY type\n-- wrapped in SUBMIT TASK … SCHEDULE EVERY (INTERVAL 1 MINUTE)",
+   poll:15},
+  {id:"workload-groups", title:"Workload groups (BI can't starve the MVs)",
+   superset:"starrocks-serving-features",
+   sub:"Resource isolation between dashboard queries and background refresh",
+   blurb:[
+     "The Superset connection for this dashboard logs in as superset_demo, which a classifier pins to resource group rg_superset_demo (cpu_weight 80, concurrency limit 10). Background MV refreshes run in default_mv_wg.",
+     "Without the split, a heavy dashboard scan and the 1-minute MV refreshes fight for the same CPU — and each makes the other look broken. With it, neither can starve the other.",
+     "The bars show the snapshot table the demo maintains; the table underneath is SHOW RESOURCE GROUPS ALL — the cluster's live truth (note the classifiers column: that's the pinning rule)."],
+   vs:{with:"Engine-level resource isolation: BI can't starve MV refresh, refresh can't starve BI.", without:"Shared compute — one heavy dashboard query degrades ingestion and every other dashboard."},
+   sql:"CREATE RESOURCE GROUP rg_superset_demo\nTO (user='superset_demo') WITH (cpu_weight=80);\n-- snapshot bridge: resource_group_snapshot (SR 4.1.7 has no info_schema table for this)",
+   poll:30},
+  {id:"stream-load", title:"Stream Load — HTTP ingestion, exactly-once labels",
+   superset:null,
+   sub:"Data lands over plain HTTP — no SQL session, no database driver",
+   blurb:[
+     "stream_load_demo is fed by a raw HTTP POST to the FE's /_stream_load endpoint: a JSON array, an idempotent LABEL header, and a columns header that can even compute values in flight (loaded_at=now()). This is the ingestion path a microservice or a nightly file drop uses.",
+     "The label IS the exactly-once contract: the FE records it per transaction, so a client that lost its response can retry blindly — the identical POST is rejected with 'Label Already Exists' instead of double-loading.",
+     "The button runs the curl INSIDE the superset container: the FE requires the Expect: 100-continue handshake, which hangs through Docker's host port-forward."],
+   vs:{with:"Ingestion clients need zero database machinery — and the engine guarantees exactly-once per label, so retries are always safe.",
+       without:"Every ingestion client holds DB credentials and implements its own idempotency (dedup tables, transaction guards) to survive retries."},
+   sql:"POST /api/sr_local_db/stream_load_demo/_stream_load\n  -H 'Expect: 100-continue'\n  -H 'label: <idempotent-label>'\n  -H 'columns: label, item_id, qty, price, loaded_at=now()'\n\nCREATE TABLE stream_load_demo (label VARCHAR(64), item_id VARCHAR(32),\n  qty INT, price DECIMAL(38,9), loaded_at DATETIME)\nPRIMARY KEY (label, item_id) DISTRIBUTED BY HASH(item_id)",
+   poll:0,
+   actions:[{kind:"stream-load", label:"Stream Load a batch",
+             cap:"Landed rows + the exactly-once receipt (retrying the same label returns 'Label Already Exists')"}]},
+  {id:"delete-via-load", title:"Delete-via-load — CDC corrections as data",
+   superset:null,
+   sub:"Upserts, corrections and tombstones ride in the rows — no SQL session",
+   blurb:[
+     "The same stream-load channel carries CDC semantics: a plain row upserts (new key = INSERT), a re-sent key with __op=0 REPLACES the whole row (a CDC update — pipelines re-emit, never UPDATE), and __op=1 is a TOMBSTONE that deletes its key.",
+     "Gotcha verified live: __op is REVERSED from intuition — 0 upserts, 1 deletes. It must ride in every JSON row AND in the columns header.",
+     "This is how a pure Kafka pipeline applies deletes without ever opening a SQL session; the SQL-side equivalent (DELETE ... WHERE) needs a session, which stream-driven pipelines don't have."],
+   vs:{with:"A pipeline deletes and corrects by writing rows — the same channel, the same format, engine-enforced semantics.",
+       without:"Deletes require a SQL session (DELETE WHERE) or app-side soft-delete conventions that every reader must honour."},
+   sql:"POST /api/sr_local_db/delete_via_load_demo/_stream_load\n  -H 'columns: tx_id, note, amount, __op'\n\n[{\"tx_id\":\"TX-2\", \"__op\":1}]   -- tombstone: the row vanishes\n[{\"tx_id\":\"TX-2\", \"__op\":0, ...}] -- whole-row replace\n\nCREATE TABLE delete_via_load_demo (tx_id VARCHAR(64),\n  note VARCHAR(64), amount DECIMAL(38,9))\nPRIMARY KEY (tx_id) DISTRIBUTED BY HASH(tx_id)",
+   poll:0,
+   actions:[{kind:"delete-via-load", label:"Fire a CDC tombstone",
+             cap:"Upserts 3 rows, corrects one (__op=0), tombstones another (__op=1). __op is reversed from intuition: 0 upserts, 1 deletes."}]},
+];
+FEATURE_ORDER[0].superset = null;
+
+/* --------------------------------------------------------------- router */
+
+const stage = document.getElementById("stage");
+const hTitle = document.getElementById("h-title");
+const hSub = document.getElementById("h-sub");
+const hSuperset = document.getElementById("h-superset");
+let activeCharts = [];
+let routeGen = 0;
+let pollTimer = null;
+
+function currentIndex(){
+  const id = location.hash.replace(/^#\/?/, "");
+  const i = FEATURE_ORDER.findIndex(f => f.id === id);
+  return i < 0 ? 0 : i;
+}
+function go(delta){
+  const n = (currentIndex() + delta + FEATURE_ORDER.length) % FEATURE_ORDER.length;
+  location.hash = "#/" + FEATURE_ORDER[n].id;
+}
+document.getElementById("home").onclick = () => { location.hash = "#/"; };
+document.getElementById("prev").onclick = () => go(-1);
+document.getElementById("next").onclick = () => go(1);
+document.getElementById("h-refresh").onclick = () => {
+  fetchForce = true;
+  route();
+};
+document.addEventListener("keydown", e => {
+  if (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA") return;
+  if (e.key === "ArrowLeft") go(-1);
+  if (e.key === "ArrowRight") go(1);
+});
+
+function disposeCharts(){
+  activeCharts.forEach(c => { try { c.dispose(); } catch(_){} });
+  activeCharts = [];
+}
+function mount(el, option){
+  // bar charts with few points carry their values — the user must not
+  // need a tooltip to read the current numbers (user review 2026-12-20).
+  // Dense bars (30-day histories) stay unlabeled; labels would collide.
+  const barSeries = (option.series || []).filter(s => s.type === "bar");
+  barSeries.forEach((s, i) => {
+    if (!s.label && Array.isArray(s.data) && s.data.length <= 12) {
+      // edge-align adjacent labels (first extends left, last extends
+      // right) — centered labels on grouped bars overlap and hideOverlap
+      // would silently drop one (seen live on page 6)
+      const n = barSeries.length;
+      s.label = {show: true, position: "top", color: C.text, fontSize: 10,
+                 align: n === 1 ? "center" :
+                        i === 0 ? "right" :
+                        i === n - 1 ? "left" : "center",
+                 formatter: p => (p.value == null ? "" :
+                   Number(p.value).toLocaleString("en-US"))};
+      s.barMaxWidth = Math.max(s.barMaxWidth || 0, 24);
+      s.labelLayout = {hideOverlap: true};
+    }
+  });
+  const chart = echarts.init(el);
+  chart.setOption(Object.assign(baseChart(), option));
+  activeCharts.push(chart);
+  return chart;
+}
+window.addEventListener("resize", () => activeCharts.forEach(c => c.resize()));
+
+function route(){
+  const i = currentIndex();
+  const f = FEATURE_ORDER[i];
+  const gen = ++routeGen;
+  disposeCharts();
+  if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+  hTitle.textContent = (i === 0 ? "StarRocks demo" : `${i}. ${f.title}`);
+  hSub.textContent = i === 0 ? f.sub : (f.sub || "");
+  hSuperset.style.visibility = f.superset ? "visible" : "hidden";
+  if (f.superset) hSuperset.href = `http://localhost:3002/superset/dashboard/${f.superset}/`;
+  render(i, gen);
+  fetchForce = false;  // only the refresh button's own fetches bypass the cache
+  if (f.poll) {
+    pollTimer = setInterval(() => {
+      if (!document.hidden) render(i, gen, true);
+    }, f.poll * 1000);
+  }
+}
+window.addEventListener("hashchange", route);
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) route();
+});
+
+/* --------------------------------------------------------------- render */
+
+function el(tag, cls, text){
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text !== undefined) e.textContent = text;
+  return e;
+}
+function chartCard(container, title, tall){
+  const card = el("div", "card");
+  card.appendChild(el("h2", null, title));
+  const div = el("div", "chart" + (tall ? " tall" : ""));
+  card.appendChild(div);
+  container.appendChild(card);
+  return div;
+}
+function errorSlot(container, payload){
+  if (!payload || !payload.error) return null;
+  const d = el("div", "err");
+  d.textContent = payload.error;
+  container.appendChild(d);
+  return d;
+}
+/* a failed payload renders the error where the chart would be — an empty
+   chart card above a detached error card reads as a broken page (seen live) */
+function chartError(div, payload){
+  if (!payload || !payload.error) return false;
+  div.style.height = "auto";
+  div.innerHTML = "";
+  div.appendChild(el("div", "err", payload.error));
+  return true;
+}
+function tableCard(container, title, payload, maxRows, hl){
+  const card = el("div", "card");
+  card.appendChild(el("h2", null, title));
+  const slot = errorSlot(card, payload);
+  if (slot) { container.appendChild(card); return; }
+  const wrap = el("div", "scroll");
+  const t = el("table", "data");
+  // a column is numeric only if its values ARE numbers (typeof) — the old
+  // "starts with a digit" heuristic right-aligned date strings, so headers
+  // (left) drifted away from their data (right) — seen live 2026-12-20
+  const numCol = payload.columns.map((c, i) =>
+    (payload.rows || []).slice(0, 20).every(r => typeof r[i] === "number"));
+  const thead = el("thead"); const trh = el("tr");
+  payload.columns.forEach((c, i) => trh.appendChild(el("th", numCol[i] ? "num" : null, c)));
+  thead.appendChild(trh); t.appendChild(thead);
+  const tbody = el("tbody");
+  (payload.rows || []).slice(0, maxRows || 200).forEach(r => {
+    const tr = el("tr", hl ? hl(Object.fromEntries(payload.columns.map(
+        (c, i) => [c, r[i]]))) : null);
+    r.forEach((v, i) => {
+      const td = el("td", numCol[i] ? "num" : null);
+      td.textContent = fmt(v);
+      tr.appendChild(td);
+    });
+    tbody.appendChild(tr);
+  });
+  t.appendChild(tbody); wrap.appendChild(t); card.appendChild(wrap);
+  container.appendChild(card);
+}
+function kpi(container, items){
+  const wrap = el("div", "kpis");
+  items.forEach(([k, v, warn]) => {
+    const kpiEl = el("div", "kpi");
+    kpiEl.appendChild(el("div", "k", k));
+    const vv = el("div", "v" + (warn ? " warn" : ""), fmt(v));
+    kpiEl.appendChild(vv);
+    wrap.appendChild(kpiEl);
+  });
+  container.appendChild(wrap);
+}
+function sqlDetails(container, sql){
+  const d = el("details", "sql");
+  d.appendChild(el("summary", null, "SQL behind this page"));
+  const pre = el("pre"); pre.textContent = sql;
+  d.appendChild(pre);
+  container.appendChild(d);
+}
+function blurbCard(container, paras, vs){
+  const c = el("div", "card blurb");
+  // convention: the last paragraph is the gotcha
+  paras.forEach((p, i) => c.appendChild(el("p",
+    (i === paras.length - 1 && paras.length > 1) ? "gotcha" : null, p)));
+  if (vs) {
+    // the point of the whole UI: what this feature buys BECAUSE StarRocks
+    // is in the stack, vs what you'd do without it
+    const g = el("div", "vs");
+    const w = el("div", "with");
+    w.appendChild(el("div", "h", "With StarRocks"));
+    w.appendChild(el("div", null, vs.with));
+    const o = el("div", "without");
+    o.appendChild(el("div", "h", "Without it"));
+    o.appendChild(el("div", null, vs.without));
+    g.appendChild(w); g.appendChild(o);
+    c.appendChild(g);
+  }
+  container.appendChild(c);
+}
+
+/* per-view renderers; each returns nothing, mutates the stage */
+
+const RENDERERS = {};
+
+RENDERERS[""] = function(gen){
+  stage.innerHTML = "";
+  blurbCard(stage, [
+    "Every page on this tour demos one capability that StarRocks adds to this stack. The rest of the pipeline has its jobs: RisingWave keeps streaming state, Kafka fans events out, the lake (Databricks-managed Iceberg) keeps history. StarRocks is the serving layer in the middle — the place dashboards actually hit — where ingested streams become queryable tables, aggregates are maintained by the engine, lake history federates in, and BI can't starve the background work.",
+    "Each feature page names its counterfactual in the green/amber block below the description: what you get because StarRocks is here, and what you'd be building by hand without it.",
+  ], {
+    with: "Dashboards hit one serving layer: streams materialized into queryable tables, aggregates maintained at ingest, lake history federated in, sub-second reads, resource isolation built in.",
+    without: "Dashboards query RisingWave live (state that must stay hot and up), Postgres copies you keep in sync yourself, or the lake through an external engine — seconds per query and compute cost on every refresh.",
+  });
+  const health = el("div", "health"); stage.appendChild(health);
+  paintActionRow(stage, [
+    {kind: "seed-history", label: "Seed 3 days of history",
+     cap: "Tour utility — appends ~1.7k synthetic back-dated funnel events through the real pipeline (Redpanda → Routine Loads AND RisingWave). NOT idempotent: each click adds more. The stream-load and tombstone demos moved to their own pages (14, 15)."},
+  ]);
+  const grid = el("div", "grid"); stage.appendChild(grid);
+  const kpiRow = el("div"); stage.insertBefore(kpiRow, grid);
+
+  const feats = FEATURE_ORDER.slice(1);
+  feats.forEach((f, i) => {
+    const a = el("a", "feature-card");
+    a.href = "#/" + f.id;
+    a.appendChild(el("div", "n", String(i + 1).padStart(2, "0")));
+    a.appendChild(el("div", "t", f.title));
+    a.appendChild(el("div", "d", f.sub || ""));
+    grid.appendChild(a);
+  });
+
+  function paintHealth(){
+    get("/api/health").then(h => {
+      if (gen !== routeGen) return;
+      health.innerHTML = "";
+      (h.rows || []).forEach(([svc, ok, err]) => {
+        const d = el("div", "dot " + (ok ? "ok" : "bad"));
+        d.appendChild(el("i"));
+        d.appendChild(el("span", null, svc + (ok ? "" : " — " + (err || "down").split(". ")[0])));
+        d.title = err || "healthy";
+        health.appendChild(d);
+      });
+    });
+  }
+  paintHealth();
+  setInterval(() => { if (!document.hidden && gen === routeGen) paintHealth(); }, 15000);
+
+  get("/api/overview").then(o => {
+    if (gen !== routeGen || o.error) return;
+    kpi(kpiRow, [
+      ["page_views_direct", o.rows.find(r => r[0] === "page_views_direct")[1]],
+      ["wallet_transactions", o.rows.find(r => r[0] === "wallet_transactions")[1]],
+      ["wallet via Routine Load", o.rows.find(r => r[0] === "wallet_transactions_direct_kafka")[1]],
+      ["funnel windows", o.rows.find(r => r[0] === "funnel_window_stats")[1]],
+    ]);
+  });
+};
+
+const BUSY_MESSAGES = {
+  "stream-load": "POSTing the batch inside the superset container, then re-POSTing the same label — a couple of seconds of silence is normal…",
+  "delete-via-load": "POSTing three loads (upsert, correction, tombstone)…",
+  "seed-history": "Producing ~1.7k synthetic events to Redpanda…",
+  "refresh-mv": "REFRESH … WITH SYNC MODE running — the unified MV can take 13-117s…",
+  "rewrite-explain": "Running EXPLAIN on both sessions…",
+};
+
+function renderActionResult(container, r, kind){
+  if (r.error) { container.appendChild(el("div", "err", r.error)); return; }
+  if (r.meta && r.meta.summary) {
+    container.appendChild(el("div", "receipt", r.meta.summary));
+  }
+  (r.meta.receipts || []).forEach(([label, receipt]) => {
+    const d = el("div", "receipt");
+    d.innerHTML = `<b>${label}</b> → Status: <b>${receipt.Status || "?"}</b>` +
+      (receipt.NumberLoadedRows !== undefined ? ` | rows: ${receipt.NumberLoadedRows}` : "") +
+      (receipt.Message && receipt.Status !== "Success" ? ` | ${String(receipt.Message).slice(0, 120)}` : "");
+    container.appendChild(d);
+  });
+  if (r.meta.receipt_first) {
+    ["receipt_first", "receipt_retry"].forEach((k, i) => {
+      const rc = r.meta[k];
+      const d = el("div", "receipt");
+      d.innerHTML = `<b>${i === 0 ? "first POST" : "same label again"}</b> → Status: <b>${rc.Status || "?"}</b>` +
+        (rc.NumberLoadedRows !== undefined ? ` | rows: ${rc.NumberLoadedRows}` : "") +
+        (rc.Message && rc.Status !== "Success" ? ` | ${String(rc.Message).slice(0, 120)}` : "");
+      container.appendChild(d);
+    });
+  }
+  if (r.rows && r.rows.length) {
+    const wrap = el("div", "scroll");
+    const t = el("table", "data");
+    const thead = el("thead"); const trh = el("tr");
+    r.columns.forEach(c => trh.appendChild(el("th", null, c)));
+    thead.appendChild(trh); t.appendChild(thead);
+    const tbody = el("tbody");
+    r.rows.forEach(row => {
+      const tr = el("tr");
+      row.forEach(v => tr.appendChild(el("td", null, fmt(v))));
+      tbody.appendChild(tr);
+    });
+    t.appendChild(tbody); wrap.appendChild(t);
+    container.appendChild(wrap);
+  }
+  if (r.meta && r.meta.elapsed_s !== undefined) {
+    container.appendChild(el("div", null, `refresh finished in ${r.meta.elapsed_s}s`));
+  }
+  if (r.meta && r.meta.on) {
+    [["on", "rewrite ON"], ["off", "rewrite OFF"]].forEach(([side, label]) => {
+      const d = el("div", "receipt");
+      d.innerHTML = `<b>${label}</b> — ${r.meta[side].elapsed_ms} ms<br><code style="font-size:11px;white-space:pre-wrap">${(r.meta[side].plan_head || "").replace(/</g, "&lt;")}</code>`;
+      container.appendChild(d);
+    });
+  }
+}
+
+function renderFeature(stageEl, f, payloadBuilder){
+  stageEl.innerHTML = "";
+  if (f.blurb) blurbCard(stageEl, f.blurb, f.vs);
+  return payloadBuilder();
+}
+
+function render(i, gen, silent){
+  const f = FEATURE_ORDER[i];
+  if (i === 0) { RENDERERS[""](gen); return; }
+  const fn = RENDERERS[f.id];
+  if (!fn) return;
+  fn(gen, silent);
+}
+
+/* ------------------------------------------------ feature view renderers
+   Each fetches its endpoint(s), then paints: blurb → KPIs → charts →
+   tables → actions → SQL. Every fetch is guarded by the route generation
+   counter so a late response from a previous page never paints here. */
+
+function paintActionRow(container, actions, resultEl){
+  if (!actions || !actions.length) return;
+  const wrap = el("div", "card");
+  wrap.appendChild(el("h2", null, "Actions"));
+  const acts = el("div", "actions"); wrap.appendChild(acts);
+  const result = resultEl || el("div", "result"); wrap.appendChild(result);
+  actions.forEach(a => {
+    const b = el("button", "act", a.label);
+    b.appendChild(el("span", "cap", a.cap));
+    b.onclick = async () => {
+      b.disabled = true;
+      if (!resultEl) result.innerHTML = "";
+      // feedback must be instant: the stream-load action runs two POSTs
+      // inside the container (~3-5s of silence otherwise — read as dead)
+      result.appendChild(el("div", "receipt",
+        BUSY_MESSAGES[a.kind] || "Running…"));
+      const r = await post("/api/action/" + a.kind, {mv: a.mv, query: a.query});
+      b.disabled = false;
+      renderActionResult(result, r, a.kind);
+      // delayed: the stream-load receipt can return a beat before the
+      // transaction is visible to a SELECT — a 1s grace avoids a stale table
+      if (a.after) setTimeout(() => a.after(r), 1000);
+    };
+    acts.appendChild(b);
+  });
+  container.appendChild(wrap);
+}
+
+function dailyLine(div, series, days){
+  // same single-point rule as the rewrite pages: an unsymbolled line with
+  // one day of data draws nothing
+  const showSymbol = days.length <= 2;
+  mount(div, {
+    // extra right padding so the end labels have room to breathe
+    grid: Object.assign({}, baseChart().grid, {right: 62}),
+    xAxis: Object.assign(baseChart().xAxis, {type: "category", data: days}),
+    yAxis: Object.assign(baseChart().yAxis, {type: "value"}),
+    series: series.map(s => Object.assign(
+      {showSymbol, symbolSize: 7,
+       // direct-label the line's terminus: the current values must not
+       // require hovering a tooltip to be read (user review 2026-12-20)
+       endLabel: {show: true, distance: 6, color: C.text, fontSize: 11,
+                  fontWeight: 600,
+                  formatter: p => Number(p.value).toLocaleString("en-US")},
+       labelLayout: {hideOverlap: true}},
+      s, {showSymbol})),
+  });
+}
+
+RENDERERS["federated-serving"] = function(gen){
+  stage.innerHTML = "";
+  blurbCard(stage, FEATURE_ORDER[1].blurb, FEATURE_ORDER[1].vs);
+  const div = chartCard(stage, "Daily funnel — hot + cold, one view", true);
+  const tbl = el("div"); stage.appendChild(tbl);
+  sqlDetails(stage, FEATURE_ORDER[1].sql);
+  get("/api/funnel/serving").then(p => {
+    if (gen !== routeGen) return;
+    if (chartError(div, p)) return;
+    const rows = rowsBy(p).reverse();
+    dailyLine(div, [
+      {name: "viewers", type: "line", data: rows.map(r => r.viewers), smooth: true, showSymbol: false},
+      {name: "carters", type: "line", data: rows.map(r => r.carters), smooth: true, showSymbol: false},
+      {name: "purchasers", type: "line", data: rows.map(r => r.purchasers), smooth: true, showSymbol: false},
+    ], rows.map(r => r.day));
+    tableCard(tbl, "Daily totals (newest first)", p, 15);
+  });
+};
+
+RENDERERS["cached-serving"] = function(gen){
+  stage.innerHTML = "";
+  blurbCard(stage, FEATURE_ORDER[2].blurb, FEATURE_ORDER[2].vs);
+  const chips = el("div"); stage.appendChild(chips);
+  const div = chartCard(stage, "Cached view — daily funnel", true);
+  const actWrap = el("div"); stage.appendChild(actWrap);
+  sqlDetails(stage, FEATURE_ORDER[2].sql);
+  get("/api/funnel/cached-vs-live").then(p => {
+    if (gen !== routeGen) return;
+    if (chartError(div, p)) return;
+    const rows = rowsBy(p).reverse();
+    dailyLine(div, [
+      {name: "viewers", type: "line", data: rows.map(r => r.viewers), smooth: true, showSymbol: false},
+      {name: "carters", type: "line", data: rows.map(r => r.carters), smooth: true, showSymbol: false},
+      {name: "purchasers", type: "line", data: rows.map(r => r.purchasers), smooth: true, showSymbol: false},
+    ], rows.map(r => r.day));
+    chips.innerHTML = "";
+    kpi(chips, [
+      ["MV freshest window", p.meta.mv_max_window_start || "—"],
+      ["direct freshest window", p.meta.direct_max_window_start || "—"],
+      ["MV last refresh", (p.meta.mv || {}).last_refresh_finished_time || "—"],
+      ["MV last refresh state", (p.meta.mv || {}).last_refresh_state || "—"],
+    ]);
+    paintActionRow(actWrap, FEATURE_ORDER[2].actions);
+  });
+};
+
+RENDERERS["ingest-aggregates"] = function(gen){
+  stage.innerHTML = "";
+  blurbCard(stage, FEATURE_ORDER[3].blurb, FEATURE_ORDER[3].vs);
+  const div = chartCard(stage, "Daily totals — AGGREGATE KEY (ingest) vs direct view (query-time)", true);
+  sqlDetails(stage, FEATURE_ORDER[3].sql);
+  get("/api/funnel/agg-vs-direct").then(p => {
+    if (gen !== routeGen) return;
+    if (chartError(div, p)) return;
+    const agg = rowsBy({columns: p.columns, rows: p.rows}).reverse();
+    const direct = rowsBy(p.meta.direct).reverse();
+    const days = agg.map(r => r.day);
+    const dmap = Object.fromEntries(direct.map(r => [r.day, r]));
+    mount(div, {
+      xAxis: Object.assign(baseChart().xAxis, {type: "category", data: days}),
+      yAxis: Object.assign(baseChart().yAxis, {type: "value"}),
+      series: [
+        {name: "AGGREGATE KEY viewers", type: "bar", data: agg.map(r => r.viewers), barMaxWidth: 14},
+        {name: "direct-view viewers", type: "bar",
+         data: days.map(d => (dmap[d] || {}).viewers ?? null), barMaxWidth: 14},
+      ],
+    });
+  });
+};
+
+RENDERERS["approximate-distincts"] = function(gen){
+  stage.innerHTML = "";
+  blurbCard(stage, FEATURE_ORDER[4].blurb, FEATURE_ORDER[4].vs);
+  const chips = el("div"); stage.appendChild(chips);
+  const div = chartCard(stage, "Unique viewers per day — exact vs bitmap vs HLL");
+  sqlDetails(stage, FEATURE_ORDER[4].sql);
+  get("/api/funnel/distincts").then(p => {
+    if (gen !== routeGen) return;
+    if (chartError(div, p)) return;
+    const t = rowsBy(p)[0] || {};
+    chips.innerHTML = "";
+    kpi(chips, [
+      ["exact", t.viewers_exact],
+      ["bitmap (exact too)", t.viewers_bitmap],
+      ["HLL (~1-2%)", t.viewers_hll],
+      ["HLL error %", t.hll_error_pct, true],
+    ]);
+    const ex = rowsBy(p.meta.exact_by_day).reverse();
+    const sk = rowsBy(p.meta.sketches_by_day).reverse();
+    const days = ex.map(r => r.day);
+    const smap = Object.fromEntries(sk.map(r => [r.day, r]));
+    mount(div, {
+      xAxis: Object.assign(baseChart().xAxis, {type: "category", data: days}),
+      yAxis: Object.assign(baseChart().yAxis, {type: "value"}),
+      series: [
+        {name: "COUNT DISTINCT", type: "bar", data: ex.map(r => r.viewers), barMaxWidth: 14},
+        {name: "BITMAP", type: "bar", data: days.map(d => (smap[d] || {}).viewers_bitmap ?? null), barMaxWidth: 14},
+        {name: "HLL", type: "bar", data: days.map(d => (smap[d] || {}).viewers_hll ?? null), barMaxWidth: 14},
+      ],
+    });
+  });
+};
+
+RENDERERS["upsert-semantics"] = function(gen){
+  stage.innerHTML = "";
+  blurbCard(stage, FEATURE_ORDER[5].blurb, FEATURE_ORDER[5].vs);
+  const divA = chartCard(stage, "Total amount per type — RW sink vs direct Routine Load");
+  const divB = chartCard(stage, "Rows per status (flagged = the partial-update writer)");
+  const tblA = el("div"); const tblB = el("div");
+  stage.appendChild(tblA); stage.appendChild(tblB);
+  sqlDetails(stage, FEATURE_ORDER[5].sql);
+  get("/api/wallet/upserts").then(p => {
+    if (gen !== routeGen) return;
+    if (chartError(divA, p)) return;
+    const rw = rowsBy(p), kf = rowsBy(p.meta.kafka_by_type);
+    const types = [...new Set([...rw.map(r => r.type), ...kf.map(r => r.type)])].sort();
+    const rwMap = Object.fromEntries(rw.map(r => [r.type, r]));
+    const kfMap = Object.fromEntries(kf.map(r => [r.type, r]));
+    mount(divA, {
+      xAxis: Object.assign(baseChart().xAxis, {type: "category", data: types}),
+      yAxis: Object.assign(baseChart().yAxis, {type: "value"}),
+      series: [
+        {name: "via RW sink", type: "bar", data: types.map(t => rwMap[t] ? Number(rwMap[t].total_amount) : 0), barMaxWidth: 22},
+        {name: "direct Kafka (5s floor)", type: "bar", data: types.map(t => kfMap[t] ? Number(kfMap[t].total_amount) : 0), barMaxWidth: 22},
+      ],
+    });
+    const st = rowsBy(p.meta.by_status);
+    mount(divB, {
+      xAxis: Object.assign(baseChart().xAxis, {type: "category", data: st.map(r => r.status)}),
+      yAxis: Object.assign(baseChart().yAxis, {type: "value"}),
+      series: [{name: "rows", type: "bar", data: st.map(r => Number(r.cnt)), barMaxWidth: 30,
+                itemStyle: {color: C.amber}}],
+    });
+    tableCard(tblA, "Latest via RW sink (point lookup)", p.meta.rw_latest, 10);
+    tableCard(tblB, "Latest via direct Kafka (trails by ~5s)", p.meta.kafka_latest, 10);
+  });
+};
+
+RENDERERS["sync-rollup-mv"] = function(gen){
+  stage.innerHTML = "";
+  blurbCard(stage, FEATURE_ORDER[6].blurb, FEATURE_ORDER[6].vs);
+  const div = chartCard(stage, "Per type — sync MV (via the base table) vs AGGREGATE KEY");
+  const tbl = el("div"); stage.appendChild(tbl);
+  sqlDetails(stage, FEATURE_ORDER[6].sql);
+  get("/api/wallet/sync-mv").then(p => {
+    if (gen !== routeGen) return;
+    if (chartError(div, p)) return;
+    const mv = rowsBy(p), ag = rowsBy(p.meta.aggregate_key);
+    const types = [...new Set([...mv.map(r => r.type), ...ag.map(r => r.type)])].sort();
+    const m = {mv: Object.fromEntries(mv.map(r => [r.type, r])),
+               ag: Object.fromEntries(ag.map(r => [r.type, r]))};
+    mount(div, {
+      xAxis: Object.assign(baseChart().xAxis, {type: "category", data: types}),
+      yAxis: Object.assign(baseChart().yAxis, {type: "value"}),
+      series: [
+        {name: "sync MV (base-table query, rewritten)", type: "bar", data: types.map(t => Number(m.mv[t]?.total_amount || 0)), barMaxWidth: 18},
+        {name: "AGGREGATE KEY (ingest-maintained)", type: "bar", data: types.map(t => Number(m.ag[t]?.total_amount || 0)), barMaxWidth: 18},
+      ],
+    });
+    tableCard(tbl, "Base-table aggregate — served by the sync MV", p, 10);
+  });
+};
+
+function rewriteRenderer(featureIdx, endpoint, metricLabel){
+  return function(gen){
+    stage.innerHTML = "";
+    blurbCard(stage, FEATURE_ORDER[featureIdx].blurb, FEATURE_ORDER[featureIdx].vs);
+    const chips = el("div"); stage.appendChild(chips);
+    const grid = el("div", "charts"); stage.appendChild(grid);
+    const divA = chartCard(grid, `The data — identical: daily ${metricLabel}, ON (MV) vs OFF (raw scan)`, true);
+    const divB = chartCard(grid, "The cost — one query's elapsed, per refresh");
+    const actWrap = el("div"); stage.appendChild(actWrap);
+    sqlDetails(stage, FEATURE_ORDER[featureIdx].sql);
+    get(endpoint).then(p => {
+      if (gen !== routeGen) return;
+      if (chartError(divA, p)) { divB.innerHTML = ""; return; }
+      const onD = rowsBy(p.meta.on_daily), offD = rowsBy(p.meta.off_daily);
+      const days = [...new Set([...onD.map(r => r.day), ...offD.map(r => r.day)])].sort();
+      const omap = Object.fromEntries(onD.map(r => [r.day, r]));
+      const fmap = Object.fromEntries(offD.map(r => [r.day, r]));
+      // chart A: the data is the same — with ≤2 days the grouped bars read
+      // deliberately (a single dot on a line chart looks like a bug, seen
+      // live); with history the ghost-dash line overlay takes over and the
+      // coincidence of the two series IS the demo
+      const offData = days.map(d => fmap[d] ? Number(fmap[d].viewers ?? fmap[d].page_views ?? 0) : null);
+      const onData = days.map(d => omap[d] ? Number(omap[d].viewers ?? omap[d].page_views ?? 0) : null);
+      const asBars = days.length <= 2;
+      const explainGap = (params) => {
+        let html = `${params[0].axisValue}<br>`;
+        params.forEach(pp => html += `${pp.marker} ${pp.seriesName}: <b>${fmt(pp.value)}</b><br>`);
+        const on = params.find(pp => pp.seriesName.includes("ON"));
+        const off = params.find(pp => pp.seriesName.includes("OFF"));
+        if (on && off && on.value !== null && off.value !== null) {
+          html += (on.value < off.value)
+            ? `<span style="color:${C.amber}">MV snapshot ${(off.value - on.value).toLocaleString("en-US")} behind — catches up on the next refresh tick</span>`
+            : `<span style="color:${C.good}">identical — the MV is fully caught up here</span>`;
+        }
+        return html;
+      };
+      mount(divA, {
+        tooltip: Object.assign(baseChart().tooltip, {formatter: explainGap}),
+        xAxis: Object.assign(baseChart().xAxis, {type: "category", data: days}),
+        yAxis: Object.assign(baseChart().yAxis, {type: "value"}),
+        series: asBars ? [
+          {name: "rewrite OFF (raw scan)", type: "bar", data: offData,
+           barMaxWidth: 30, itemStyle: {color: C.dim}},
+          {name: "rewrite ON (MV)", type: "bar", data: onData,
+           barMaxWidth: 30, itemStyle: {color: C.amber}},
+        ] : [
+          {name: "rewrite OFF (raw scan)", type: "line", smooth: true,
+           showSymbol: false,
+           data: offData,
+           lineStyle: {width: 5, color: "#93917f", type: "dotted"},
+           itemStyle: {color: C.dim, borderColor: "#1f1e1d", borderWidth: 1}},
+          {name: "rewrite ON (MV)", type: "line", smooth: true,
+           showSymbol: false,
+           data: onData,
+           lineStyle: {width: 2.5, color: C.amber},
+           itemStyle: {color: C.amber, borderColor: "#1f1e1d", borderWidth: 1}},
+        ],
+      });
+      // chart B: the difference you actually get — cost per query
+      mount(divB, {
+        legend: {show: false},
+        grid: {left: 8, right: 76, top: 20, bottom: 8, containLabel: true},
+        xAxis: Object.assign(baseChart().xAxis,
+          {type: "value", splitLine: {show: false}}),
+        yAxis: Object.assign(baseChart().yAxis,
+          {type: "category", data: ["rewrite ON (MV)", "rewrite OFF (raw scan)"],
+           axisLabel: {color: C.muted, fontSize: 11}}),
+        series: [{type: "bar", barMaxWidth: 26,
+          data: [
+            {value: p.meta.on.took_ms, itemStyle: {color: C.amber}},
+            {value: p.meta.off.took_ms, itemStyle: {color: C.dim}},
+          ],
+          label: {show: true, position: "right", color: C.text,
+                  formatter: c => c.value + " ms"}}],
+      });
+      chips.innerHTML = "";
+      kpi(chips, [
+        ["rewrite ON — query elapsed", `${p.meta.on.took_ms} ms`],
+        ["rewrite OFF — query elapsed", `${p.meta.off.took_ms} ms`],
+        ["speed-up this refresh", `${(p.meta.off.took_ms / Math.max(p.meta.on.took_ms, 1)).toFixed(1)}x`, true],
+        ["caveat", "ON trails OFF by 0-2 min", true],
+      ]);
+      paintActionRow(actWrap, FEATURE_ORDER[featureIdx].actions);
+    });
+  };
+}
+RENDERERS["rewrite-rollup"] = rewriteRenderer(7, "/api/rewrite/rollup", "viewers");
+RENDERERS["rewrite-join"] = rewriteRenderer(8, "/api/rewrite/join", "page views");
+
+RENDERERS["computed-columns"] = function(gen){
+  stage.innerHTML = "";
+  blurbCard(stage, FEATURE_ORDER[9].blurb, FEATURE_ORDER[9].vs);
+  const div = chartCard(stage, "Conversion rates per 1-minute window (derived columns)");
+  const tbl = el("div"); stage.appendChild(tbl);
+  sqlDetails(stage, FEATURE_ORDER[9].sql);
+  get("/api/computed-columns").then(p => {
+    if (gen !== routeGen) return;
+    if (chartError(div, p)) return;
+    const rows = rowsBy(p).reverse();
+    mount(div, {
+      xAxis: Object.assign(baseChart().xAxis, {type: "category", data: rows.map(r => r.window_start)}),
+      yAxis: Object.assign(baseChart().yAxis, {type: "value", max: 1}),
+      series: [
+        {name: "view→cart", type: "line", smooth: true, showSymbol: false, data: rows.map(r => Number(r.view_to_cart_rate))},
+        {name: "cart→buy", type: "line", smooth: true, showSymbol: false, data: rows.map(r => Number(r.cart_to_buy_rate))},
+      ],
+    });
+    tableCard(tbl, "Latest windows (newest first)", p, 15);
+  });
+};
+
+RENDERERS["asof-join"] = function(gen){
+  stage.innerHTML = "";
+  blurbCard(stage, FEATURE_ORDER[10].blurb, FEATURE_ORDER[10].vs);
+  const divA = chartCard(stage, "Avg country risk attached to page views (per day)");
+  const tbl = el("div"); stage.appendChild(tbl);
+  sqlDetails(stage, FEATURE_ORDER[10].sql);
+  get("/api/asof").then(p => {
+    if (gen !== routeGen) return;
+    if (chartError(divA, p)) return;
+    const rows = rowsBy(p);
+    const byDay = {};
+    rows.forEach(r => {
+      const d = byDay[r.day] = byDay[r.day] || {views: 0, risk: 0, n: 0};
+      d.views += Number(r.page_views); d.risk += Number(r.avg_risk_score); d.n += 1;
+    });
+    const days = Object.keys(byDay).sort();
+    mount(divA, {
+      xAxis: Object.assign(baseChart().xAxis, {type: "category", data: days}),
+      yAxis: Object.assign(baseChart().yAxis, {type: "value"}),
+      series: [
+        {name: "page views", type: "bar", data: days.map(d => byDay[d].views), barMaxWidth: 14},
+        {name: "avg risk (day avg)", type: "line", smooth: true, showSymbol: false,
+         data: days.map(d => Number((byDay[d].risk / byDay[d].n).toFixed(4)))},
+      ],
+    });
+    tableCard(tbl, "Day × country — the ASOF result", p, 40);
+  });
+};
+
+RENDERERS["grouping-sets"] = function(gen){
+  stage.innerHTML = "";
+  blurbCard(stage, FEATURE_ORDER[11].blurb, FEATURE_ORDER[11].vs);
+  const div = chartCard(stage, "Country-level rollup rows (g_day = 1)");
+  const tbl = el("div"); stage.appendChild(tbl);
+  sqlDetails(stage, FEATURE_ORDER[11].sql);
+  get("/api/grouping-sets").then(p => {
+    if (gen !== routeGen) return;
+    if (chartError(div, p)) return;
+    const rows = rowsBy(p);
+    const countryTotals = rows.filter(r => Number(r.g_day) === 1 && r.country !== "(all countries)");
+    mount(div, {
+      xAxis: Object.assign(baseChart().xAxis, {type: "category", data: countryTotals.map(r => r.country)}),
+      yAxis: Object.assign(baseChart().yAxis, {type: "value"}),
+      series: [{name: "page views", type: "bar", data: countryTotals.map(r => Number(r.page_views)), barMaxWidth: 16}],
+    });
+    tableCard(tbl, "Country subtotals top each block, then that country's days (newest first); (all countries) day totals after; grand total last", p, 100);
+  });
+};
+
+RENDERERS["unique-key"] = function(gen){
+  stage.innerHTML = "";
+  blurbCard(stage, FEATURE_ORDER[12].blurb, FEATURE_ORDER[12].vs);
+  const div = chartCard(stage, "UNIQUE KEY vs its AGGREGATE twin — per type");
+  const tbl = el("div"); stage.appendChild(tbl);
+  sqlDetails(stage, FEATURE_ORDER[12].sql);
+  get("/api/unique-key").then(p => {
+    if (gen !== routeGen) return;
+    if (chartError(div, p)) return;
+    const uq = rowsBy(p);
+    get("/api/wallet/sync-mv").then(p2 => {
+      if (gen !== routeGen) return;
+      if (p2.error) return;
+      const ag = rowsBy(p2.meta.aggregate_key);
+      const types = [...new Set([...uq.map(r => r.type), ...ag.map(r => r.type)])].sort();
+      const um = Object.fromEntries(uq.map(r => [r.type, r]));
+      const am = Object.fromEntries(ag.map(r => [r.type, r]));
+      mount(div, {
+        xAxis: Object.assign(baseChart().xAxis, {type: "category", data: types}),
+        yAxis: Object.assign(baseChart().yAxis, {type: "value"}),
+        series: [
+          {name: "UNIQUE KEY (task-fed)", type: "bar", data: types.map(t => Number(um[t]?.total || 0)), barMaxWidth: 18},
+          {name: "AGGREGATE KEY (ingest-fed)", type: "bar", data: types.map(t => Number(am[t]?.total_amount || 0)), barMaxWidth: 18},
+        ],
+      });
+    });
+    tableCard(tbl, "wallet_type_totals_unique (with updated_at)", p, 10);
+    if (p.meta.tasks && p.meta.tasks.rows.length) {
+      tableCard(tbl, "Scheduled tasks on sr_local_db", p.meta.tasks, 10);
+    }
+  });
+};
+
+RENDERERS["stream-load"] = function(gen){
+  stage.innerHTML = "";
+  blurbCard(stage, FEATURE_ORDER[14].blurb, FEATURE_ORDER[14].vs);
+  const actWrap = el("div"); stage.appendChild(actWrap);
+  const tbl = el("div"); stage.appendChild(tbl);
+  sqlDetails(stage, FEATURE_ORDER[14].sql);
+  let lastLabel = null;
+  const refreshRows = (attempts = 3, force = false) =>
+    get("/api/demo/stream-load-rows" + (force ? "?force=1" : "")).then(p => {
+    if (gen !== routeGen) return;
+    tbl.innerHTML = "";
+    // the batch this page loaded stays highlighted inside the live table —
+    // a separate batch table duplicated it (user review 2026-12-20)
+    tableCard(tbl, "Latest landed rows", p, 10,
+      r => (lastLabel && r.label === lastLabel) ? "hl" : null);
+    // the receipt can return a beat before the batch is SELECT-visible —
+    // retry until it shows up (a fixed +1s refresh raced it, seen live)
+    if (lastLabel && attempts > 0 &&
+        !p.rows.some(r => r[0] === lastLabel)) {
+      setTimeout(() => refreshRows(attempts - 1), 1200);
+    }
+  });
+  refreshRows();
+  paintActionRow(actWrap, FEATURE_ORDER[14].actions.map(
+    a => ({...a, after: (r) => {
+      // only re-target the highlight on success — an error payload has no
+      // label, and clearing here would un-highlight the previous batch
+      if (r.meta && r.meta.label) lastLabel = r.meta.label;
+      // force: the action changed the world — the 10s TTL cache still
+      // holds the pre-action snapshot and the retries would all hit it
+      refreshRows(12, true);
+    }})));
+};
+
+RENDERERS["delete-via-load"] = function(gen){
+  stage.innerHTML = "";
+  blurbCard(stage, FEATURE_ORDER[15].blurb, FEATURE_ORDER[15].vs);
+  const actWrap = el("div"); stage.appendChild(actWrap);
+  const tbl = el("div"); stage.appendChild(tbl);
+  sqlDetails(stage, FEATURE_ORDER[15].sql);
+  let lastTouched = null;
+  let lastVictim = null;
+  const refreshRows = (force = false) =>
+    Promise.all([
+      get("/api/demo/delete-rows" + (force ? "?force=1" : "")),
+      get("/api/demo/delete-history"),
+    ]).then(([p, hist]) => {
+    if (gen !== routeGen) return;
+    tbl.innerHTML = "";
+    ledger.innerHTML = "";   // tableCard appends — clear the previous render
+    // the rows this run touched stay highlighted (mirroring page 14), and
+    // the tombstoned row renders as a struck-through ghost AT ITS OLD
+    // POSITION — a delete that leaves no trace is invisible (user review)
+    if (lastVictim) {
+      // at the TOP: the victim is an old row, and its sorted position can
+      // fall beyond the 20-row cap (seen live) — visibility wins. Cap the
+      // live rows BEFORE unshifting, or the ghost pushes the last real row
+      // past the slice (also seen live).
+      p.rows = p.rows.slice(0, 19);
+      p.rows.unshift([lastVictim.tx_id,
+        `${lastVictim.note} — tombstoned`, lastVictim.amount]);
+    }
+    tableCard(tbl, "Current rows (the struck-through row is the tombstone)", p, 20,
+      r => {
+        if (lastVictim && r.tx_id === lastVictim.tx_id) return "ghost";
+        return (lastTouched && lastTouched.includes(r.tx_id)) ? "hl" : null;
+      });
+    tableCard(ledger, "Tombstone ledger (what the deletes destroyed)", hist, 8);
+  });
+  const ledger = el("div"); stage.appendChild(ledger);
+  refreshRows();
+  paintActionRow(actWrap, FEATURE_ORDER[15].actions.map(
+    a => ({...a, after: (r) => {
+      // the server names the rows this run touched (fresh upserts + the
+      // corrected previous row) and hands back the victim's full row
+      lastTouched = (r.meta && r.meta.touched) || [];
+      lastVictim = (r.meta && r.meta.victim) || null;
+      refreshRows(true);
+    }})));
+};
+
+RENDERERS["workload-groups"] = function(gen){
+  stage.innerHTML = "";
+  blurbCard(stage, FEATURE_ORDER[13].blurb, FEATURE_ORDER[13].vs);
+  const div = chartCard(stage, "CPU weight per resource group (snapshot)");
+  const tbl = el("div"); stage.appendChild(tbl);
+  sqlDetails(stage, FEATURE_ORDER[13].sql);
+  get("/api/workload-groups").then(p => {
+    if (gen !== routeGen) return;
+    if (chartError(div, p)) return;
+    const rows = rowsBy(p);
+    mount(div, {
+      xAxis: Object.assign(baseChart().xAxis, {type: "category", data: rows.map(r => r.group_name)}),
+      yAxis: Object.assign(baseChart().yAxis, {type: "value"}),
+      series: [{name: "cpu_weight", type: "bar", data: rows.map(r => Number(r.cpu_weight)), barMaxWidth: 26,
+                itemStyle: {color: rows.map(r => r.group_name === "rg_superset_demo" ? C.amber : C.dim)}}],
+    });
+    tableCard(tbl, "SHOW RESOURCE GROUPS ALL (live)", p.meta.live, 10);
+  });
+};
+
+/* --------------------------------------------------------------- boot */
+
+route();
+</script>
+</body>
+</html>

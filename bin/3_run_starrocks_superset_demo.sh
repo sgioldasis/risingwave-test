@@ -274,12 +274,20 @@ done
 
 # pgweb removed: CloudBeaver (started with the stack) covers Postgres browsing.
 
+# StarRocks demo feature UI (host process, like the producers): one page per
+# StarRocks feature, live charts straight from SR :9030. 4_run_starrocks_ui.sh
+# is port-guarded + detached so re-clicking never restarts it and it survives
+# this session ending — same reasoning as the producers above.
+echo "=== Starting the StarRocks demo feature UI ==="
+./bin/4_run_starrocks_ui.sh || true
+
 ELAPSED=$((SECONDS - START_SECONDS))
 echo ""
 echo "=== StarRocks Superset demo is up ==="
 echo ""
 echo "  ⏱️  Total time: $((ELAPSED / 60))m $((ELAPSED % 60))s (${ELAPSED}s)"
 echo ""
+echo "  🎮 StarRocks demo UI:     http://localhost:4003 (one page per feature, ←/→ to navigate)"
 echo "  📊 Superset:              http://localhost:3002 (admin / sr_poc_admin_2026)"
 echo "  - Funnel Dashboard:       http://localhost:3002/superset/dashboard/funnel-dashboard/"
 echo "  - Wallet Upsert Demo:     http://localhost:3002/superset/dashboard/wallet-upsert-demo/"

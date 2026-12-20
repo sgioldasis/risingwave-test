@@ -38,6 +38,7 @@ devbox shell          # sets up venv, starts local Postgres, loads .env
 ./bin/4_run_modern.sh      # React dashboard (port 4000) + FastAPI backend
 ./bin/4_run_ml_serving.sh  # ML prediction API (port 8001)
 ./bin/4_run_ai_adapter.sh  # System One adapter (port 8011): bridges RisingWave's ai_risk UDF to the LLM gateway; token from env/.env/~/.claude/settings.json
+./bin/4_run_starrocks_ui.sh  # StarRocks demo feature UI (port 4003): one page per feature; also auto-started by 3_run_starrocks_superset_demo.sh
 
 # Query Iceberg externally
 ./bin/5_duckdb_iceberg.sh
@@ -129,6 +130,7 @@ Dagster (`orchestration/`) runs on ports 3000 (webserver) + daemon. Storage is S
 | MinIO console | http://localhost:9400 (hummockadmin/hummockadmin) |
 | Trino | http://localhost:9080 |
 | React dashboard | http://localhost:4000 |
+| StarRocks demo UI | http://localhost:4003 (one page per feature; ←/→ navigates; starts with the Superset demo) |
 | Superset (BI) | http://localhost:3002 (admin/sr_poc_admin_2026) |
 | ML API docs | http://localhost:8001/docs |
 | System One adapter (AI Risk) | http://localhost:8011 (health GET; holds the only LLM gateway token — never echoed, never in RisingWave) |

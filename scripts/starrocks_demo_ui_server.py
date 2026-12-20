@@ -1,0 +1,972 @@
+#!/usr/bin/env python3
+"""StarRocks demo feature UI — API + static server (port 4003).
+
+One page per StarRocks feature (docs/poc/starrocks_demo_ui.html): each page
+explains a feature, charts it live from StarRocks, and links to the Superset
+dashboard that first showcased it. This server mirrors the structure of
+scripts/reverse_etl_demo_server.py (stdlib http.server, no framework):
+
+  - GET  /                      → the SPA (docs/poc/starrocks_demo_ui.html)
+  - GET  /js/echarts.min.js     → vendored ECharts (no CDN, offline-capable)
+  - GET  /api/<endpoint>        → cached feature payloads (pymysql → SR :9030)
+  - POST /api/action/<name>     → allowlisted, safe/idempotent demo actions
+
+Read-only by design, with two exceptions, both on UI-owned demo tables
+(stream_load_demo, delete_via_load_demo — created IF NOT EXISTS, never
+TRUNCATEd; the CLI demos in bin/3_starrocks_*.sh own their resets), plus
+REFRESH MATERIALIZED VIEW on an allowlist of two MVs.
+
+Error philosophy (same as the reference server): a failed query is NOT a 500 —
+it returns 200 with {"error": "<human message>"} so the page can render an
+honest error card. Messages classify the cause (RisingWave down, Databricks/VPN
+down, StarRocks down) because the whole point of several feature pages is which
+dependency they survive.
+"""
+
+import json
+import math
+import os
+import random
+import socket
+import subprocess
+import threading
+import time
+import urllib.parse
+import urllib.request
+from datetime import date, datetime, timedelta, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from itertools import count
+from decimal import Decimal
+from pathlib import Path
+
+import pymysql
+
+HOST = os.environ.get("STARROCKS_HOST", "127.0.0.1")
+PORT = int(os.environ.get("STARROCKS_PORT", "9030"))
+USER = os.environ.get("STARROCKS_USER", "root")
+PASSWORD = os.environ.get("STARROCKS_PASSWORD", "")
+PORT_SERVE = int(os.environ.get("PORT", "4003"))
+
+REPO = Path(__file__).resolve().parent.parent
+HTML_PATH = REPO / "docs" / "poc" / "starrocks_demo_ui.html"
+JS_DIR = REPO / "docs" / "poc" / "js"
+
+REWRITE_OFF_INIT = "SET SESSION enable_materialized_view_rewrite=0"
+REFRESHABLE_MVS = ("mv_unified_funnel_summary", "mv_funnel_country_daily")
+EXPLAINABLE_QUERIES = ("rollup", "join")
+
+# The rewrite demo's chart SQL, verbatim from the Superset virtual datasets
+# (superset/assets/export/datasets/). Kept in one place: the same text runs
+# twice per rewrite payload (default session = rewrite ON, init_command
+# session = rewrite OFF), and the EXPLAIN action explains exactly this.
+SQL_REWRITE_ROLLUP = (
+    "SELECT DATE(window_start) AS day, country, SUM(viewers) AS viewers "
+    "FROM databricks_uc.sr_poc_vented_test2.funnel_summary_historical "
+    "GROUP BY day, country"
+)
+SQL_REWRITE_JOIN = (
+    "SELECT DATE(p.event_time) AS day, u.country, COUNT(*) AS page_views "
+    "FROM sr_local_db.page_views_direct p "
+    "JOIN sr_local_db.dim_users u ON p.user_id = u.user_id "
+    "GROUP BY day, country"
+)
+SQL_ASOF = (
+    "SELECT DATE(e.event_time) AS day, e.country, COUNT(*) AS page_views, "
+    "round(AVG(c.risk_score), 4) AS avg_risk_score, "
+    "round(MAX(c.risk_score), 4) AS max_risk_score "
+    "FROM (SELECT p.event_time, u.country FROM sr_local_db.page_views_direct p "
+    "JOIN sr_local_db.dim_users u ON p.user_id = u.user_id) e "
+    "ASOF JOIN sr_local_db.country_scores c "
+    "ON e.country = c.country AND e.event_time >= c.ts "
+    "GROUP BY DATE(e.event_time), e.country"
+)
+SQL_GROUPING_SETS = (
+    "SELECT COALESCE(u.country, '(all countries)') AS country, "
+    "COALESCE(CAST(DATE(p.event_time) AS VARCHAR), '(all days)') AS day, "
+    "COUNT(*) AS page_views, "
+    "GROUPING(u.country) AS g_country, GROUPING(DATE(p.event_time)) AS g_day "
+    "FROM sr_local_db.page_views_direct p "
+    "JOIN sr_local_db.dim_users u ON p.user_id = u.user_id "
+    "GROUP BY GROUPING SETS ((u.country), (DATE(p.event_time)), "
+    "(u.country, DATE(p.event_time)), ())"
+)
+
+# ---------------------------------------------------------------- helpers
+
+
+def _json_safe(v):
+    if isinstance(v, Decimal):
+        return str(v)
+    if isinstance(v, datetime):
+        return v.isoformat(sep=" ")
+    if isinstance(v, date):
+        return v.isoformat()
+    if isinstance(v, bytes):
+        return v.decode("utf-8", "replace")
+    return v
+
+
+def _connect(rewrite_off=False, read_timeout=None):
+    kwargs = dict(
+        host=HOST, port=PORT, user=USER, password=PASSWORD,
+        connect_timeout=3, charset="utf8mb4",
+    )
+    if rewrite_off:
+        kwargs["init_command"] = REWRITE_OFF_INIT
+    if read_timeout:
+        kwargs["read_timeout"] = read_timeout
+    return pymysql.connect(**kwargs)
+
+
+def _query(sql, rewrite_off=False, read_timeout=None):
+    """Run one statement; return {"columns", "rows", "took_ms"}."""
+    t0 = time.monotonic()
+    conn = _connect(rewrite_off=rewrite_off, read_timeout=read_timeout)
+    try:
+        with conn.cursor() as cur:
+            cur.execute(sql)
+            columns = [d[0] for d in cur.description] if cur.description else []
+            raw = cur.fetchall() if cur.description else []
+            rows = [[_json_safe(v) for v in row] for row in raw]
+    finally:
+        conn.close()
+    return {"columns": columns, "rows": rows,
+            "took_ms": int((time.monotonic() - t0) * 1000)}
+
+
+_CACHE: dict = {}
+_CACHE_LOCK = threading.Lock()
+
+
+def _cached(key, ttl, build, force=False):
+    """TTL cache for successes only — a failed build is retried next call.
+    force=True (the UI's ↻ refresh button) skips the hit and rebuilds, so a
+    manual refresh can never return the same bytes as the previous poll."""
+    now = time.monotonic()
+    if not force:
+        with _CACHE_LOCK:
+            hit = _CACHE.get(key)
+            if hit and now - hit[0] < ttl:
+                payload = dict(hit[1])
+                payload["cached"] = True
+                return payload
+    payload = build()
+    payload["cached"] = False
+    if not payload.get("error"):
+        with _CACHE_LOCK:
+            _CACHE[key] = (now, payload)
+    return payload
+
+
+def _classify_error(exc):
+    """Map a pymysql failure to a message that names the likely cause."""
+    text = str(exc)
+    lowered = text.lower()
+    if "public" in lowered and "unknown database" in lowered:
+        return ("RisingWave is down or unreachable — the federated view can't "
+                "resolve its hot branch. See the 'Live vs cached' feature, "
+                "which keeps serving without RW (that's its point).")
+    if "4566" in lowered or "failed to initialize pool" in lowered:
+        return ("RisingWave is down or unreachable — this view federates to it "
+                "live. See the 'Live vs cached' feature.")
+    if "databricks" in lowered and ("failed to connect" in lowered
+                                    or "timed out" in lowered
+                                    or "connection refused" in lowered
+                                    or "name or service not known" in lowered):
+        return ("Databricks UC catalog unreachable — is the VPN on? The "
+                "Databricks-cold branch of this view needs it.")
+    if ("unknown table" in lowered or "unknown view" in lowered
+            or "5502" in lowered):
+        # seen live 2026-12-20: pages visited during the post-restart window,
+        # while the Dagster setup job rebuilds the SR objects
+        return ("One of this page's tables/views doesn't exist right now — "
+                "after a stack (re)start the Dagster setup job rebuilds the "
+                "demo objects. The page polls and fills in on its own (or "
+                "hit ↻ refresh in a moment).")
+    if ("2003" in lowered or "can't connect" in lowered
+            or "connection refused" in lowered):
+        return (f"StarRocks isn't reachable on {HOST}:{PORT} — is the demo "
+                "stack up? (./bin/3_run_starrocks_superset_demo.sh)")
+    return text[:300]
+
+
+def _payload(build):
+    try:
+        result = build()
+        result.setdefault("meta", {})
+        result.setdefault("error", None)
+        return result
+    except Exception as exc:  # noqa: BLE001 — the page renders the message
+        return {"columns": [], "rows": [], "meta": {},
+                "error": _classify_error(exc), "cached": False}
+
+
+def _rows(sql, rewrite_off=False, read_timeout=None):
+    r = _query(sql, rewrite_off=rewrite_off, read_timeout=read_timeout)
+    return r
+
+
+# ------------------------------------------------------------ GET payloads
+
+
+def _probe(name, fn):
+    try:
+        fn()
+        return {"ok": True, "error": None}
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "error": _classify_error(exc)}
+
+
+def _build_health():
+    parts = {}
+
+    def sr():
+        _query("SELECT 1")
+    parts["starrocks"] = _probe("starrocks", sr)
+
+    def rw():
+        _query("SELECT 1 FROM risingwave.public.funnel_summary LIMIT 1")
+    parts["risingwave"] = _probe("risingwave", rw)
+
+    def uc():
+        _query("SELECT 1 FROM databricks_uc.sr_poc_vented_test2."
+               "funnel_summary_historical LIMIT 1")
+    parts["databricks"] = _probe("databricks", uc)
+
+    def superset():
+        with urllib.request.urlopen("http://localhost:3002/health",
+                                    timeout=3) as resp:
+            resp.read(64)
+    parts["superset"] = _probe("superset", superset)
+    return {"columns": ["service", "ok", "error"],
+            "rows": [[k, v["ok"], v["error"]] for k, v in parts.items()],
+            "meta": {"parts": parts}}
+
+
+def _mv_states():
+    r = _query("SHOW MATERIALIZED VIEWS IN sr_local_db")
+    cols = r["columns"]
+    idx = {c: i for i, c in enumerate(cols)}
+    wanted = ("name", "refresh_type", "last_refresh_finished_time",
+              "last_refresh_state", "rows", "query_rewrite_status")
+    out = []
+    for row in r["rows"]:
+        out.append({w: row[idx[w]] for w in wanted if w in idx})
+    return out
+
+
+def _build_overview():
+    counts = {}
+    for table in ("page_views_direct", "wallet_transactions",
+                  "wallet_transactions_direct_kafka", "wallet_transactions_log",
+                  "funnel_window_stats"):
+        r = _query(f"SELECT COUNT(*) FROM sr_local_db.{table}")
+        counts[table] = r["rows"][0][0]
+    r = _query("SELECT MAX(window_start) FROM sr_local_db.funnel_summary_direct")
+    counts["funnel_summary_direct.max_window_start"] = r["rows"][0][0]
+    return {"columns": ["object", "value"],
+            "rows": [[k, v] for k, v in counts.items()],
+            "meta": {"mvs": _mv_states()}}
+
+
+def _build_funnel_serving():
+    daily = _query(
+        "SELECT DATE(window_start) AS day, SUM(viewers) AS viewers, "
+        "SUM(carters) AS carters, SUM(purchasers) AS purchasers "
+        "FROM sr_local_db.dashboard_funnel_serving "
+        "GROUP BY day ORDER BY day DESC LIMIT 30")
+    hour = _query(
+        "SELECT window_start, viewers, carters, purchasers "
+        "FROM sr_local_db.dashboard_funnel_serving "
+        "WHERE window_start >= DATE_SUB(NOW(), INTERVAL 1 HOUR) "
+        "ORDER BY window_start")
+    return {"columns": daily["columns"], "rows": daily["rows"],
+            "meta": {"hour": hour, "took_ms": daily["took_ms"]}}
+
+
+def _build_cached_vs_live():
+    daily = _query(
+        "SELECT DATE(window_start) AS day, SUM(viewers) AS viewers, "
+        "SUM(carters) AS carters, SUM(purchasers) AS purchasers "
+        "FROM sr_local_db.dashboard_funnel_serving_cached_direct "
+        "GROUP BY day ORDER BY day DESC LIMIT 30")
+    mv_max = _query("SELECT MAX(window_start) FROM sr_local_db."
+                    "mv_unified_funnel_summary")["rows"][0][0]
+    direct_max = _query("SELECT MAX(window_start) FROM sr_local_db."
+                        "funnel_summary_direct")["rows"][0][0]
+    mv_state = next((m for m in _mv_states()
+                     if m.get("name") == "mv_unified_funnel_summary"), {})
+    return {"columns": daily["columns"], "rows": daily["rows"],
+            "meta": {"mv_max_window_start": mv_max,
+                     "direct_max_window_start": direct_max,
+                     "mv": mv_state}}
+
+
+def _build_agg_vs_direct():
+    agg = _query(
+        "SELECT day, SUM(viewers) AS viewers, SUM(carters) AS carters, "
+        "SUM(purchasers) AS purchasers "
+        "FROM sr_local_db.funnel_daily_totals_agg "
+        "GROUP BY day ORDER BY day DESC LIMIT 30")
+    direct = _query(
+        "SELECT DATE(window_start) AS day, SUM(viewers) AS viewers, "
+        "SUM(carters) AS carters, SUM(purchasers) AS purchasers "
+        "FROM sr_local_db.funnel_summary_direct "
+        "GROUP BY day ORDER BY day DESC LIMIT 30")
+    return {"columns": agg["columns"],
+            "rows": agg["rows"],
+            "meta": {"agg_took_ms": agg["took_ms"],
+                     "direct": direct}}
+
+
+def _build_distincts():
+    totals = _query(
+        "SELECT viewers_exact, viewers_bitmap, viewers_hll, hll_error_pct "
+        "FROM sr_local_db.funnel_distinct_comparison")
+    exact = _query(
+        "SELECT DATE(event_time) AS day, COUNT(DISTINCT user_id) AS viewers "
+        "FROM sr_local_db.page_views_direct "
+        "GROUP BY day ORDER BY day DESC LIMIT 7")
+    sketches = _query(
+        "SELECT day, BITMAP_UNION_COUNT(viewers_bitmap) AS viewers_bitmap, "
+        "HLL_UNION_AGG(viewers_hll) AS viewers_hll "
+        "FROM sr_local_db.mv_funnel_distinct_daily "
+        "GROUP BY day ORDER BY day DESC LIMIT 7")
+    return {"columns": totals["columns"], "rows": totals["rows"],
+            "meta": {"exact_by_day": exact, "sketches_by_day": sketches}}
+
+
+def _build_wallet_upserts():
+    rw_latest = _query(
+        "SELECT transaction_id, account_id, type, amount, status, event_time "
+        "FROM sr_local_db.wallet_transactions "
+        "ORDER BY event_time DESC LIMIT 10")
+    kafka_latest = _query(
+        "SELECT transaction_id, account_id, type, amount, status, event_time "
+        "FROM sr_local_db.wallet_transactions_direct_kafka "
+        "ORDER BY event_time DESC LIMIT 10")
+    rw_by_type = _query(
+        "SELECT type, COUNT(*) AS cnt, SUM(amount) AS total_amount "
+        "FROM sr_local_db.wallet_transactions GROUP BY type ORDER BY type")
+    kafka_by_type = _query(
+        "SELECT type, COUNT(*) AS cnt, SUM(amount) AS total_amount "
+        "FROM sr_local_db.wallet_transactions_direct_kafka "
+        "GROUP BY type ORDER BY type")
+    by_status = _query(
+        "SELECT status, COUNT(*) AS cnt FROM sr_local_db.wallet_transactions "
+        "GROUP BY status ORDER BY status")
+    return {"columns": rw_by_type["columns"], "rows": rw_by_type["rows"],
+            "meta": {"rw_latest": rw_latest, "kafka_latest": kafka_latest,
+                     "kafka_by_type": kafka_by_type, "by_status": by_status}}
+
+
+def _build_wallet_sync_mv():
+    # A synchronous (rollup) MV is NOT a standalone table — querying it by
+    # name fails with "Unknown table" (seen live 2026-12-20). You query the
+    # BASE table and the optimizer serves the aggregate from the MV — that
+    # transparency is the feature. (The Superset chart reads the base table
+    # too; only SHOW MATERIALIZED VIEWS sees the MV object itself.)
+    mv_base = _query(
+        "SELECT type, SUM(amount) AS total_amount, "
+        "COUNT(transaction_id) AS event_count, "
+        "MAX(event_time) AS last_event_time "
+        "FROM sr_local_db.wallet_transactions_log GROUP BY type ORDER BY type")
+    agg = _query(
+        "SELECT type, total_amount, event_count, last_event_time "
+        "FROM sr_local_db.wallet_type_totals_agg ORDER BY type")
+    return {"columns": mv_base["columns"], "rows": mv_base["rows"],
+            "meta": {"aggregate_key": agg}}
+
+
+def _rewrite_pair(sql):
+    """Run the same chart SQL on both sessions; report elapsed per side."""
+    on = _query(sql)
+    off = _query(sql, rewrite_off=True)
+    return {"on": on, "off": off}
+
+
+def _daily_totals(result):
+    """Fold a (day, country, metric) result into per-day totals."""
+    by_day = {}
+    idx_day = result["columns"].index("day")
+    metric_cols = [c for c in result["columns"]
+                   if c not in ("day", "country")]
+    for row in result["rows"]:
+        day = row[idx_day]
+        acc = by_day.setdefault(day, {c: 0 for c in metric_cols})
+        for c in metric_cols:
+            v = row[result["columns"].index(c)]
+            try:
+                acc[c] += float(v)
+            except (TypeError, ValueError):
+                pass
+    days = sorted(by_day)
+    return {"columns": ["day", *metric_cols],
+            "rows": [[d, *[by_day[d][c] for c in metric_cols]] for d in days]}
+
+
+def _build_rewrite_rollup():
+    pair = _rewrite_pair(SQL_REWRITE_ROLLUP)
+    return {"columns": pair["on"]["columns"], "rows": pair["on"]["rows"],
+            "meta": {"on": pair["on"], "off": pair["off"],
+                     "on_daily": _daily_totals(pair["on"]),
+                     "off_daily": _daily_totals(pair["off"]),
+                     "sql": SQL_REWRITE_ROLLUP}}
+
+
+def _build_rewrite_join():
+    pair = _rewrite_pair(SQL_REWRITE_JOIN)
+    return {"columns": pair["on"]["columns"], "rows": pair["on"]["rows"],
+            "meta": {"on": pair["on"], "off": pair["off"],
+                     "on_daily": _daily_totals(pair["on"]),
+                     "off_daily": _daily_totals(pair["off"]),
+                     "sql": SQL_REWRITE_JOIN}}
+
+
+def _build_computed_columns():
+    r = _query(
+        "SELECT window_start, viewers, carters, purchasers, "
+        "view_to_cart_rate, cart_to_buy_rate "
+        "FROM sr_local_db.funnel_window_stats "
+        "ORDER BY window_start DESC LIMIT 60")
+    return {"columns": r["columns"], "rows": r["rows"],
+            "meta": {"note": "rows newest-first; rates were derived at write "
+                             "time by the table's computed columns"}}
+
+
+def _build_asof():
+    r = _query(SQL_ASOF)
+    rows = sorted(r["rows"], key=lambda x: (x[0], x[1]))
+    return {"columns": r["columns"], "rows": rows,
+            "meta": {"sql": SQL_ASOF}}
+
+
+def _grouping_sets_sort_key(row):
+    """Report order for GROUPING SETS output — subtotal-led blocks: each
+    country's "(all days)" total heads its own block, followed by that
+    country's days (newest first, via the stable day-DESC pre-sort); then
+    the "(all countries)" per-day totals; the grand total closes the table.
+    (User review 2026-12-20: "the country total for all days should be on
+    top of each country".)"""
+    (country, _day, _views, g_country, g_day) = row
+    gc, gd = int(g_country), int(g_day)
+    # country is the BLOCK prefix; the rank inside it puts the subtotal on top
+    if gc == 0 and gd == 1:          # country subtotal — tops its block
+        return (0, country, 0)
+    if gc == 0 and gd == 0:          # that country's detail days
+        return (0, country, 1)
+    if gc == 1 and gd == 0:          # "(all countries)" per day
+        return (1, "", 0)
+    return (2, "", 0)                # the grand total
+
+
+def _build_grouping_sets():
+    r = _query(SQL_GROUPING_SETS)
+    # pass 1: day descending everywhere (stable); pass 2: level+country —
+    # stability keeps day-desc inside each (level, country) block
+    rows = sorted(r["rows"], key=lambda x: x[1] or "", reverse=True)
+    rows = sorted(rows, key=_grouping_sets_sort_key)
+    return {"columns": r["columns"], "rows": rows,
+            "meta": {"sql": SQL_GROUPING_SETS}}
+
+
+def _build_unique_key():
+    table = _query(
+        "SELECT type, total, updated_at FROM sr_local_db.wallet_type_totals_unique "
+        "ORDER BY total DESC")
+    tasks = _query(
+        "SELECT TASK_NAME, SCHEDULE, CREATOR FROM information_schema.tasks "
+        "WHERE `DATABASE` = 'sr_local_db'")
+    return {"columns": table["columns"], "rows": table["rows"],
+            "meta": {"tasks": tasks}}
+
+
+_TOMBSTONE_LEDGER: list = []  # [tx_id, note, amount, vanished_at], newest last
+
+
+def _build_delete_history():
+    return {"columns": ["tx_id", "note", "amount", "tombstoned_at"],
+            "rows": list(reversed(_TOMBSTONE_LEDGER)),
+            "meta": {"note": "this ledger lives in the UI server's memory "
+                             "(resets when it restarts) — the deleted rows "
+                             "are gone from StarRocks; this is their "
+                             "tombstone record"}}
+
+
+def _demo_table_rows(table, sql, empty_hint):
+    """Rows of a UI-owned demo table; it only exists after its action ran,
+    so a missing table gets an inviting message instead of a SQL error."""
+    try:
+        r = _query(sql)
+    except Exception as exc:  # noqa: BLE001
+        if "unknown table" in str(exc).lower() or "5502" in str(exc):
+            return {"columns": [], "rows": [], "error": empty_hint}
+        raise
+    return {"columns": r["columns"], "rows": r["rows"], "meta": {}}
+
+
+def _build_stream_load_rows():
+    return _demo_table_rows(
+        "stream_load_demo",
+        "SELECT label, item_id, qty, price, loaded_at FROM sr_local_db."
+        "stream_load_demo ORDER BY loaded_at DESC, item_id LIMIT 10",
+        "The stream_load_demo table appears once you press 'Stream Load a "
+        "batch' above.")
+
+
+def _delete_rows_age_key(row):
+    """Newest-first across BOTH tx_id eras: the legacy ms-era keys are
+    5-6 digit numbers (83881), the epoch-era ones are 10 digits
+    (1797751617) — raw string order interleaves them wrong in BOTH
+    directions, so rank by era (epoch > legacy) then number desc. The
+    row suffix breaks ties WITHIN a run: all three batch rows share the
+    run number, and without it the engine's arbitrary order leaks
+    through the stable sort as -1, -3, -2 (seen live 2026-12-20)."""
+    parts = row[0].split("-")
+    num, n = int(parts[2]), int(parts[3])
+    return (0, -num, n) if num > 10**9 else (1, -num, n)
+
+
+def _build_delete_rows():
+    r = _demo_table_rows(
+        "delete_via_load_demo",
+        "SELECT tx_id, note, amount FROM sr_local_db.delete_via_load_demo",
+        "The delete_via_load_demo table appears once you press 'Fire a CDC "
+        "tombstone' above.")
+    if not r.get("error") and r.get("rows"):
+        r["rows"] = sorted(r["rows"], key=_delete_rows_age_key)[:20]
+    return r
+
+
+def _build_workload_groups():
+    snapshot = _query(
+        "SELECT group_name, cpu_weight, mem_limit, updated_at "
+        "FROM sr_local_db.resource_group_snapshot ORDER BY group_name")
+    live = _query("SHOW RESOURCE GROUPS ALL")
+    return {"columns": snapshot["columns"], "rows": snapshot["rows"],
+            "meta": {"live": live}}
+
+
+# ------------------------------------------------------------- POST actions
+
+
+_LABEL_SEQ = count()
+
+
+def _next_label(prefix):
+    # millisecond timestamp + a monotonic counter: two calls in the same
+    # millisecond must still produce distinct labels (labels are global).
+    return f"{prefix}_{int(time.time() * 1000)}{next(_LABEL_SEQ)}"
+
+
+def _stream_load(table, label, payload, columns_header):
+    """POST a JSON batch to the FE's HTTP endpoint.
+
+    The curl runs INSIDE the superset container: the FE requires the
+    'Expect: 100-continue' handshake, which hangs through Docker's host
+    port-forward (verified in bin/3_starrocks_stream_load_demo.sh).
+    """
+    cmd = (
+        "curl -sS --location-trusted -m 30 -u root: "
+        "-H 'Expect: 100-continue' "
+        f"-H 'label: {label}' "
+        f"-H 'columns: {columns_header}' "
+        "-H 'format: json' "
+        "-H 'strip_outer_array: true' "
+        "-T - "
+        f"'http://starrocks:8030/api/sr_local_db/{table}/_stream_load'"
+    )
+    proc = subprocess.run(
+        ["docker", "exec", "-i", "superset", "sh", "-c", cmd],
+        input=payload,  # text=True: subprocess encodes str input itself
+        capture_output=True, text=True, timeout=45,
+    )
+    out = proc.stdout.strip()
+    try:
+        receipt = json.loads(out)
+    except json.JSONDecodeError:
+        receipt = {"Status": "UNPARSEABLE", "Message": out[:400]
+                   or proc.stderr[:400]}
+    return receipt
+
+
+STREAM_LOAD_DDL = (
+    "CREATE TABLE IF NOT EXISTS sr_local_db.stream_load_demo ("
+    "label VARCHAR(64) NOT NULL, item_id VARCHAR(32) NOT NULL, "
+    "qty INT, price DECIMAL(38, 9), loaded_at DATETIME) "
+    "PRIMARY KEY (label, item_id) DISTRIBUTED BY HASH(item_id)"
+)
+DELETE_LOAD_DDL = (
+    "CREATE TABLE IF NOT EXISTS sr_local_db.delete_via_load_demo ("
+    "tx_id VARCHAR(64) NOT NULL, note VARCHAR(64), amount DECIMAL(38,9)) "
+    "PRIMARY KEY (tx_id) DISTRIBUTED BY HASH(tx_id)"
+)
+
+
+def _action_stream_load(_body):
+    """A fixed payload landed the same SKU-001..004 rows on every click,
+    so the table never visibly changed (user review 2026-12-20) — each
+    batch is now randomized: 3-5 SKUs, varied qtys and prices."""
+    _query(STREAM_LOAD_DDL)
+    label = _next_label("sr_demo_ui")
+    n_items = random.randint(3, 5)
+    rows = [{"label": label, "item_id": f"SKU-{i:03d}",
+             "qty": random.randint(1, 15),
+             "price": round(random.uniform(0.5, 300), 2)}
+            for i in range(1, n_items + 1)]
+    batch = json.dumps(rows)
+    header = "label, item_id, qty, price, loaded_at=now()"
+    receipt1 = _stream_load("stream_load_demo", label, batch, header)
+    # Exactly-once proof: the identical POST + label is rejected server-side.
+    receipt2 = _stream_load("stream_load_demo", label, batch, header)
+    # no row payload: the page's own "latest landed rows" table refreshes
+    # after the action — two near-identical tables read as a bug (user review)
+    return {"columns": [], "rows": [],
+            "meta": {"label": label, "receipt_first": receipt1,
+                     "receipt_retry": receipt2,
+                     "summary": f"{n_items} rows landed under "
+                                f"{label}; the table below is the live state"}}
+
+
+def _action_delete_via_load(_body):
+    """Each click must VISIBLY change the table (user review 2026-12-20:
+    fixed keys were idempotent, so repeat clicks looked like no-ops). So:
+    fresh keys per run, the __op=0 correction rewrites a PREVIOUS run's row
+    (the value flips where the user can see it), and the __op=1 tombstone
+    removes the oldest visible row."""
+    _query(DELETE_LOAD_DDL)
+    existing = _query("SELECT tx_id FROM sr_local_db.delete_via_load_demo "
+                      "WHERE tx_id LIKE 'TX-UI-%' ORDER BY tx_id")
+    # epoch seconds: monotonic AND fixed-width, so lexicographic tx_id
+    # order = age order (ms % 100000 wrapped every 100s and broke both)
+    run = int(time.time())
+    keys = [f"TX-UI-{run}-{n}" for n in (1, 2, 3)]
+    receipts = []
+    # varied amounts: fixed 10/20/30 made every click look identical
+    amounts = [round(random.uniform(5, 60), 2) for _ in range(3)]
+    # 1. plain upsert — new keys = INSERT
+    receipts.append((f"upsert (no __op) — {keys[0]}…{keys[2]} = INSERT",
+                     _stream_load(
+        "delete_via_load_demo", _next_label("sr_demo_ui_del"),
+        json.dumps([{"tx_id": keys[0], "note": "charge", "amount": amounts[0]},
+                    {"tx_id": keys[1], "note": "charge", "amount": amounts[1]},
+                    {"tx_id": keys[2], "note": "charge", "amount": amounts[2]}]),
+        "tx_id, note, amount")))
+    # 2. __op=0 — whole-row replace. First run: correct the row we just
+    # upserted; later runs: flip a PREVIOUS run's row so the change shows.
+    if existing["rows"] and len(existing["rows"]) >= 2:
+        correct_key = existing["rows"][1][0]
+    else:
+        correct_key = keys[0]
+    # the corrected amount sits in a visibly different band than the fresh
+    # rows (5-60), so the whole-row replace is unmistakable in the table
+    correct_note = "charge (corrected)"
+    correct_amount = round(random.uniform(80, 300), 2)
+    receipts.append((f"__op=0 correction — {correct_key} whole-row replace",
+                     _stream_load(
+        "delete_via_load_demo", _next_label("sr_demo_ui_del"),
+        json.dumps([{"tx_id": correct_key, "note": correct_note,
+                     "amount": correct_amount, "__op": 0}]),
+        "tx_id, note, amount, __op")))
+    # 3. __op=1 — tombstone the OLDEST visible row, so its disappearance is
+    # something the user was looking at; first run falls back to our own
+    victim = (existing["rows"][0][0] if existing["rows"] else keys[1])
+    # capture what the tombstone is about to destroy — the ledger + the
+    # page's ghost row are what make the DELETE visible (a vanishing row
+    # otherwise leaves no trace at all)
+    victim_row = _query(
+        f"SELECT tx_id, note, amount FROM sr_local_db.delete_via_load_demo "
+        f"WHERE tx_id = '{victim}'")["rows"]
+    receipts.append((f"__op=1 tombstone — {victim} vanishes", _stream_load(
+        "delete_via_load_demo", _next_label("sr_demo_ui_del"),
+        json.dumps([{"tx_id": victim, "note": "ignored", "amount": 0,
+                     "__op": 1}]),
+        "tx_id, note, amount, __op")))
+    if victim_row:
+        _TOMBSTONE_LEDGER.append(
+            [victim_row[0][0], victim_row[0][1], victim_row[0][2],
+             datetime.now(timezone.utc).isoformat(sep=" ")[:19]])
+        del _TOMBSTONE_LEDGER[:-12]  # keep the last 12
+    # everything this run touched, minus the tombstoned key (absent rows
+    # can't be highlighted): the whole fresh batch + the corrected row
+    touched = [k for k in (keys[0], keys[1], keys[2], correct_key)
+               if k != victim]
+    victim_meta = ({"tx_id": victim_row[0][0], "note": victim_row[0][1],
+                    "amount": victim_row[0][2]} if victim_row else None)
+    return {"columns": [], "rows": [],
+            "meta": {"receipts": receipts, "touched": touched,
+                     "victim": victim_meta,
+                     "summary": (f"upserted {keys[0]}…{keys[2]}, corrected "
+                                 f"{correct_key} (__op=0), tombstoned {victim} "
+                                 "(__op=1) — the table below is the live "
+                                 "state")}}
+
+
+def _action_refresh_mv(body):
+    mv = (body or {}).get("mv")
+    if mv not in REFRESHABLE_MVS:
+        raise ValueError(f"mv must be one of {list(REFRESHABLE_MVS)}")
+    t0 = time.monotonic()
+    _query(f"REFRESH MATERIALIZED VIEW sr_local_db.{mv} WITH SYNC MODE",
+           read_timeout=180)
+    elapsed = int(time.monotonic() - t0)
+    probe = _query(f"SELECT MAX(window_start) FROM sr_local_db.{mv}")
+    return {"columns": probe["columns"], "rows": probe["rows"],
+            "meta": {"mv": mv, "elapsed_s": elapsed}}
+
+
+def _seed_producer():
+    """Kafka producer for the history seeder — its own function so tests
+    (and the UI server) never need a broker to construct the payloads."""
+    from confluent_kafka import Producer
+    return Producer({"bootstrap.servers": "localhost:19092",
+                     "client.id": "sr_demo_ui_seed"})
+
+
+def _action_seed_history(body):
+    """Seed synthetic BACK-DATED funnel events through the real pipeline.
+
+    Emits the exact wire contract of scripts/producer.py (same keys, same
+    ISO-with-microseconds UTC timestamps, same funnel ratios, the 2%
+    suspicious amounts included) to the same Redpanda topics — so BOTH
+    consumers pick them up: the SR Routine Loads (direct tables) and the
+    RisingWave sources (funnel MVs). NOT idempotent: every click appends.
+    """
+    try:
+        days = int((body or {}).get("days", 3))
+    except (TypeError, ValueError):
+        raise ValueError("days must be an integer between 1 and 30")
+    if not 1 <= days <= 30:
+        raise ValueError("days must be between 1 and 30")
+    prod = _seed_producer()
+    now = datetime.now(timezone.utc)
+    counts = {"page_views": 0, "cart_events": 0, "purchases": 0}
+
+    def send(topic, obj):
+        # the producer's contract: ISO 8601 UTC with microseconds; the
+        # routine load slices substr(event_time, 1, 26) for str_to_date
+        prod.produce(topic, value=json.dumps(obj).encode("utf-8"))
+        counts[topic] += 1
+
+    for age in range(days, 0, -1):
+        base = now - timedelta(days=age)
+        for hour in range(24):
+            # afternoon peak, same idea as the seeder script's hour_factor
+            weight = 1.0 + 0.5 * math.sin((hour - 14) / 24 * 2 * math.pi)
+            for _ in range(int(18 * weight)):
+                ts = base.replace(
+                    hour=hour, minute=random.randint(0, 59),
+                    second=random.randint(0, 59),
+                    microsecond=random.randint(0, 999_999)).isoformat()
+                uid = random.randint(1, 1_000_000)
+                send("page_views", {
+                    "user_id": uid,
+                    "page_id": f"page_{random.randint(1, 100)}",
+                    "event_time": ts, "produced_at": now.isoformat(),
+                })
+                if random.random() < 0.3:
+                    send("cart_events", {
+                        "user_id": uid,
+                        "item_id": f"item_{random.randint(100, 1000)}",
+                        "event_time": ts, "produced_at": now.isoformat(),
+                    })
+                    if random.random() < 0.33:
+                        # ~2% suspicious round amounts, like the live producer
+                        amount = (random.choice([99.0, 100.0, 499.0, 999.0,
+                                                 1000.0])
+                                  if random.random() < 0.02
+                                  else round(random.uniform(10, 500), 2))
+                        send("purchases", {
+                            "user_id": uid, "amount": amount,
+                            "event_time": ts, "produced_at": now.isoformat(),
+                        })
+    leftover = prod.flush(10)
+    if leftover:
+        raise RuntimeError(f"{leftover} seed events were not delivered to "
+                           "Redpanda (localhost:19092) — is the stack up?")
+    oldest = (now - timedelta(days=days)).strftime("%Y-%m-%d")
+    return {
+        "columns": ["topic", "events seeded"],
+        "rows": [[t, c] for t, c in counts.items()],
+        "meta": {"days": days, "summary":
+                 f"seeded {sum(counts.values())} synthetic events back to "
+                 f"{oldest} (synthetic event_time, produced_at = now) — "
+                 "pages 3, 8, 10 and 11 pick them up on their next poll"},
+    }
+
+
+def _plan_head(result):
+    if not result["rows"]:
+        return ""
+    lines = [str(r[0]) for r in result["rows"]]
+    return "\n".join(lines[:15])
+
+
+def _action_rewrite_explain(body):
+    which = (body or {}).get("query")
+    if which not in EXPLAINABLE_QUERIES:
+        raise ValueError(f"query must be one of {list(EXPLAINABLE_QUERIES)}")
+    sql = SQL_REWRITE_ROLLUP if which == "rollup" else SQL_REWRITE_JOIN
+    out = {}
+    for side, off in (("on", False), ("off", True)):
+        t0 = time.monotonic()
+        plan = _query(f"EXPLAIN {sql}", rewrite_off=off)
+        out[side] = {"elapsed_ms": int((time.monotonic() - t0) * 1000),
+                     "plan_head": _plan_head(plan)}
+    return {"columns": ["side", "elapsed_ms", "plan_head"],
+            "rows": [[s, out[s]["elapsed_ms"], out[s]["plan_head"]]
+                     for s in ("on", "off")],
+            "meta": out}
+
+
+ACTIONS = {
+    "stream-load": _action_stream_load,
+    "delete-via-load": _action_delete_via_load,
+    "seed-history": _action_seed_history,
+    "refresh-mv": _action_refresh_mv,
+    "rewrite-explain": _action_rewrite_explain,
+}
+
+ENDPOINTS = {
+    "health": (15, _build_health),
+    "overview": (15, _build_overview),
+    "funnel/serving": (60, _build_funnel_serving),
+    "funnel/cached-vs-live": (60, _build_cached_vs_live),
+    "funnel/agg-vs-direct": (30, _build_agg_vs_direct),
+    "funnel/distincts": (60, _build_distincts),
+    "wallet/upserts": (10, _build_wallet_upserts),
+    "wallet/sync-mv": (10, _build_wallet_sync_mv),
+    "rewrite/rollup": (60, _build_rewrite_rollup),
+    "rewrite/join": (60, _build_rewrite_join),
+    "computed-columns": (15, _build_computed_columns),
+    "asof": (60, _build_asof),
+    "grouping-sets": (60, _build_grouping_sets),
+    "unique-key": (15, _build_unique_key),
+    "workload-groups": (30, _build_workload_groups),
+    "demo/stream-load-rows": (10, _build_stream_load_rows),
+    "demo/delete-rows": (10, _build_delete_rows),
+    "demo/delete-history": (5, _build_delete_history),
+}
+
+FAVICON = ("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' "
+           "viewBox='0 0 16 16'><rect width='16' height='16' rx='3' "
+           "fill='%23ef9f27'/></svg>")
+
+
+# ------------------------------------------------------------ HTTP plumbing
+
+
+class DemoUIHandler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def _send(self, code, content_type, body):
+        self.send_response(code)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _json(self, payload, code=200):
+        self._send(code, "application/json",
+                   json.dumps(payload).encode())
+
+    def do_GET(self):  # noqa: N802 — BaseHTTPRequestHandler API
+        path = self.path.split("?", 1)[0]
+        if path == "/":
+            self._send(200, "text/html; charset=utf-8",
+                       HTML_PATH.read_bytes())
+        elif path == "/js/echarts.min.js":
+            self._send(200, "application/javascript",
+                       (JS_DIR / "echarts.min.js").read_bytes())
+        elif path == "/favicon.ico":
+            self._send(200, "image/svg+xml", FAVICON.encode())
+        elif path.startswith("/api/"):
+            name = path[len("/api/"):]
+            entry = ENDPOINTS.get(name)
+            if not entry:
+                self._json({"error": f"no such endpoint: {name}"})
+                return
+            ttl, build = entry
+            force = "force" in urllib.parse.parse_qs(
+                urllib.parse.urlparse(self.path).query)
+            self._json(_cached(f"GET {name}", ttl,
+                               lambda: _payload(build), force=force))
+        else:
+            self._send(404, "text/plain", b"not found")
+
+    def do_POST(self):  # noqa: N802
+        path = self.path.split("?", 1)[0]
+        if not path.startswith("/api/action/"):
+            self._send(404, "text/plain", b"not found")
+            return
+        name = path[len("/api/action/"):]
+        fn = ACTIONS.get(name)
+        if not fn:
+            self._json({"error": f"no such action: {name}"})
+            return
+        length = int(self.headers.get("Content-Length") or 0)
+        raw = self.rfile.read(length) if length else b""
+        try:
+            body = json.loads(raw) if raw else {}
+        except json.JSONDecodeError:
+            self._json({"error": "body must be JSON"})
+            return
+        t0 = time.monotonic()
+        try:
+            payload = fn(body)
+        except ValueError as exc:
+            self._json({"error": str(exc)})
+            return
+        except Exception as exc:  # noqa: BLE001
+            self._json({"error": _classify_error(exc)})
+            return
+        payload.setdefault("columns", [])
+        payload.setdefault("rows", [])
+        payload.setdefault("meta", {})
+        payload["error"] = None
+        payload["took_ms"] = int((time.monotonic() - t0) * 1000)
+        self._json(payload)
+
+    def log_message(self, fmt, *args):  # quieter: skip the polling traffic
+        if "/api/" in (args[0] if args else ""):
+            return
+        super().log_message(fmt, *args)
+
+
+class LoopbackHTTPServer(ThreadingHTTPServer):
+    """Prefer IPv6 loopback because browsers resolve `localhost` to ::1 first
+    on modern macOS — mirrors scripts/reverse_etl_demo_server.py so both UIs
+    behave identically on this host. IPv4-only fallback covers kernels
+    without IPv6; neither bind exposes the demo on other interfaces."""
+
+    address_family = socket.AF_INET6
+
+    def server_bind(self):
+        try:
+            self.socket.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
+        except OSError:
+            pass  # no dual-stack on this kernel: ::1 still serves IPv6 loopback
+        super().server_bind()
+
+
+def main():
+    import socket
+    try:
+        server = LoopbackHTTPServer(("::1", PORT_SERVE), DemoUIHandler)
+    except OSError:
+        server = ThreadingHTTPServer(("127.0.0.1", PORT_SERVE), DemoUIHandler)
+    server.daemon_threads = True
+    print(f"StarRocks demo UI: http://localhost:{PORT_SERVE} "
+          f"(SR {HOST}:{PORT})", flush=True)
+    try:
+        server.serve_forever()
+    except Exception:
+        import sys
+        import traceback
+        traceback.print_exc()
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()

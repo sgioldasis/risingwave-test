@@ -240,6 +240,12 @@ also showing the Funnel Dashboard in the same session.
 
 ## 5. View it in Superset
 
+> **Prefer a guided tour?** The StarRocks demo feature UI
+> (http://localhost:4003, started with the demo stack) walks the same
+> features one page at a time — native charts, the explanation each
+> dashboard's title couldn't fit, and the exact SQL. See
+> [`SR_POC_DEMO_UI.md`](SR_POC_DEMO_UI.md).
+
 **Superset → Dashboards** (http://localhost:3002/dashboard/list/) — all
 three should already be listed (imported automatically in §2):
 
