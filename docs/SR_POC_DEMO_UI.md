@@ -67,9 +67,11 @@ materialized views pink, routine loads red, external catalogs and resource
 groups gold, RW sinks purple — at the CREATE and at every FROM/ON/JOIN/REFRESH
 use site; `kafka_topic` name+value pairs render red.
 
-Comment discipline: every comment sits above its statement, every chart and
-table maps to its verbatim query, and blocks are dependency-ordered — tables
-before the loads/POSTs that fill them (audited across all 15 blocks).
+Comment discipline: every comment sits above its statement, every chart
+series, table, and KPI chip maps to its verbatim query, and blocks are
+dependency-ordered — tables before the loads/POSTs that fill them (audited
+across all 15 blocks: if it renders, its query is in the block; if it's in
+the block, it renders).
 
 ## Troubleshooting
 
