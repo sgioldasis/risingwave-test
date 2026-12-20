@@ -23,6 +23,7 @@ down, StarRocks down) because the whole point of several feature pages is which
 dependency they survive.
 """
 
+import base64
 import json
 import math
 import os
@@ -48,6 +49,8 @@ PASSWORD = os.environ.get("STARROCKS_PASSWORD", "")
 PORT_SERVE = int(os.environ.get("PORT", "4003"))
 
 REPO = Path(__file__).resolve().parent.parent
+FAVICON_PNG_B64 = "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"
+
 HTML_PATH = REPO / "docs" / "poc" / "starrocks_demo_ui.html"
 JS_DIR = REPO / "docs" / "poc" / "js"
 
@@ -908,6 +911,12 @@ class DemoUIHandler(BaseHTTPRequestHandler):
         if path == "/":
             self._send(200, "text/html; charset=utf-8",
                        HTML_PATH.read_bytes())
+        elif path == "/favicon.ico":
+            # the HTML's <link> is a data URI; direct favicon fetchers
+            # (bookmark bars, sidebars) hit this path instead — serve the
+            # REAL StarRocks mark (the same 64px asset the 3D page stamps
+            # on its nodes) so they don't render a blank square
+            self._send(200, "image/png", base64.b64decode(FAVICON_PNG_B64))
         elif path == "/js/highlight.min.js":
             # vendored highlight.js — colors the Example SQL blocks
             return self._send(200, "application/javascript",

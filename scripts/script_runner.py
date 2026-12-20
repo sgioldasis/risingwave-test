@@ -36,10 +36,10 @@ BIN_DIR = PROJECT_ROOT / "bin"
 
 # Scripts configuration (in order)
 SCRIPTS = [
-    # --- Stop everything (first for quick access) -------------------------
-    ("6_down.sh", "⛔ Stop Everything", "Stop all services and cleanup"),
+    # --- Start first (natural top-down order: start, then the demos, stop last)
     ("1_up.sh", "🚀 Start all services", "Start Docker Compose services and install dependencies", None,
      [{"label": "Offline (skip Dagster build, reuse cached image)", "flag": "--offline"}]),
+    ("6_down.sh", "⛔ Stop Everything", "Stop all services and cleanup"),
     ("3_run_reverse_etl_demo.sh", "🔁 Reverse-ETL Demo", "Serve the reverse-ETL animation with buttons that launch each step (port 4002). Starts the StarRocks serving stack too", None,
      [{"label": "Start Jobotron too (runs the cy warm-up cycle so the panel comes up green)", "flag": "--jobotron"}]),
     ("3_run_starrocks_superset_demo.sh", "📊 StarRocks Demo", "SR-only by default: starts the StarRocks/Superset containers, builds the SR-side objects (Dagster), starts both producers (1 TPS) and the demo UI (port 4003). Probe-first: warm re-clicks ~20s. RisingWave is NOT started — demo-UI page 9, AI Risk and the modern dashboard stay down until you add it: tick 'Start RisingWave too' here, or click ⏯️ Pause/Resume (its resume builds anything missing automatically)", None,
