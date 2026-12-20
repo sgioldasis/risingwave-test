@@ -337,27 +337,38 @@ def _build_distincts():
 
 
 def _build_wallet_upserts():
-    rw_latest = _query(
-        "SELECT transaction_id, account_id, type, amount, status, event_time "
-        "FROM sr_local_db.wallet_transactions "
-        "ORDER BY event_time DESC LIMIT 10")
-    kafka_latest = _query(
+    """Page 2 is StarRocks-only (user review 2026-12-20: the RW sink is
+    RisingWave SQL, not an SR feature). Same Kafka topic, two SR table
+    models: the DUPLICATE KEY log keeps EVERY event; the PRIMARY KEY
+    table collapses re-sent keys (status flips, corrections) into
+    current state. The gap between them IS the upsert semantics."""
+    pk_latest = _query(
         "SELECT transaction_id, account_id, type, amount, status, event_time "
         "FROM sr_local_db.wallet_transactions_direct_kafka "
         "ORDER BY event_time DESC LIMIT 10")
-    rw_by_type = _query(
+    log_latest = _query(
+        "SELECT transaction_id, account_id, type, amount, status, event_time "
+        "FROM sr_local_db.wallet_transactions_log "
+        "ORDER BY event_time DESC LIMIT 10")
+    log_by_type = _query(
         "SELECT type, COUNT(*) AS cnt, SUM(amount) AS total_amount "
-        "FROM sr_local_db.wallet_transactions GROUP BY type ORDER BY type")
-    kafka_by_type = _query(
+        "FROM sr_local_db.wallet_transactions_log GROUP BY type ORDER BY type")
+    pk_by_type = _query(
         "SELECT type, COUNT(*) AS cnt, SUM(amount) AS total_amount "
         "FROM sr_local_db.wallet_transactions_direct_kafka "
         "GROUP BY type ORDER BY type")
-    by_status = _query(
-        "SELECT status, COUNT(*) AS cnt FROM sr_local_db.wallet_transactions "
-        "GROUP BY status ORDER BY status")
-    return {"columns": rw_by_type["columns"], "rows": rw_by_type["rows"],
-            "meta": {"rw_latest": rw_latest, "kafka_latest": kafka_latest,
-                     "kafka_by_type": kafka_by_type, "by_status": by_status}}
+    # the PARTIAL-UPDATE PROOF: these rows were last written by a writer
+    # that knew ONLY (transaction_id, status) — yet amount/type/account_id
+    # are intact. That is what "partial_update" buys: the second writer
+    # could not have clobbered the columns it never sent
+    flagged = _query(
+        "SELECT transaction_id, type, amount, status, event_time "
+        "FROM sr_local_db.wallet_transactions_direct_kafka "
+        "WHERE status = 'flagged' ORDER BY event_time DESC LIMIT 10")
+    return {"columns": log_by_type["columns"], "rows": log_by_type["rows"],
+            "meta": {"pk_latest": pk_latest, "log_latest": log_latest,
+                     "log_by_type": log_by_type, "pk_by_type": pk_by_type,
+                     "flagged": flagged}}
 
 
 def _build_wallet_sync_mv():
@@ -876,6 +887,10 @@ class DemoUIHandler(BaseHTTPRequestHandler):
         if path == "/":
             self._send(200, "text/html; charset=utf-8",
                        HTML_PATH.read_bytes())
+        elif path == "/js/highlight.min.js":
+            # vendored highlight.js — colors the Example SQL blocks
+            return self._send(200, "application/javascript",
+                              (JS_DIR / "highlight.min.js").read_bytes())
         elif path == "/js/echarts.min.js":
             self._send(200, "application/javascript",
                        (JS_DIR / "echarts.min.js").read_bytes())
