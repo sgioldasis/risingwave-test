@@ -1418,6 +1418,14 @@ both the configuration and instantiated filesystem to `shim.AbfsPassthroughFs`.
 Historical 4.1.x findings elsewhere in the docs remain dated observations, not claims
 about this runtime.
 
+> **Later removed:** the `delta_federation` catalog retired 2026-12-12 (UniForm +
+> `databricks_uc` over UC), and on 2026-12-20 the `hms` stack itself was deleted —
+> service and `hms_derby` volume from compose, the `SERVICES` entry in
+> `bin/3_run_starrocks_superset_demo.sh`, the `bin/6_down.sh` volume skip,
+> `trino/catalog/delta.properties` (its only remaining reader), the `./hms/` build
+> directory, and both images. Every live catalog is REST or JDBC; nothing resolves
+> `thrift://hms:9083` anymore.
+
 ---
 
 #### 14. Alternatives considered and rejected
@@ -1775,7 +1783,8 @@ lag, and a caught-up StarRocks Routine Load. Full-stack checks also passed for U
 credential-vended reads, Arrow Flight, Lakekeeper writes, Redpanda/Kafka Connect,
 Grafana provisioning, and HMS Thrift/ABFS-shim compatibility. Hive 4.2's entrypoint
 renders `hms/core-site.xml` from `/opt/hive/conf/core-site.xml.template`; installing
-only at the old Hadoop config path bypasses the shim.
+only at the old Hadoop config path bypasses the shim. (The HMS stack was removed
+entirely on 2026-12-20 — see the note above.)
 
 Routine Load now uses the supported `max_batch_interval = "5"` floor. SR 4.2's
 default 10s idle reschedule delayed a fresh pre-snapshot load; the change reduced

@@ -99,7 +99,7 @@ orchestration/defs/reverse_etl_{avro,cdf,company,delta,orders}/defs.yaml
 | # | Source file | Lines | SHA-256 (first 12) |
 |---:|---|---:|---|
 | 47 | `scripts/reverse_etl_demo_server.py` | 1572 | `4d2bb0101084` |
-| 48 | `bin/3_run_reverse_etl_demo.sh` | 197 | `025185d487b8` |
+| 48 | `bin/3_run_reverse_etl_demo.sh` | 197 | `c6fa010c2e9a` |
 | 49 | `bin/2_recover_demo_state.sh` | 591 | `d41392d674a8` |
 | 50 | `bin/3_rebuild_reverse_etl.sh` | 106 | `e0c9fbca1250` |
 | 51 | `orchestration/reverse_etl_run_launcher.py` | 105 | `147ca8977248` |
@@ -113,7 +113,7 @@ orchestration/defs/reverse_etl_{avro,cdf,company,delta,orders}/defs.yaml
 
 | # | Source file | Lines | SHA-256 (first 12) |
 |---:|---|---:|---|
-| 57 | `dagster-workspace/libraries/kaizen-dagster-reverse-etl/tests/__init__.py` | 1 | `e3b0c44298fc` |
+| 57 | `dagster-workspace/libraries/kaizen-dagster-reverse-etl/tests/__init__.py` | 0 | `e3b0c44298fc` |
 | 58 | `dagster-workspace/libraries/kaizen-dagster-reverse-etl/tests/conftest.py` | 244 | `f735dd5a6834` |
 | 59 | `dagster-workspace/libraries/kaizen-dagster-reverse-etl/tests/mutation_check.py` | 612 | `477b7a767a9a` |
 | 60 | `dagster-workspace/libraries/kaizen-dagster-reverse-etl/tests/reverse_etl_fakes.py` | 593 | `3e0911440327` |
@@ -147,7 +147,7 @@ orchestration/defs/reverse_etl_{avro,cdf,company,delta,orders}/defs.yaml
 | 88 | `tests/sync_asset/test_state_backends.py` | 275 | `132c8eba19d9` |
 | 89 | `tests/sync_asset/test_sync_history_and_chunks.py` | 73 | `d742bef3c542` |
 | 90 | `tests/sync_asset/test_sync_hooks.py` | 321 | `022912d2bbfe` |
-| 91 | `tests/sync_asset/test_sync_schema_changes.py` | 192 | `20ddad368c39` |
+| 91 | `tests/sync_asset/test_sync_schema_changes.py` | 193 | `20ddad368c39` |
 | 92 | `tests/test_control_plane_cache.py` | 83 | `7f728c13a288` |
 | 93 | `tests/test_delta_reader.py` | 547 | `66c7bfe612e7` |
 | 94 | `tests/test_delta_reader_dv.py` | 206 | `ec9be14f0a35` |
@@ -14077,7 +14077,7 @@ if __name__ == "__main__":
 # its bootstrap to staging). redpanda-init (casino topics) and the console
 # stay out, as does hms. Trino joins the set (2026-12-18: it serves the
 # databricks_share catalog — the open Delta Sharing share's Iceberg face);
-# hms stays down (Trino's delta.properties HMS catalog is unused by the demo).
+# hms is gone entirely (2026-12-20): the retired HMS federation path was its only user.
 # The rest of the stack (Superset, Grafana, Prometheus) stays down. It then runs
 # bin/2_recover_demo_state.sh full, which restores whatever a fresh start
 # wiped (CN registration, the five syncs, the
@@ -14119,8 +14119,8 @@ log "Dagster code location: $DAGSTER_CODE_LOCATION"
 # Redpanda is here as the KAFKA CONNECT WORKER's cluster (its internal
 # offset/config topics; the connector's consumer overrides its bootstrap to the
 # STAGING cluster via KAFKA_OUTPUT_*, which is the demo's data-path Kafka).
-# redpanda-init (casino topics) and the console stay out. Lakekeeper and hms
-# are also intentionally not started — the sync demo never touches them.
+# redpanda-init (casino topics) and the console stay out. Lakekeeper is also
+# intentionally not started — the sync demo never touches it.
 DEMO_SERVICES="redpanda kafka-connect meta-node-0 compute-node-0 frontend-node-0 compactor-0 dagster-webserver dagster-daemon starrocks starrocks-cn starrocks-reverse-etl-init cloudbeaver trino"
 if ! ENABLE_LAKEKEEPER=0 docker compose up -d $DEMO_SERVICES; then
     echo "❌ Container start failed — are the images built? Run ./bin/1_up.sh once" \
@@ -25225,7 +25225,7 @@ class TestWithoutHooks:
 
 ### 91. `tests/sync_asset/test_sync_schema_changes.py`
 
-**Lines:** 192 · **SHA-256:** `20ddad368c39`
+**Lines:** 193 · **SHA-256:** `20ddad368c39`
 
 ````python
 """The sync asset when the source schema changes: add, rename and drop on column-mapped tables (the production fast path), several changes inside one unsynced window, and at both 1 and the default 10 versions per chunk.
@@ -25420,6 +25420,7 @@ def test_a_rename_in_the_same_chunk_as_earlier_rows_keeps_their_values_at_the_de
     source.rename_column("name", "title")  # version 2, same chunk
     _, _, produced = sync(propagate_drops=True)
     assert [p.value["after"].get("title", p.value["after"].get("name")) for p in produced] == ["b"]
+
 ````
 
 ### 92. `tests/test_control_plane_cache.py`

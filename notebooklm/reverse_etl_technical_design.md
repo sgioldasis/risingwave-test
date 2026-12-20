@@ -991,7 +991,7 @@ of the proven size. The reset flow clears the table when the demo is done.
 ### 13.5 Validated runtime images (2026-12-14)
 
 The deployment's current image set is StarRocks FE/CN **4.2.0**, Redpanda
-**26.3.2**, Lakekeeper **0.15.3**, Grafana **13.4.0**, Hive HMS **4.2.1**, and
+**26.3.2**, Lakekeeper **0.15.3**, Grafana **13.4.0**, and
 Alpine **3.25.0** for the StarRocks/Lakekeeper init images. RisingWave stays at
 **3.1.2**; the other deliberately pinned services were not changed. Dagster stays
 on **Python 3.14.11**. A Python 3.15 image probe was rejected, not silently shipped:
@@ -1275,13 +1275,23 @@ boot recreates the database without touching volume-preserving starts.
 
 ---
 
+### 13.8 The hms retirement and the opensharing IP-ACL incident (2026-12-20)
+
+**hms removed entirely.** The HMS shim's last theoretical consumer — Trino's `delta.properties` thrift catalog — had been inert since the `delta_federation` retirement (2026-12-12), and the reverse-ETL demo already ran without the container. Removed on 2026-12-20: the `hms` service and `hms_derby` volume from compose, the `SERVICES` entry in `bin/3_run_starrocks_superset_demo.sh`, the volume-preserve skip in `bin/6_down.sh`, `trino/catalog/delta.properties`, the `./hms/` build directory, and the `risingwave-test/hms:local` + `apache/hive:4.2.1` images (~2.35 GB). Every live StarRocks catalog is REST (`databricks_uc`, `databricks_share`, `lakekeeper_local`) or JDBC (`risingwave`, `postgres_local`); nothing resolved `thrift://hms:9083` anymore. Reviving the federation path means restoring `./hms/` from git history and rebuilding.
+
+**The share-catalog init no longer dies, and no longer leaks.** The mysql client echoes a failed statement verbatim, which put the sharing bearer token into the logs twice (2026-12-18, 2026-12-20). The `databricks_share` block in `starrocks/init_catalog.sh` now captures the client's stdout+stderr, redacts the token with `sed` (POSIX `sh` has no `${var//pat/repl}`), and — critically — demotes a catalog-creation failure to a warning instead of aborting the init: the remaining catalogs (`lakekeeper_local`, `risingwave`, `postgres_local`) and the planner-timeout setting now always apply, and the Superset demo starts even while `databricks_share` is blocked (the dashboards don't use it).
+
+**The opensharing endpoint's IP access list (blocked all day).** The share's Iceberg face began rejecting every request pre-auth: HTTP 403 `PERMISSION_DENIED ... IP address (194.154.40.58) not in IP Access List`. Routing forensics settled the attribution: Databricks-bound traffic **bypasses the VPN entirely** (LAN route via `en7`; Cisco Secure Client purges any foreign host route, so tunnel rerouting is impossible), the corporate perimeter NATs **per destination** (ipify → 194.154.36.68, AWS → 217.114.160.40, Databricks → 194.154.40.58, stable across probes), and the UC workspace accepted the same address the opensharing deployment rejected — so the rejection is deployment-specific list config, not the token (valid to 2027-01-17), a proxy (none anywhere; containers pin `NO_PROXY=*`), or the VPN. Because the ACL evaluates before authentication, "our address moved" vs "the list moved" is indistinguishable from outside; the list's modification history is the disambiguator. Filed on APR-351 (amended after the VPN-rotation attribution proved wrong): add the Databricks-facing egress — ideally `194.154.32.0/20`, minimally `194.154.40.58`. Impact while blocked: all five syncs fail at the source read (the sharing reader wraps *any* 401/403 as `SharingCredentialError: expired or rotated` — misleading; a clearer error is a known follow-up), and the `databricks_share` catalog cannot initialize. The Superset dashboards, RisingWave's UC path, and the UC control-plane probes were unaffected throughout.
+
+---
+
 ## 14. Alternatives considered and rejected
 
 | Alternative | Why rejected |
 |---|---|
 | Spark `readChangeFeed` (OSS or Databricks) | A JVM and/or DBUs; the delta-rs reconstruction replaces it byte-for-byte on the row contract |
 | delta-rs + vended SAS, catalogManaged sources | Still blocked by `catalogManaged` (delta-rs needs `with_max_catalog_version`; upstream delta-io/delta-rs#4549). **Shipped for plain-Delta sources in 0.2.15** — `storage_credential: vended` (§8.5); the demo keeps its source plain with the setup's drop-at-create lifecycle. Flip `read_engine`/`storage_credential` per sync |
-| HMS-shim federation (`delta_federation`) for StarRocks | Retired 2026-12-12: UniForm + `databricks_uc` over UC needs no shim, no self-healing, no static creds |
+| HMS-shim federation (`delta_federation`) for StarRocks | Retired 2026-12-12: UniForm + `databricks_uc` over UC needs no shim, no self-healing, no static creds. The `hms` container itself was removed entirely 2026-12-20 (§13.8) |
 | Direct JDBC into StarRocks for serving (bypassing Kafka) | Rejected in planning: Kafka stays the fan-out point — targets decouple, each keeps its own pace; the sync's contract stays one topic |
 | Routing ML predictions through StarRocks | Tried and reverted the same day: "too much operational complexity for the benefit" |
 | Exactly-once delivery | Needs transactional coordination across Kafka + targets no target provides; at-least-once + upsert-by-key gives the same effective result for table targets |
