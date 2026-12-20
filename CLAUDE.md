@@ -31,7 +31,7 @@ devbox shell          # sets up venv, starts local Postgres, loads .env
 ./bin/3_run_producer.sh
 
 # Reverse-ETL demo (port 4002): starts the demo containers plus the StarRocks
-# serving stack (FE + CN, catalog init, hms), waits for both to be ready
+# serving stack (FE + CN, catalog init), waits for both to be ready
 ./bin/3_run_reverse_etl_demo.sh
 
 # Start services

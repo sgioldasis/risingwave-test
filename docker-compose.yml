@@ -1386,51 +1386,6 @@ services:
     networks:
       iceberg_net:
 
-  # Hive Metastore shim for the StarRocks Delta federation demo: SR's Delta
-  # catalog requires an HMS or Glue metastore (no filesystem mode), and this
-  # environment has neither — so this Derby-backed HMS holds one name ->
-  # abfss-location mapping for the Databricks source table, pushed by the
-  # setup after it (re)creates the table (UC-minted UUID paths change on
-  # every rebuild). Disposable by design: recreated empty on 1_up.sh.
-  hms:
-    # Built from ./hms/ (Dockerfile): apache/hive:4.2.1 + the abfs pass-through
-    # shim (abfs-shim.jar) and the core-site.xml that wires it in. The FE (and
-    # anything else) reaches it at thrift://host.docker.internal:9083 — the
-    # docker DNS name `hms` breaks the FE's Java URI parser, which appends the
-    # compose network's search domain and its underscore is an illegal
-    # hostname character.
-    build:
-      context: ./hms
-      dockerfile: Dockerfile
-    image: risingwave-test/hms:local
-    container_name: hms
-    hostname: hms
-    environment:
-      - SERVICE_NAME=metastore
-    ports:
-      - "9083:9083"
-    networks:
-      - iceberg_net
-    volumes:
-      # Derby has no volume of its own by default: a recreated hms container
-      # wiped the delta_fed registrations and the federation catalog showed no
-      # tables (found 2026-11-10). Persist them; on every start the entrypoint
-      # runs -initOrUpgradeSchema, which is idempotent on the seeded db.
-      #
-      # NOTE: this volume must be SEEDED, not empty. Derby's create=true
-      # refuses a pre-existing directory (ERROR XBM0J), so the entrypoint's
-      # schema init fails on a fresh volume and hms exits 1. bin/6_down.sh
-      # deliberately skips this volume. If it is ever wiped, recover with:
-      #   docker run --rm --entrypoint bash --user root \
-      #     -v risingwave-test_hms_derby:/seed risingwave-test/hms:local \
-      #     -c 'rm -rf /opt/hive/metastore_db && cd /opt/hive && \
-      #         bin/schematool -dbType derby -initSchema >/dev/null 2>&1 && \
-      #         cp -a metastore_db/. /seed/ && chown -R 1000:1000 /seed'
-      # The delta_federation registrations this seed once served were retired
-      # (2026-12-12) — nothing re-registers today; only Trino's delta catalog
-      # reads hms, and it registers its tables itself if ever revived.
-      - hms_derby:/opt/hive/metastore_db
-
   # StarRocks shared-data test cluster — standalone proof-of-concept for
   # whether StarRocks can use Azure (ADLS Gen2) as its own table storage,
   # instead of the local BE disk the main `starrocks` service above uses.
@@ -1649,8 +1604,6 @@ volumes:
   superset-home:
     external: false
   cloudbeaver-data:
-    external: false
-  hms_derby:
     external: false
   lakekeeper-db:
     external: false

@@ -12,7 +12,7 @@
 # its bootstrap to staging). redpanda-init (casino topics) and the console
 # stay out, as does hms. Trino joins the set (2026-12-18: it serves the
 # databricks_share catalog — the open Delta Sharing share's Iceberg face);
-# hms stays down (Trino's delta.properties HMS catalog is unused by the demo).
+# hms is gone entirely (2026-12-20): the retired HMS federation path was its only user.
 # The rest of the stack (Superset, Grafana, Prometheus) stays down. It then runs
 # bin/2_recover_demo_state.sh full, which restores whatever a fresh start
 # wiped (CN registration, the five syncs, the
@@ -54,8 +54,8 @@ log "Dagster code location: $DAGSTER_CODE_LOCATION"
 # Redpanda is here as the KAFKA CONNECT WORKER's cluster (its internal
 # offset/config topics; the connector's consumer overrides its bootstrap to the
 # STAGING cluster via KAFKA_OUTPUT_*, which is the demo's data-path Kafka).
-# redpanda-init (casino topics) and the console stay out. Lakekeeper and hms
-# are also intentionally not started — the sync demo never touches them.
+# redpanda-init (casino topics) and the console stay out. Lakekeeper is also
+# intentionally not started — the sync demo never touches it.
 DEMO_SERVICES="redpanda kafka-connect meta-node-0 compute-node-0 frontend-node-0 compactor-0 dagster-webserver dagster-daemon starrocks starrocks-cn starrocks-reverse-etl-init cloudbeaver trino"
 if ! ENABLE_LAKEKEEPER=0 docker compose up -d $DEMO_SERVICES; then
     echo "❌ Container start failed — are the images built? Run ./bin/1_up.sh once" \

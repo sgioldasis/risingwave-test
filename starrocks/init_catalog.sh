@@ -84,7 +84,15 @@ echo "Creating external catalog databricks_share (Delta Sharing)..."
 # version handling reads the shared schema with zero UC-side config (no vending, no
 # EXTERNAL USE SCHEMA, no storage credentials; verified 2026-12-18).
 if [ -n "${DATABRICKS_SHARING_TOKEN:-}" ]; then
-mysql -h starrocks -P 9030 -u root <<SQL
+# The mysql client echoes the full failed statement on error — which would
+# print the bearer token into the logs (it did, 2026-12-20). Capture, redact,
+# and never fail the whole init on it: the Superset dashboards do not need
+# this catalog; only the share consumers do. Known failure cause (2026-12-20):
+# the share endpoint's Databricks IP access list rejecting the corporate
+# egress (194.154.40.58 not in the list) — Infra-side fix via APR-351.
+SHARE_STATUS=0
+# 2>&1 is essential: the statement echo (with the token) lands on stderr.
+SHARE_OUT=$(mysql -h starrocks -P 9030 -u root 2>&1 <<SQL
 DROP CATALOG IF EXISTS databricks_share;
 CREATE EXTERNAL CATALOG databricks_share
 COMMENT "Databricks Delta Sharing (open_sharing_test) via its Iceberg endpoint"
@@ -97,6 +105,13 @@ PROPERTIES (
     "iceberg_meta_cache_ttl_sec" = "300"
 );
 SQL
+) || SHARE_STATUS=$?
+# POSIX sh has no ${var//pat/repl}; sed the token out. printf, not echo,
+# in case the output starts with a dash.
+printf '%s\n' "$SHARE_OUT" | sed "s#${DATABRICKS_SHARING_TOKEN}#***REDACTED***#g"
+if [ "$SHARE_STATUS" -ne 0 ]; then
+  echo "⚠️  databricks_share catalog creation failed — the Superset dashboards do not need it; the share consumers (the syncs, Trino) do. Usual causes: the share endpoint's IP access list rejecting the corporate egress, or a rotated token." >&2
+fi
 else
   echo "DATABRICKS_SHARING_TOKEN not set — skipping the databricks_share catalog"
 fi
