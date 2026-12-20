@@ -90,8 +90,12 @@ const RiskTab = () => {
 
             {data.degraded && !error && (
                 <div style={{ ...card, padding: 16, fontSize: 13, opacity: 0.6, background: 'rgba(245,158,11,0.08)', borderColor: 'rgba(245,158,11,0.2)' }}>
-                    Degraded: RisingWave (the ai_decide materialized view) is unreachable —
-                    every other card on this dashboard works without it by design.
+                    <strong style={{ opacity: 1 }}>RisingWave is required for this tab.</strong> The{' '}
+                    <code style={{ fontFamily: 'monospace' }}>purchase_risk</code> materialized view (the LLM
+                    adjudication) lives in RisingWave, so no verdicts can be scored while it's not running —
+                    start it via <code style={{ fontFamily: 'monospace' }}>⏯️ Pause/Resume RisingWave</code> in the
+                    script runner and the verdicts backfill automatically. Every other card on this dashboard
+                    works without it by design.
                 </div>
             )}
             {error && (

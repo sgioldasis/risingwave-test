@@ -72,9 +72,27 @@ wait_recovered() {
 
 resume_services() {
     LOG_OFFSET_BEFORE_START=$(log_lines)
-    docker compose start "${SERVICES[@]}" >/dev/null
+    # up -d, not start: after an SR-only start (--no-rw) the RW containers
+    # were never CREATED — start fails on missing containers, up creates
+    # them (and merely starts stopped ones; state preserved either way)
+    docker compose up -d "${SERVICES[@]}" >/dev/null
     echo "    Waiting for cluster recovery (the step that can silently fail)…"
     wait_recovered
+    # SR part (user request 2026-12-20): when the StarRocks demo stack is up,
+    # build any missing RW-dependent objects right here — no extra 📊 click.
+    # --with-rw is REQUIRED here: the setup script defaults to SR-only, and
+    # without this flag the resume's setup pass ran with SR-only semantics
+    # (seen live 2026-12-20: adapter + AI Risk skipped, RW-dependent views
+    # left unbuilt, summary even claimed "RisingWave: not started" mid-start).
+    # NO blocking wire-wait: a dead wire can hold the resume for minutes
+    # (seen live 2026-12-20 — 3.5 min of waiting, wire still down), which
+    # defeats the fast-start purpose. The setup pass's own probe retries the
+    # wire ~5x (~25s); if RW's wire is still not up it skips with a clear
+    # note, and ANY later 📊 click self-heals (probe-driven).
+    if [ "$(docker inspect -f '{{.State.Status}}' starrocks 2>/dev/null)" = "running" ]; then
+        ./bin/3_run_starrocks_superset_demo.sh --setup-only --with-rw \
+            || echo "    ⚠️  setup pass failed — re-click 📊 StarRocks Demo to retry" >&2
+    fi
     echo ""
     echo "=== RisingWave resumed. ==="
     echo "    Sources replay from their committed offsets and catch up with"

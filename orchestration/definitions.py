@@ -811,6 +811,47 @@ wallet_pipeline_setup_job = define_asset_job(
 # Upsert Demo (all five table-model add-ons). Run this before starting any
 # producers, not while one is already writing -- see the wallet_transactions
 # concurrent-rebuild caveat in docs/SR_POC_FUNNEL_AGGREGATE_KEY_DEMO.md.
+# SR-only variant of the setup job (2026-12-20): everything the StarRocks
+# demo needs that does NOT touch RisingWave -- the SR dbt models minus the
+# RW-dependent closure (hot_funnel_summary reads risingwave.funnel_summary
+# through SR's JDBC catalog at BUILD time, and the unified MV + the three
+# dashboard_funnel_serving* views hang off it), the funnel AGGREGATE demo,
+# the direct-Kafka funnel setup, the serving-features setup, and the SR
+# halves of the wallet pipeline. Launched by
+# 3_run_starrocks_superset_demo.sh --no-rw; RisingWave (and these excluded
+# objects) arrive later via 3_add_risingwave.sh -> modern_dashboard_setup_job.
+_SR_ONLY_EXCLUDED = AssetSelection.keys(
+    AssetKey(["dashboard_funnel_enriched"]),
+    AssetKey(["dashboard_funnel_serving"]),
+    AssetKey(["dashboard_funnel_serving_cached"]),
+    AssetKey(["dashboard_funnel_serving_cached_direct"]),
+    AssetKey(["hot_funnel_summary"]),
+    AssetKey(["mv_unified_funnel_summary"]),
+)
+starrocks_demo_setup_sr_only_job = define_asset_job(
+    name="starrocks_demo_setup_sr_only_job",
+    executor_def=in_process_executor,
+    selection=(
+        AssetSelection.assets(starrocks_unified_dbt_assets) - _SR_ONLY_EXCLUDED
+        | AssetSelection.assets(funnel_daily_totals_agg)
+        | AssetSelection.assets(funnel_events_direct_kafka)
+        | AssetSelection.assets(starrocks_feature_demo_setup)
+        | AssetSelection.assets(
+            wallet_transactions_direct_kafka_setup,
+            wallet_status_update_load_job,
+            wallet_transactions_log_setup,
+            wallet_type_totals_agg,
+        )
+    ),
+    description=(
+        "SR-only half of starrocks_demo_setup_job: builds every StarRocks "
+        "object the demo needs without RisingWave (the RW-dependent dbt "
+        "closure -- hot_funnel_summary, mv_unified_funnel_summary and the "
+        "dashboard_funnel_serving* views -- is excluded and arrives via "
+        "modern_dashboard_setup_job when RisingWave is added)."
+    ),
+)
+
 starrocks_demo_setup_job = define_asset_job(
     name="starrocks_demo_setup_job",
     executor_def=in_process_executor,
@@ -1104,6 +1145,7 @@ defs = Definitions.merge(
             modern_dashboard_setup_job,
             wallet_pipeline_setup_job,
             starrocks_demo_setup_job,
+            starrocks_demo_setup_sr_only_job,
             kafka_topics_setup_job,
             reverse_etl_consumer_job,
             reverse_etl_notebook_sync_job,

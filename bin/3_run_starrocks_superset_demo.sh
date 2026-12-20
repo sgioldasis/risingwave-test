@@ -16,18 +16,61 @@
 # Re-click safety: if either producer is already running, the setup job is
 # SKIPPED (rebuilding wallet_transactions while a producer writes is the
 # known bad order -- see the caveat on starrocks_demo_setup_job itself), and
-# the script finishes in seconds. Cold stack -> expect ~2-3 minutes for the
-# setup job. Stop Everything (6_down.sh) tears the set down like any other.
+# the script finishes in seconds. Cold stack -> expect ~90-120s (parallel
+# readiness gates; the setup job submits the unified-MV refresh async
+# instead of blocking on its 13-117s rebuild). Stop Everything (6_down.sh)
+# tears the set down like any other.
 #
-# Needs the VPN on (Databricks UC access for the databricks_uc catalog).
+# DEFAULT (2026-12-20, user request): SR-only — starts without the 5
+# RisingWave containers and builds only the SR-side objects
+# (starrocks_demo_setup_sr_only_job). Demo-UI page 9, the AI Risk tab, and
+# the modern dashboard stay down until RisingWave is added: tick "Start
+# RisingWave too" in the script runner (passes --with-rw), or click ⏯️
+# Pause/Resume (its resume runs a --setup-only --with-rw pass that builds
+# anything missing). Needs the VPN on (Databricks UC access for databricks_uc).
 
 set -e
 
-START_SECONDS=$SECONDS
+NO_RW=1   # SR-only is the default; --with-rw opts into the full stack
+SETUP_ONLY=0
+for _arg in "$@"; do
+    case "$_arg" in
+        --with-rw) NO_RW=0 ;;
+        --no-rw)   NO_RW=1 ;;   # accepted for backward compatibility
+        --setup-only) SETUP_ONLY=1 ;;
+    esac
+done
 
-echo "=== Starting the containers the Superset dashboards need ==="
-SERVICES="redpanda redpanda-init redpanda-console minio-0 lakekeeper lakekeeper-bootstrap lakekeeper-migrate lakekeeper-db meta-node-0 compute-node-0 frontend-node-0 compactor-0 compactor-1 postgres-0 dagster-webserver dagster-daemon starrocks starrocks-cn starrocks-init superset superset-init cloudbeaver"
-if ! docker compose up -d $SERVICES; then
+SECONDS=0
+# every milestone stamped with the script's own elapsed seconds — the startup
+# breakdown is visible in the log instead of guessed at
+log() { echo "[$((SECONDS))s] $*"; }
+
+RW_SERVICES="meta-node-0 compute-node-0 frontend-node-0 compactor-0 compactor-1"
+BASE_SERVICES="redpanda redpanda-init redpanda-console minio-0 lakekeeper lakekeeper-bootstrap lakekeeper-migrate lakekeeper-db postgres-0 dagster-webserver dagster-daemon starrocks starrocks-cn starrocks-init superset superset-init cloudbeaver"
+if [ "$SETUP_ONLY" = "1" ]; then
+    # --setup-only (invoked by 3_toggle_risingwave.sh's resume): the stack is
+    # already up — skip container start, gates and CloudBeaver, and go
+    # straight to the probe -> job -> producers -> adapter -> dashboard flow.
+    if [ "$(docker inspect -f '{{.State.Status}}' starrocks 2>/dev/null)" != "running" ]; then
+        echo "❌ --setup-only needs the StarRocks stack up — click 📊 StarRocks Demo first." >&2
+        exit 1
+    fi
+    log "=== Setup-only pass: stack up — skipping container start and gates ==="
+else
+if [ "$NO_RW" = "1" ]; then
+    # --no-deps: the dagster services depend_on frontend-node-0, and a plain
+    # `compose up` would silently pull frontend+meta back up (--no-rw run
+    # 2026-12-20). Everything the SR demo needs is named in BASE_SERVICES.
+    log "=== Starting the containers the StarRocks demo needs (RisingWave excluded) ==="
+    SERVICES=$BASE_SERVICES
+    COMPOSE_FLAGS="--no-deps"
+else
+    log "=== Starting the containers the Superset dashboards need ==="
+    SERVICES="$BASE_SERVICES $RW_SERVICES"
+    COMPOSE_FLAGS=""
+fi
+if ! docker compose up -d $COMPOSE_FLAGS $SERVICES; then
     echo "❌ Container start failed — are the images built? Run ./bin/1_up.sh once" \
          "on a working network (VPN off) to build/pull them, then retry." >&2
     exit 1
@@ -37,11 +80,11 @@ wait_dagster() {
     for i in $(seq 1 60); do
         state=$(docker inspect -f '{{.State.Health.Status}}' dagster-webserver 2>/dev/null || echo missing)
         if [ "$state" = "healthy" ]; then
-            echo "✅ Dagster is ready."
+            log "✅ Dagster is ready."
             return 0
         fi
         if [ "$i" -eq 60 ]; then
-            echo "❌ dagster-webserver did not become healthy after 2 minutes:" >&2
+            log "❌ dagster-webserver did not become healthy after 2 minutes:" >&2
             docker compose ps dagster-webserver dagster-daemon >&2
             return 1
         fi
@@ -56,17 +99,17 @@ wait_one_shot() {
         state=$(docker inspect -f '{{.State.Status}} {{.State.ExitCode}}' "$name" 2>/dev/null || echo missing)
         case "$state" in
             "exited 0")
-                echo "✅ $what"
+                log "✅ $what"
                 return 0
                 ;;
             exited*)
-                echo "❌ $name failed: $state" >&2
+                log "❌ $name failed: $state" >&2
                 docker logs --tail 80 "$name" >&2 || true
                 return 1
                 ;;
         esac
         if [ "$i" -eq $((timeout / 2)) ]; then
-            echo "❌ $name did not complete after ${timeout}s:" >&2
+            log "❌ $name did not complete after ${timeout}s:" >&2
             docker compose ps "$name" >&2
             return 1
         fi
@@ -78,7 +121,7 @@ wait_one_shot() {
 # FE+CN + catalog init, Superset dashboard import) — wait for them
 # concurrently, same pattern as 3_run_reverse_etl_demo.sh: cold-start cost
 # becomes the longest gate instead of the sum of the three.
-echo "=== Waiting for Dagster, StarRocks and Superset readiness (in parallel) ==="
+log "=== Waiting for Dagster, StarRocks and Superset readiness (in parallel) ==="
 wait_dagster & W_DAGSTER=$!
 wait_one_shot starrocks-init "StarRocks is ready (FE + CN healthy, catalogs initialized)." 300 & W_SR=$!
 wait_one_shot superset-init "Superset is ready (dashboards imported)." 300 & W_SUP=$!
@@ -92,38 +135,203 @@ if [ "$WAIT_FAIL" -ne 0 ]; then exit 1; fi
 # API (admin user + the three demo connections) if a fresh workspace needs
 # it; seconds and a no-op otherwise. Non-fatal — the UI stays manually
 # usable if this fails.
-echo "=== Setting up CloudBeaver (admin + demo connections) ==="
+log "=== Setting up CloudBeaver (admin + demo connections) ==="
 python3 scripts/setup_cloudbeaver.py \
     || echo "⚠️  CloudBeaver setup failed — open http://localhost:8978 and configure manually" >&2
+fi
 
 # System One adapter (:8011) for the AI Risk demo: RisingWave's ai_risk UDF
 # calls it per purchase; it bridges to the LLM gateway (token from env /
 # .env / ~/.claude/settings.json, never RisingWave). Port-guarded + supervised;
 # detached like the producers so the runner's cleanup can't take it down.
 # (8010 is the starrocks container's published Arrow Flight port.)
-if lsof -ti :8011 -sTCP:LISTEN >/dev/null 2>&1; then
-    echo "✅ systemone-adapter already running (AI Risk demo)."
+if [ "$NO_RW" = "1" ]; then
+    log "⚠️  systemone-adapter skipped (SR-only start): the AI Risk UDF lives in RisingWave"
+elif lsof -ti :8011 -sTCP:LISTEN >/dev/null 2>&1; then
+    log "✅ systemone-adapter already running (AI Risk demo)."
 else
-    echo "=== Starting the systemone-adapter (AI Risk demo, :8011) ==="
+    log "=== Starting the systemone-adapter (AI Risk demo, :8011) ==="
     python3 -c "import subprocess; subprocess.Popen(['./bin/4_run_ai_adapter.sh'], stdout=open('/tmp/systemone_adapter.log','w'), stderr=subprocess.STDOUT, start_new_session=True)"
     sleep 3
     lsof -ti :8011 -sTCP:LISTEN >/dev/null 2>&1 \
-        && echo "✅ systemone-adapter up (log: /tmp/systemone_adapter.log)." \
+        && log "✅ systemone-adapter up (log: /tmp/systemone_adapter.log)." \
         || echo "⚠️  adapter did not come up — check /tmp/systemone_adapter.log; the AI Risk tab will show 'Degraded'" >&2
 fi
 
 PRODUCER_RUNNING=$(pgrep -f "scripts/producer.py" || true)
 WALLET_PRODUCER_RUNNING=$(pgrep -f "scripts/wallet_producer.py" || true)
 
-if [ -n "$PRODUCER_RUNNING" ] || [ -n "$WALLET_PRODUCER_RUNNING" ]; then
-    echo "=== Producer already running — SKIPPING starrocks_demo_setup_job ==="
-    echo "   (rebuilding wallet_transactions while a producer writes is the known"
-    echo "    bad order; stop the producer(s) or run 6_down.sh if you want a full rebuild)"
+# Probe-first skip (same convention as 2_recover_demo_state.sh: rebuilds only
+# what a fresh start wiped): when the stack is warm and every object the demo
+# needs already exists, a re-click is seconds — not a full materialization.
+# Anything missing, any load not RUNNING -> BUILD (the job; that is also the
+# cold path, since a probe against a down StarRocks prints BUILD).
+# RW objects (funnel_summary + wallet_transactions in RW) are required only
+# when RW ANSWERS on :4566 — down/paused (⏯️ or --no-rw) means they are not
+# this click's job; RW up but objects missing (first 📊 click after an
+# SR-only start, or after resuming RW) -> BUILD, with the producers paused
+# for the job's duration. Unreachable counts as "not required", so a probe
+# racing a still-recovering RW just skips — the next 📊 click builds.
+# .venv's python (host python3 has no pymysql); any probe failure -> BUILD,
+# and the substitution is guarded so a crash can't kill the script under
+# set -e (seen live 2026-12-20: ModuleNotFoundError aborted the whole start).
+# Probe-first skip (same convention as 2_recover_demo_state.sh: rebuilds only
+# what a fresh start wiped): when every object the demo needs already exists,
+# a re-click is seconds — not a full materialization. Anything missing, any
+# load not RUNNING -> BUILD (the job; that is also the cold path, since a
+# probe against a down StarRocks prints BUILD).
+# RW semantics: the RW-dependent SR objects (hot_funnel_summary,
+# dashboard_funnel_serving_cached_direct, mv_unified_funnel_summary — build-time
+# reads of risingwave.funnel_summary through SR's JDBC catalog) and RW's own
+# objects are required ONLY when RW is REACHABLE on :4566 — then a BUILD click
+# runs the full job, which can actually rebuild them. With RW down/paused
+# (⏯️ or --no-rw) they are not required — the sr-only job cannot build them,
+# so requiring them would BUILD-loop. RW up but objects missing (first 📊
+# click after an SR-only start) -> BUILD, producers paused for the job.
+# Timeouts beyond connect: while RW's containers are being stopped Docker's
+# port proxy can still ACCEPT the handshake and never speak — connect_timeout
+# alone hung the probe indefinitely (seen live 2026-12-20). And .venv's
+# python (host python3 has no pymysql); any failure -> BUILD, guarded so a
+# crash can't kill the script under set -e (ModuleNotFoundError, same day).
+OBJECT_PROBE=$(NO_RW=$NO_RW .venv/bin/python - <<'PYEOF'
+import os, sys
+try:
+    import pymysql
+    no_rw = os.environ.get("NO_RW") == "1"
+    rw_reachable = False
+    rw_built = True
+    if not no_rw:
+        # psycopg2 (postgres wire), NOT pymysql: RW speaks both protocols on
+        # :4566, but after a resume its MySQL-wire handshake can hang while
+        # pgwire answers fine (seen live 2026-12-20 — the dashboard's pgwire
+        # polls worked while every pymysql connect timed out). psql/psycopg2
+        # is the reliable path. ~5 attempts (~25s): right after a toggle
+        # resume the containers report healthy while the wire is still not
+        # accepting — a single attempt read that as "RW down" and skipped a
+        # needed build.
+        import time as _time
+        import psycopg2
+        for _attempt in range(5):
+            try:
+                rw = psycopg2.connect(host="127.0.0.1", port=4566, user="root",
+                                      dbname="dev", connect_timeout=3,
+                                      options="-c statement_timeout=5000")
+                rw_reachable = True
+                rcur = rw.cursor()
+                rcur.execute("SELECT table_name FROM information_schema.tables WHERE table_schema='public'")
+                rw_have = {r[0] for r in rcur.fetchall()}
+                rw_built = {"funnel_summary", "wallet_transactions"} <= rw_have
+                rw.close()
+                break
+            except Exception:
+                if _attempt == 0:
+                    print("RW wire not answering yet — retrying (up to ~25s)…", file=sys.stderr)
+                _time.sleep(3)
+        if not rw_reachable:
+            print("⚠️  RW's SQL wire never answered — RW-dependent views were not "
+                  "checked/built; re-click ⏯️ resume or 📊 in a minute", file=sys.stderr)
+    # no default database: on a fresh stack sr_local_db doesn't exist yet
+    # (the setup job creates it) and a connect-with-db failed 5501
+    # "Unknown database" — the information_schema queries are cluster-wide
+    c = pymysql.connect(host="127.0.0.1", port=9030, user="root",
+                        read_timeout=10, write_timeout=10)
+    cur = c.cursor()
+    # cluster-wide connect (no default db — sr_local_db doesn't exist on a
+    # fresh stack until the job creates it), then select it: SHOW ROUTINE
+    # LOAD needs a db context; on a fresh stack this USE fails -> BUILD
+    try:
+        cur.execute("USE sr_local_db")
+    except Exception as e:
+        # fresh stack: sr_local_db doesn't exist until the job creates it —
+        # the expected BUILD signal, not an error (5501 seen live); only
+        # unexpected probe failures surface to stderr
+        if "Unknown database" not in str(e):
+            print("probe error:", e, file=sys.stderr)
+        print("BUILD")
+        raise SystemExit(0)
+    cur.execute("SELECT table_name FROM information_schema.tables WHERE table_schema='sr_local_db'")
+    have = {r[0] for r in cur.fetchall()}
+    need_tables = {
+        "wallet_transactions_direct_kafka", "wallet_transactions_log",
+        "wallet_type_totals_agg", "wallet_type_totals_unique",
+        "funnel_daily_totals_agg",
+        "funnel_summary_direct",
+        "funnel_distinct_comparison",
+    }
+    need_mvs = {
+        # NOTE: mv_wallet_type_rollup (the SYNC rollup) is deliberately NOT
+        # here — sync MVs never appear in SHOW MATERIALIZED VIEWS (they are
+        # index-like, visible only via DESC <base> ALL), so requiring it via
+        # this check would BUILD-loop forever. Its creating asset
+        # (wallet_transactions_log_setup) is already gated by the job.
+        "mv_funnel_distinct_daily", "mv_funnel_daily_country_rollup",
+        "mv_funnel_country_daily",
+    }
+    if rw_reachable:
+        # the full RW-dependent dbt closure: build-time reads of
+        # risingwave.funnel_summary through SR's JDBC catalog
+        need_tables |= {"hot_funnel_summary", "dashboard_funnel_serving",
+                        "dashboard_funnel_serving_cached_direct"}
+        need_mvs.add("mv_unified_funnel_summary")
+    cur.execute("SHOW MATERIALIZED VIEWS IN sr_local_db")
+    mcols = [d[0] for d in cur.description]
+    mvs = {dict(zip(mcols, r))["name"] for r in cur.fetchall()}
+    cur.execute("SHOW ROUTINE LOAD")
+    cols = [d[0] for d in cur.description]
+    loads = {dict(zip(cols, r))["Name"]: dict(zip(cols, r))["State"]
+             for r in cur.fetchall()}
+    need_loads = {
+        "wallet_direct_kafka_load", "wallet_status_update_load",
+        "wallet_log_kafka_load", "funnel_viewers_agg_load",
+        "funnel_carters_agg_load", "funnel_purchasers_agg_load",
+    }
+    ok = (need_tables <= have
+          and all(loads.get(n) == "RUNNING" for n in need_loads)
+          and need_mvs <= mvs
+          and rw_built)
+    print("SKIP" if ok else "BUILD")
+    if not ok and os.environ.get("DBG_PROBE") == "1":
+        print("DBG tables missing:", sorted(need_tables - have), file=sys.stderr)
+        print("DBG loads not RUNNING:", {n: loads.get(n) for n in need_loads if loads.get(n) != "RUNNING"}, file=sys.stderr)
+        print("DBG mvs missing:", sorted(need_mvs - mvs), file=sys.stderr)
+        print("DBG rw_reachable:", rw_reachable, "rw_built:", rw_built, file=sys.stderr)
+except Exception as e:
+    # BUILD keeps the pre-probe behavior, but the cause goes to stderr —
+    # a silent BUILD turned a probe bug into a rebuild on every click
+    # (mvs NameError, 2026-12-20)
+    print("BUILD"); print("probe error:", e, file=sys.stderr)
+PYEOF
+) || OBJECT_PROBE=BUILD
+
+if [ "$NO_RW" = "1" ]; then
+    JOB_NAME=starrocks_demo_setup_sr_only_job
 else
-    echo "=== Launching starrocks_demo_setup_job (all three dashboards' objects) ==="
-    echo "   Cold stack: expect ~2-3 minutes (measured 149s end-to-end). Streaming the run status below."
-    RUN_ID=$(python3 - <<'PYEOF'
-import json, urllib.request
+    JOB_NAME=starrocks_demo_setup_job
+fi
+
+if [ "$OBJECT_PROBE" = "SKIP" ]; then
+    log "=== All demo objects already built — SKIPPING $JOB_NAME ==="
+    echo "   (probe-first, like 2_recover_demo_state.sh: mid-session re-clicks are"
+    echo "    seconds; run 6_down.sh if you want a full rebuild)"
+else
+    # The job rebuilds wallet_transactions (dbt drop+recreate); the wallet
+    # producer writing during that is the known bad order — pause both
+    # producers for the job's duration; the producers block restarts them.
+    if [ -n "$PRODUCER_RUNNING" ] || [ -n "$WALLET_PRODUCER_RUNNING" ]; then
+        log "=== Pausing the producers ($JOB_NAME rebuilds wallet_transactions; writing during the rebuild is the known bad order) ==="
+        pkill -f "scripts/producer.py" || true
+        pkill -f "scripts/wallet_producer.py" || true
+        sleep 1
+    fi
+    if [ "$NO_RW" = "1" ]; then
+        log "=== Launching $JOB_NAME (SR-side objects; RisingWave excluded) ==="
+        echo "   Cold stack: expect ~60-90s. Streaming the run status below."
+    else
+        log "=== Launching $JOB_NAME (all three dashboards' objects) ==="
+        echo "   Cold stack: expect ~2 minutes. Streaming the run status below."
+    fi
+    RUN_ID=$(JOB_NAME=$JOB_NAME python3 - <<'PYEOF'
+import json, os, urllib.request
 
 body = json.dumps({
     "query": """mutation Launch($ep: ExecutionParams!) { launchRun(executionParams: $ep) {
@@ -134,7 +342,7 @@ body = json.dumps({
     "variables": {"ep": {
         "runConfigData": "{}",
         "selector": {
-            "jobName": "starrocks_demo_setup_job",
+            "jobName": os.environ["JOB_NAME"],
             "repositoryLocationName": "orchestration.definitions",
             "repositoryName": "__repository__",
         },
@@ -150,13 +358,13 @@ else:
 PYEOF
     )
     if ! [[ "$RUN_ID" =~ ^[0-9a-f-]{36}$ ]]; then
-        echo "❌ Failed to launch starrocks_demo_setup_job: $RUN_ID" >&2
+        echo "❌ Failed to launch $JOB_NAME: $RUN_ID" >&2
         exit 1
     fi
-    echo "   Run id: $RUN_ID"
+    log "   Run id: $RUN_ID"
 
-    python3 - "$RUN_ID" <<'PYEOF'
-import json, sys, time, urllib.request
+    JOB_NAME=$JOB_NAME python3 - "$RUN_ID" <<'PYEOF'
+import json, os, sys, time, urllib.request
 
 RUN = sys.argv[1]
 
@@ -176,7 +384,7 @@ last_steps = None
 deadline = time.time() + 40 * 60
 while True:
     if time.time() > deadline:
-        print("❌ starrocks_demo_setup_job did not reach a terminal state in 40 minutes.", flush=True)
+        print("❌ " + os.environ["JOB_NAME"] + " did not reach a terminal state in 40 minutes.", flush=True)
         raise SystemExit(1)
     try:
         r = gql(Q)["data"]["runOrError"]
@@ -191,9 +399,9 @@ while True:
             last_steps = steps
         if status in ("SUCCESS", "FAILURE", "CANCELED"):
             if status == "SUCCESS":
-                print("✅ starrocks_demo_setup_job finished successfully.", flush=True)
+                print("✅ " + os.environ["JOB_NAME"] + " finished successfully.", flush=True)
             else:
-                print(f"❌ starrocks_demo_setup_job ended with {status}.", flush=True)
+                print(f"❌ {os.environ['JOB_NAME']} ended with {status}.", flush=True)
                 for key, st in steps:
                     if st in ("FAILURE", "CANCELED"):
                         print(f"   failed step: {key}", flush=True)
@@ -212,33 +420,37 @@ fi
 # job above created. Empty-topic backfill is trivial, so the MV starts
 # adjudicating as soon as the producer below feeds purchases. Non-fatal: a
 # failure only costs the AI Risk tab (it degrades to empty), never the dashboards.
-echo "=== Creating the AI Risk demo objects (ai_risk UDF + purchase_risk MV) ==="
+if [ "$NO_RW" = "1" ]; then
+    log "⚠️  AI Risk objects skipped (SR-only start): purchase_risk is a RisingWave MV"
+else
+log "=== Creating the AI Risk demo objects (ai_risk UDF + purchase_risk MV) ==="
 for i in 1 2 3; do
     psql -h localhost -p 4566 -U root -d dev -v ON_ERROR_STOP=1 -f sql/ai_decide_demo.sql >/dev/null 2>&1 && break
     echo "   attempt $i failed — retrying in 5s" >&2
     sleep 5
 done
 if psql -h localhost -p 4566 -U root -d dev -tAc "SELECT count(*) FROM purchase_risk" >/dev/null 2>&1; then
-    echo "✅ purchase_risk MV live (AI Risk tab: http://localhost:4000 → AI Risk)."
+    log "✅ purchase_risk MV live (AI Risk tab: http://localhost:4000 → AI Risk)."
 else
     echo "⚠️  AI Risk objects not created — the AI Risk tab will show 'Degraded'" >&2
 fi
+fi
 
-echo "=== Starting producers (background, logs in /tmp) ==="
+log "=== Starting producers (background, logs in /tmp) ==="
 if [ -n "$PRODUCER_RUNNING" ]; then
-    echo "✅ Funnel producer already running (pid $(echo "$PRODUCER_RUNNING" | head -1))."
+    log "✅ Funnel producer already running (pid $(echo "$PRODUCER_RUNNING" | head -1))."
 else
     # start_new_session=True detaches the producer into its own process
     # group, so the runner cleaning up this script's process tree can't
     # take the producers down with it (plain nohup+disown does not).
     python3 -c "import subprocess; subprocess.Popen(['./bin/3_run_producer.sh', '1'], stdout=open('/tmp/funnel_producer.log','w'), stderr=subprocess.STDOUT, start_new_session=True)"
-    echo "✅ Funnel producer started at 1 TPS (log: /tmp/funnel_producer.log)."
+    log "✅ Funnel producer started at 1 TPS (log: /tmp/funnel_producer.log)."
 fi
 if [ -n "$WALLET_PRODUCER_RUNNING" ]; then
-    echo "✅ Wallet producer already running (pid $(echo "$WALLET_PRODUCER_RUNNING" | head -1))."
+    log "✅ Wallet producer already running (pid $(echo "$WALLET_PRODUCER_RUNNING" | head -1))."
 else
     python3 -c "import subprocess; subprocess.Popen(['./bin/3_run_wallet_producer.sh', '1'], stdout=open('/tmp/wallet_producer.log','w'), stderr=subprocess.STDOUT, start_new_session=True)"
-    echo "✅ Wallet producer started at 1 TPS (log: /tmp/wallet_producer.log)."
+    log "✅ Wallet producer started at 1 TPS (log: /tmp/wallet_producer.log)."
 fi
 
 # Modern dashboard + ML serving (host processes, like the producers): started
@@ -246,22 +458,25 @@ fi
 # Guarded by LISTEN-port checks so re-clicking the demo never restarts a
 # running UI (a restart would blank the SSE state for a few seconds), and
 # detached via start_new_session for the same reason as the producers.
-echo "=== Starting the modern dashboard + ML serving ==="
+# Started in EVERY mode (user request 2026-12-20): the dashboard's serving
+# path reads the RW-free view (dashboard_funnel_serving_cached_direct); only
+# its hot-window telemetry KPI degrades while RW is down (bounded pre-check).
+log "=== Starting the modern dashboard + ML serving ==="
 API_RUNNING=$(lsof -ti :8000 -sTCP:LISTEN 2>/dev/null | head -1)
 UI_RUNNING=$(lsof -ti :4000 -sTCP:LISTEN 2>/dev/null | head -1)
 ML_SERVING_RUNNING=$(lsof -ti :8001 -sTCP:LISTEN 2>/dev/null | head -1)
 
 if [ -n "$API_RUNNING" ] && [ -n "$UI_RUNNING" ]; then
-    echo "✅ Modern dashboard already running (API :8000, UI :4000)."
+    log "✅ Modern dashboard already running (API :8000, UI :4000)."
 else
     python3 -c "import subprocess; subprocess.Popen(['./bin/4_run_modern.sh'], stdout=open('/tmp/modern_dashboard.log','w'), stderr=subprocess.STDOUT, start_new_session=True)"
-    echo "🚀 Modern dashboard starting (log: /tmp/modern_dashboard.log)."
+    log "Modern dashboard starting (log: /tmp/modern_dashboard.log)."
 fi
 if [ -n "$ML_SERVING_RUNNING" ]; then
-    echo "✅ ML serving already running (API :8001)."
+    log "✅ ML serving already running (API :8001)."
 else
     python3 -c "import subprocess; subprocess.Popen(['./bin/4_run_ml_serving.sh'], stdout=open('/tmp/ml_serving.log','w'), stderr=subprocess.STDOUT, start_new_session=True)"
-    echo "🚀 ML serving starting (log: /tmp/ml_serving.log)."
+    log "ML serving starting (log: /tmp/ml_serving.log)."
 fi
 
 # Wait until all three answer, so the app can be shown immediately.
@@ -273,7 +488,7 @@ for i in $(seq 1 45); do
     UI_OK=$(curl -s -m 2 -o /dev/null -w '%{http_code}' http://localhost:4000 || true)
     ML_OK=$(curl -s -m 2 -o /dev/null -w '%{http_code}' http://localhost:8001/health || true)
     if [ "$API_OK" = "200" ] && [ "$UI_OK" = "200" ] && [ "$ML_OK" = "200" ]; then
-        echo "✅ Modern dashboard is up and serving (UI :4000, API :8000, ML :8001)."
+        log "✅ Modern dashboard is up and serving (UI :4000, API :8000, ML :8001)."
         break
     fi
     if [ "$i" -eq 45 ]; then
@@ -281,30 +496,29 @@ for i in $(seq 1 45); do
     fi
     sleep 2
 done
-
 # pgweb removed: CloudBeaver (started with the stack) covers Postgres browsing.
 
 # StarRocks demo feature UI (host process, like the producers): one page per
 # StarRocks feature, live charts straight from SR :9030. 4_run_starrocks_ui.sh
 # is port-guarded + detached so re-clicking never restarts it and it survives
 # this session ending — same reasoning as the producers above.
-echo "=== Starting the StarRocks demo feature UI ==="
+log "=== Starting the StarRocks demo feature UI ==="
 ./bin/4_run_starrocks_ui.sh || true
 
-ELAPSED=$((SECONDS - START_SECONDS))
-echo ""
-echo "=== StarRocks Superset demo is up ==="
-echo ""
-echo "  ⏱️  Total time: $((ELAPSED / 60))m $((ELAPSED % 60))s (${ELAPSED}s)"
-echo ""
-echo "  🎮 StarRocks demo UI:     http://localhost:4003 (one page per feature, ←/→ to navigate)"
-echo "  📊 Superset:              http://localhost:3002 (admin / sr_poc_admin_2026)"
-echo "  - Funnel Dashboard:       http://localhost:3002/superset/dashboard/funnel-dashboard/"
-echo "  - Wallet Upsert Demo:     http://localhost:3002/superset/dashboard/wallet-upsert-demo/"
-echo "  - Query Rewrite Demo:     http://localhost:3002/superset/dashboard/query-rewrite-demo/"
-echo "    (the ON chart trails the OFF chart by 0-2 minutes -- the MV force-refreshes"
-echo "     every 1 min, each refresh is a 20-46s full rebuild; see docs/SR_POC_QUERY_REWRITE_DEMO.md)"
-echo "  🔍 Redpanda console:      http://localhost:9090"
-echo "  🧭 CloudBeaver (StarRocks): http://localhost:8978 (admin / Sr_poc_admin_2026)"
-echo "  ⚙️  Dagster:               http://localhost:3000"
-echo "  📈 Modern dashboard:      http://localhost:4000 (API :8000, ML predictions :8001)"
+# One URL per line after the timing, no server-start banner below — same
+# convention as 3_run_reverse_etl_demo.sh.
+printf '\n\033[1;32m✅ Total startup time: %ds\033[0m\n\n' "$SECONDS"
+echo "StarRocks demo UI: http://localhost:4003 — one page per feature, ←/→ to navigate"
+echo "Superset: http://localhost:3002 — admin / sr_poc_admin_2026"
+echo "Funnel Dashboard: http://localhost:3002/superset/dashboard/funnel-dashboard/"
+echo "Wallet Upsert Demo: http://localhost:3002/superset/dashboard/wallet-upsert-demo/"
+echo "Query Rewrite Demo: http://localhost:3002/superset/dashboard/query-rewrite-demo/"
+echo "Redpanda console: http://localhost:9090"
+echo "CloudBeaver (StarRocks): http://localhost:8978 — admin / Sr_poc_admin_2026"
+echo "Dagster: http://localhost:3000"
+echo "Modern dashboard: http://localhost:4000 (API :8000, ML predictions :8001)"
+echo "StarRocks FE UI: http://localhost:8030 — root / blank password"
+if [ "$NO_RW" = "1" ]; then
+    echo "ℹ️  RisingWave: not started — click ⏯️ Pause/Resume RisingWave in the script runner; its resume builds page 9, AI Risk and the modern dashboard automatically"
+fi
+printf '\n' 

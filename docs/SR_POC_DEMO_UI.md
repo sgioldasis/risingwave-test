@@ -28,17 +28,22 @@ refetch (the header shows whether a payload came from the server's TTL cache).
 | 7 | Query rewrite (rollup) | Identical SQL, two sessions; ON trails OFF by 0-2 min (1-min ASYNC tick + 20-46s force rebuild) — the design, not a bug | query-rewrite-demo |
 | 8 | Query rewrite (join) | Join MV rewrite needs query_rewrite_consistency='loose' | query-rewrite-demo |
 | 9 | Exact / BITMAP / HLL distincts | Bitmap IS exact; HLL ~1-2%; sketches merge, COUNT DISTINCT doesn't | funnel-dashboard |
-| 10 | Federated hot + cold funnel serving | One SQL surface over RisingWave (JDBC catalog, hot) and Databricks Iceberg (UC REST, cold); the seam is RW's earliest window, not a calendar date | funnel-dashboard |
-| 11 | Live vs cached serving | RW-free by construction: MANUAL-refresh MV owns history + a direct window owns the tail; the cutoff prevents double-counting | funnel-dashboard |
-| 12 | Computed columns | Rates defined once in DDL, derived at write time; 1-min SUBMIT TASK feeds it | starrocks-serving-features |
-| 13 | ASOF JOIN | Point-in-time dimension lookup; both sides must be real tables | starrocks-serving-features |
-| 14 | GROUPING SETS | Every rollup granularity in one scan; GROUPING() flags mark collapsed dims | starrocks-serving-features |
-| 15 | Workload groups | superset_demo pinned to rg_superset_demo so BI and MV refresh can't starve each other | starrocks-serving-features |
+| 10 | Computed columns | Rates defined once in DDL, derived at write time; 1-min SUBMIT TASK feeds it | starrocks-serving-features |
+| 11 | ASOF JOIN | Point-in-time dimension lookup; both sides must be real tables | starrocks-serving-features |
+| 12 | GROUPING SETS | Every rollup granularity in one scan; GROUPING() flags mark collapsed dims | starrocks-serving-features |
+| 13 | Workload groups | superset_demo pinned to rg_superset_demo so BI and MV refresh can't starve each other | starrocks-serving-features |
+| 14 | **The following pages need RisingWave** (section gate) | Everything before this page runs entirely inside StarRocks; the gate polls RW's health live and explains the ⏯️ resume path | — |
+| 15 | Federated hot + cold funnel serving | One SQL surface over RisingWave (JDBC catalog, hot) and Databricks Iceberg (UC REST, cold); the seam is RW's earliest window, not a calendar date. Needs RW live + the VPN | funnel-dashboard |
+| 16 | Live vs cached serving | RW-free at query time once built: MANUAL-refresh MV owns history + a direct window owns the tail; the cutoff prevents double-counting. Its views are built by the RW-dependent setup pass, so an SR-only start can't serve it yet | funnel-dashboard |
 
 The tour groups by story: the table models sit together (2–3: PRIMARY vs
 DUPLICATE, then UNIQUE KEY), ingestion is 1 and 4–5, aggregation and
-acceleration 6–9, serving and federation 10–11, then the feature toolbox
-(12–15).
+acceleration 6–9, the feature toolbox 10–13 — and then a **section gate**
+(14) separates everything that runs purely inside StarRocks from the pages
+that need RisingWave (15–16). On an SR-only start (the default 📊 click,
+which skips RisingWave) the tour is fully walkable up to the gate; the
+gate shows RW's live health and the one-click resume path instead of letting
+the last two pages fail mysteriously.
 
 The two ingestion demo pages (4, 5) carry the live actions:
 
@@ -52,7 +57,7 @@ The two ingestion demo pages (4, 5) carry the live actions:
   reversed from intuition: 0 upserts, 1 deletes. Never TRUNCATEs; the CLI
   demos (`bin/3_starrocks_*.sh`) own their table resets.
 
-Pages 11 and 7 also expose **REFRESH MATERIALIZED VIEW … WITH SYNC MODE**
+Pages 16 and 7 also expose **REFRESH MATERIALIZED VIEW … WITH SYNC MODE**
 (allowlisted to two MVs; the unified MV takes 13-117s — the button disables
 and reports elapsed) and **EXPLAIN both sessions** (shows `MaterializedView:`
 substitution ON vs the raw `IcebergScanNode` OFF).
@@ -81,8 +86,8 @@ the block, it renders).
 | Symptom | Cause / fix |
 |---|---|
 | Red `starrocks` dot; every page shows a StarRocks error | Stack down — `./bin/3_run_starrocks_superset_demo.sh` |
-| Page 9 red, page 10 works | RisingWave down — the federated view can't resolve its hot branch; the cached view was built for exactly this |
-| Pages 9/10/6 show "is the VPN on?" | The Databricks-cold branch needs the UC catalog → VPN |
+| Page 15 red, page 16 works | RisingWave down after a full-stack build — the federated view can't resolve its hot branch; the cached view was built for exactly this. If RW never started (SR-only), both sit behind the gate (14) |
+| Pages 7/15/16 show "is the VPN on?" | The Databricks-cold branch needs the UC catalog → VPN |
 | Stream-load action errors about docker | The `superset` container must be running (the curl executes inside it) |
 | MV refresh "not ready" | It can take up to ~2 min; check `/tmp/starrocks_demo_ui.log` |
 | Port 4003 busy | `lsof -ti :4003` — the UI is already running, or kill the stale process |
@@ -93,7 +98,7 @@ the block, it renders).
   HTML + vendored JS, `/api/*` JSON via pymysql (env overrides
   `STARROCKS_HOST/PORT/USER`), TTL caches (successes only), four allowlisted
   actions.
-- `docs/poc/starrocks_demo_ui.html` — the whole SPA (hash router, 16 views,
+- `docs/poc/starrocks_demo_ui.html` — the whole SPA (hash router, 17 views,
   ECharts builders, SQL coloring passes). Dependencies vendored to
   `docs/poc/js/`: `echarts.min.js` + `highlight.min.js` — fully
   offline-capable, like the 3D page's three.js.

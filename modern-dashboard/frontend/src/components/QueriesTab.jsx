@@ -276,6 +276,12 @@ const QueriesTab = () => {
     const [loading, setLoading] = useState(false);
     const [hasQueried, setHasQueried] = useState(false);
     const [degraded, setDegraded] = useState(false);
+    // Server error surfaced as a banner (2026-12-20): the API's 503s carry a
+    // {"detail": {"source", "error"}} payload (e.g. SR-only start → the
+    // RW-dependent serving views don't exist), which used to be swallowed
+    // with a console.error only — the button looked dead instead of
+    // explaining itself.
+    const [error, setError] = useState(null);
     const [queryDurationMs, setQueryDurationMs] = useState(null);
     // Architecture toggle for the side-by-side demo (2026-09-08): 'live' is
     // the zero-copy default (queries Databricks/RisingWave live, no local
@@ -295,6 +301,7 @@ const QueriesTab = () => {
 
     const runQuery = async () => {
         setLoading(true);
+        setError(null);
         setQueryDurationMs(null);
         const startedAt = performance.now();
         try {
@@ -309,8 +316,17 @@ const QueriesTab = () => {
                 fetch(`${API_URL}${aggPath}?start_time=${encodeURIComponent(startTs)}&end_time=${encodeURIComponent(endTs)}`)
             ]);
 
-            if (!detailRes.ok) throw new Error(`Detail query failed: ${detailRes.statusText}`);
-            if (!aggRes.ok) throw new Error(`Aggregate query failed: ${aggRes.statusText}`);
+            // The API returns 503/504 with {"detail": {"source", "error"}} —
+            // show the server's message, not just the status text. Truncate at
+            // the "[SQL" dump the pymysql wrapper appends.
+            if (!detailRes.ok) {
+                const body = await detailRes.json().catch(() => null);
+                throw new Error(body?.detail?.error?.split('[SQL')[0]?.trim() || `Detail query failed: ${detailRes.statusText}`);
+            }
+            if (!aggRes.ok) {
+                const body = await aggRes.json().catch(() => null);
+                throw new Error(body?.detail?.error?.split('[SQL')[0]?.trim() || `Aggregate query failed: ${aggRes.statusText}`);
+            }
 
             const detailData = await detailRes.json();
             const aggData = await aggRes.json();
@@ -327,6 +343,7 @@ const QueriesTab = () => {
             setHasQueried(true);
         } catch (err) {
             console.error(err);
+            setError(String(err.message || err));
         } finally {
             setQueryDurationMs(performance.now() - startedAt);
             setLastQueryArchitecture(architecture);
@@ -550,6 +567,19 @@ const QueriesTab = () => {
                         </div>
                     </motion.div>
                 )
+            )}
+
+            {error && (
+                <motion.div
+                    initial={{ opacity: 0, y: -10 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    style={{ marginBottom: '1rem', display: 'flex' }}
+                >
+                    <div className="refresh-badge degraded" style={{ justifyContent: 'flex-start' }}>
+                        <AlertTriangle size={14} />
+                        <span>{error}</span>
+                    </div>
+                </motion.div>
             )}
 
             {/* KPI Cards */}

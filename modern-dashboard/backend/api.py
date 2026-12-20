@@ -153,15 +153,22 @@ def _starrocks_http_error(error: Exception) -> HTTPException:
     )
 
 
-def _cached_enriched_records(connection, limit: int) -> list[dict]:
+def _cached_enriched_records(connection, limit: int, base: str = "dashboard_funnel_serving_cached_direct") -> list[dict]:
     """Build enriched records from the RW-free Routine Load cache.
+
+    `base` picks the source relation: the default is the RW-free serving
+    view; SR-only starts (2026-12-20) pass funnel_summary_direct instead --
+    the plain view over the Routine-Load-fed raw tables, RW-free by
+    construction, because even the _direct view is built by the
+    RW-dependent dbt closure and may not exist yet. Call sites only ever
+    pass the two fixed names above (no user input reaches this f-string).
 
     Reads dashboard_funnel_serving_cached_direct (frozen
     mv_unified_funnel_summary + funnel_summary_direct Routine Load, deduped
     by construction) so the fallback stays hot+cold and fresh -- only the
     zero-copy RW catalog is out of the loop.
     """
-    result = connection.execute(text("""
+    result = connection.execute(text(f"""
         WITH country_aggregated AS (
             SELECT
                 window_start,
@@ -171,7 +178,7 @@ def _cached_enriched_records(connection, limit: int) -> list[dict]:
                 SUM(purchasers) AS purchasers,
                 SUM(carters) / NULLIF(SUM(viewers), 0) AS view_to_cart_rate,
                 SUM(purchasers) / NULLIF(SUM(carters), 0) AS cart_to_buy_rate
-            FROM dashboard_funnel_serving_cached_direct
+            FROM {base}
             GROUP BY window_start, window_end
         )
         SELECT
@@ -1246,10 +1253,42 @@ def query_funnel_data(
                     ORDER BY f.window_start DESC, f.country
                     LIMIT 1000
                 """)
-                result = conn.execute(cached_query, {
-                    "start_time": start_time,
-                    "end_time": end_time
-                })
+                try:
+                    result = conn.execute(cached_query, {
+                        "start_time": start_time,
+                        "end_time": end_time
+                    })
+                except Exception:
+                    # SR-only start (2026-12-20): even the RW-free _direct
+                    # view is absent -- RW-free at query time, but built by
+                    # the RW-dependent dbt closure. Serve the pure-direct
+                    # cache instead: funnel_summary_direct is a plain view
+                    # over the Routine-Load-fed raw tables, RW-free by
+                    # construction and always fresh (recomputed per query).
+                    logger.warning("Serving views absent; serving the pure-direct funnel_summary_direct cache")
+                    pure_direct_query = text("""
+                        SELECT
+                            f.window_start,
+                            f.window_end,
+                            f.country,
+                            c.country_name,
+                            f.viewers,
+                            f.carters,
+                            f.purchasers,
+                            f.view_to_cart_rate,
+                            f.cart_to_buy_rate
+                        FROM funnel_summary_direct f
+                        LEFT JOIN mv_iceberg_countries_cache c
+                          ON f.country = c.country
+                        WHERE f.window_start >= :start_time
+                          AND f.window_end <= :end_time
+                        ORDER BY f.window_start DESC, f.country
+                        LIMIT 1000
+                    """)
+                    result = conn.execute(pure_direct_query, {
+                        "start_time": start_time,
+                        "end_time": end_time
+                    })
                 degraded = True
 
             records = []
@@ -1332,10 +1371,30 @@ def query_funnel_aggregate(
                     WHERE window_start >= :start_time
                       AND window_end <= :end_time
                 """)
-                result = conn.execute(cached_query, {
-                    "start_time": start_time,
-                    "end_time": end_time
-                }).one()
+                try:
+                    result = conn.execute(cached_query, {
+                        "start_time": start_time,
+                        "end_time": end_time
+                    }).one()
+                except Exception:
+                    # Same SR-only third tier as the row query: the pure
+                    # direct-Kafka cache, RW-free by construction.
+                    logger.warning("Serving views absent; aggregating the pure-direct funnel_summary_direct cache")
+                    pure_direct_query = text("""
+                        SELECT
+                            COALESCE(SUM(viewers), 0) AS total_viewers,
+                            COALESCE(SUM(carters), 0) AS total_carters,
+                            COALESCE(SUM(purchasers), 0) AS total_purchasers,
+                            COUNT(*) AS record_count,
+                            COUNT(DISTINCT country) AS country_count
+                        FROM funnel_summary_direct
+                        WHERE window_start >= :start_time
+                          AND window_end <= :end_time
+                    """)
+                    result = conn.execute(pure_direct_query, {
+                        "start_time": start_time,
+                        "end_time": end_time
+                    }).one()
                 degraded = True
             
             return {
@@ -1432,10 +1491,42 @@ def query_funnel_data_cached(
                     ORDER BY f.window_start DESC, f.country
                     LIMIT 1000
                 """)
-                result = conn.execute(cached_query, {
-                    "start_time": start_time,
-                    "end_time": end_time
-                })
+                try:
+                    result = conn.execute(cached_query, {
+                        "start_time": start_time,
+                        "end_time": end_time
+                    })
+                except Exception:
+                    # SR-only start (2026-12-20): even the RW-free _direct
+                    # view is absent -- RW-free at query time, but built by
+                    # the RW-dependent dbt closure. Serve the pure-direct
+                    # cache instead: funnel_summary_direct is a plain view
+                    # over the Routine-Load-fed raw tables, RW-free by
+                    # construction and always fresh (recomputed per query).
+                    logger.warning("Serving views absent; serving the pure-direct funnel_summary_direct cache")
+                    pure_direct_query = text("""
+                        SELECT
+                            f.window_start,
+                            f.window_end,
+                            f.country,
+                            c.country_name,
+                            f.viewers,
+                            f.carters,
+                            f.purchasers,
+                            f.view_to_cart_rate,
+                            f.cart_to_buy_rate
+                        FROM funnel_summary_direct f
+                        LEFT JOIN mv_iceberg_countries_cache c
+                          ON f.country = c.country
+                        WHERE f.window_start >= :start_time
+                          AND f.window_end <= :end_time
+                        ORDER BY f.window_start DESC, f.country
+                        LIMIT 1000
+                    """)
+                    result = conn.execute(pure_direct_query, {
+                        "start_time": start_time,
+                        "end_time": end_time
+                    })
                 degraded = True
 
             records = []
@@ -1514,10 +1605,30 @@ def query_funnel_aggregate_cached(
                     WHERE window_start >= :start_time
                       AND window_end <= :end_time
                 """)
-                result = conn.execute(cached_query, {
-                    "start_time": start_time,
-                    "end_time": end_time
-                }).one()
+                try:
+                    result = conn.execute(cached_query, {
+                        "start_time": start_time,
+                        "end_time": end_time
+                    }).one()
+                except Exception:
+                    # Same SR-only third tier as the row query: the pure
+                    # direct-Kafka cache, RW-free by construction.
+                    logger.warning("Serving views absent; aggregating the pure-direct funnel_summary_direct cache")
+                    pure_direct_query = text("""
+                        SELECT
+                            COALESCE(SUM(viewers), 0) AS total_viewers,
+                            COALESCE(SUM(carters), 0) AS total_carters,
+                            COALESCE(SUM(purchasers), 0) AS total_purchasers,
+                            COUNT(*) AS record_count,
+                            COUNT(DISTINCT country) AS country_count
+                        FROM funnel_summary_direct
+                        WHERE window_start >= :start_time
+                          AND window_end <= :end_time
+                    """)
+                    result = conn.execute(pure_direct_query, {
+                        "start_time": start_time,
+                        "end_time": end_time
+                    }).one()
                 degraded = True
 
             return {
@@ -1667,7 +1778,14 @@ def get_enriched_funnel_data(
         logger.error(f"Error querying enriched funnel data: {e}")
         try:
             with starrocks_engine.connect() as conn:
-                records = _cached_enriched_records(conn, limit)
+                try:
+                    records = _cached_enriched_records(conn, limit)
+                except Exception:
+                    # SR-only start: the RW-free _direct view doesn't exist
+                    # either (RW-free at query time, RW-dependent dbt closure
+                    # at build time) -- serve the pure-direct cache.
+                    logger.warning("Serving views absent; enriched tab serving the pure-direct funnel_summary_direct cache")
+                    records = _cached_enriched_records(conn, limit, base="funnel_summary_direct")
             return {
                 "data": records,
                 "count": len(records),
@@ -1724,7 +1842,11 @@ def get_funnel_health():
         logger.error(f"Error querying funnel health: {e}")
         try:
             with starrocks_engine.connect() as conn:
-                fallback_rows = _cached_enriched_records(conn, 5)
+                try:
+                    fallback_rows = _cached_enriched_records(conn, 5)
+                except Exception:
+                    # SR-only start: pure-direct cache (see /api/funnel/enriched).
+                    fallback_rows = _cached_enriched_records(conn, 5, base="funnel_summary_direct")
             health_summary = {}
             for row in fallback_rows:
                 health = row["funnel_health"]

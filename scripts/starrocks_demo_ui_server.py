@@ -178,7 +178,28 @@ def _classify_error(exc):
     if ("unknown table" in lowered or "unknown view" in lowered
             or "5502" in lowered):
         # seen live 2026-12-20: pages visited during the post-restart window,
-        # while the Dagster setup job rebuilds the SR objects
+        # while the Dagster setup job rebuilds the SR objects. But on an
+        # SR-only start the RW-dependent views are NOT rebuilt by anything —
+        # the SR-only setup job deliberately skips them — so probe RW
+        # (federated, through SR) and tell the truth about which case this
+        # is. Probe errors mean RW is down; an unknown-table error on RW's
+        # own funnel_summary means RW is up but its setup hasn't landed yet
+        # (still the rebuild case).
+        try:
+            _query("SELECT 1 FROM risingwave.public.funnel_summary LIMIT 1",
+                   read_timeout=8)
+        except Exception as rw_exc:
+            rw_lowered = str(rw_exc).lower()
+            if ("unknown database" in rw_lowered or "4566" in rw_lowered
+                    or "failed to initialize pool" in rw_lowered
+                    or "can't connect" in rw_lowered
+                    or "connection refused" in rw_lowered
+                    or "timed out" in rw_lowered):
+                return ("RisingWave isn't running — this page's serving views "
+                        "are built by the RW-dependent setup pass and don't "
+                        "exist until it's up. Start it via ⏯️ Pause/Resume "
+                        "RisingWave in the script runner. Pages whose data "
+                        "lives entirely in StarRocks keep working without it.")
         return ("One of this page's tables/views doesn't exist right now — "
                 "after a stack (re)start the Dagster setup job rebuilds the "
                 "demo objects. The page polls and fills in on its own (or "
