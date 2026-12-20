@@ -20,26 +20,27 @@ refetch (the header shows whether a payload came from the server's TTL cache).
 | # | Page | What it teaches | Source dashboard |
 |---:|---|---|---|
 | 1 | Ingest-maintained aggregates | Real-time Kafka ingestion (Routine Load — the consumer the database runs) + AGGREGATE KEY maintained at ingest vs query-time windows — same math, opposite cost profile, 5s Routine Load floor | funnel-dashboard |
-| 2 | Upsert semantics | PRIMARY KEY turns events into current state: same topic, two SR table models (DUPLICATE log keeps every event; PK collapses re-sent keys); partial-update status writer; both writers pure StarRocks | wallet-upsert-demo |
-| 3 | Stream Load (HTTP ingestion) | Plain-HTTP POST with an idempotent label — exactly-once by construction; each click lands a fresh randomized batch | — |
-| 4 | Delete-via-load (CDC as data) | Upserts, `__op=0` corrections and `__op=1` tombstones ride in the rows — no SQL session; the destroyed row renders as a struck-through ghost + ledger | — |
-| 5 | Synchronous rollup MV | Engine-maintained aggregation with NO REFRESH statement; COUNT(*) is rejected in sync MVs | wallet-upsert-demo |
-| 6 | Query rewrite (rollup) | Identical SQL, two sessions; ON trails OFF by 0-2 min (1-min ASYNC tick + 20-46s force rebuild) — the design, not a bug | query-rewrite-demo |
-| 7 | Query rewrite (join) | Join MV rewrite needs query_rewrite_consistency='loose' | query-rewrite-demo |
-| 8 | Exact / BITMAP / HLL distincts | Bitmap IS exact; HLL ~1-2%; sketches merge, COUNT DISTINCT doesn't | funnel-dashboard |
-| 9 | Federated hot + cold funnel serving | One SQL surface over RisingWave (JDBC catalog, hot) and Databricks Iceberg (UC REST, cold); the seam is RW's earliest window, not a calendar date | funnel-dashboard |
-| 10 | Live vs cached serving | RW-down resilience by construction: MANUAL-refresh MV owns history + a direct window owns the tail; the cutoff prevents double-counting | funnel-dashboard |
-| 11 | Computed columns | Rates defined once in DDL, derived at write time; 1-min SUBMIT TASK feeds it | starrocks-serving-features |
-| 12 | ASOF JOIN | Point-in-time dimension lookup; both sides must be real tables | starrocks-serving-features |
-| 13 | GROUPING SETS | Every rollup granularity in one scan; GROUPING() flags mark collapsed dims | starrocks-serving-features |
-| 14 | UNIQUE KEY + SUBMIT TASK | Whole-row REPLACE upserts on a 1-minute schedule, vs its AGGREGATE twin | starrocks-serving-features |
+| 2 | Upsert semantics (PRIMARY KEY vs DUPLICATE KEY) | PRIMARY KEY turns events into current state: same topic, two SR table models (DUPLICATE log keeps every event; PK collapses re-sent keys); partial-update status writer; both writers pure StarRocks | wallet-upsert-demo |
+| 3 | UNIQUE KEY + SUBMIT TASK | The third table model, right after PK/DUPLICATE: whole-row REPLACE upserts on a 1-minute schedule, vs its AGGREGATE twin | starrocks-serving-features |
+| 4 | Stream Load (HTTP ingestion) | Plain-HTTP POST with an idempotent label — exactly-once by construction; each click lands a fresh randomized batch | — |
+| 5 | Delete-via-load (CDC as data) | Upserts, `__op=0` corrections and `__op=1` tombstones ride in the rows — no SQL session; the destroyed row renders as a struck-through ghost + ledger | — |
+| 6 | Synchronous rollup MV | Engine-maintained aggregation with NO REFRESH statement; COUNT(*) is rejected in sync MVs | wallet-upsert-demo |
+| 7 | Query rewrite (rollup) | Identical SQL, two sessions; ON trails OFF by 0-2 min (1-min ASYNC tick + 20-46s force rebuild) — the design, not a bug | query-rewrite-demo |
+| 8 | Query rewrite (join) | Join MV rewrite needs query_rewrite_consistency='loose' | query-rewrite-demo |
+| 9 | Exact / BITMAP / HLL distincts | Bitmap IS exact; HLL ~1-2%; sketches merge, COUNT DISTINCT doesn't | funnel-dashboard |
+| 10 | Federated hot + cold funnel serving | One SQL surface over RisingWave (JDBC catalog, hot) and Databricks Iceberg (UC REST, cold); the seam is RW's earliest window, not a calendar date | funnel-dashboard |
+| 11 | Live vs cached serving | RW-free by construction: MANUAL-refresh MV owns history + a direct window owns the tail; the cutoff prevents double-counting | funnel-dashboard |
+| 12 | Computed columns | Rates defined once in DDL, derived at write time; 1-min SUBMIT TASK feeds it | starrocks-serving-features |
+| 13 | ASOF JOIN | Point-in-time dimension lookup; both sides must be real tables | starrocks-serving-features |
+| 14 | GROUPING SETS | Every rollup granularity in one scan; GROUPING() flags mark collapsed dims | starrocks-serving-features |
 | 15 | Workload groups | superset_demo pinned to rg_superset_demo so BI and MV refresh can't starve each other | starrocks-serving-features |
 
-The tour runs most-important-first: ingestion (1–4), aggregation and
-acceleration (5–8), serving and federation (9–10), then the feature toolbox
-(11–15).
+The tour groups by story: the table models sit together (2–3: PRIMARY vs
+DUPLICATE, then UNIQUE KEY), ingestion is 1 and 4–5, aggregation and
+acceleration 6–9, serving and federation 10–11, then the feature toolbox
+(12–15).
 
-The two ingestion demo pages (3, 4) carry the live actions:
+The two ingestion demo pages (4, 5) carry the live actions:
 
 - **Stream Load a batch** — HTTP POST straight to the FE's `/_stream_load`
   (run inside the `superset` container: the FE's `Expect: 100-continue`
@@ -51,7 +52,7 @@ The two ingestion demo pages (3, 4) carry the live actions:
   reversed from intuition: 0 upserts, 1 deletes. Never TRUNCATEs; the CLI
   demos (`bin/3_starrocks_*.sh`) own their table resets.
 
-Pages 10 and 6 also expose **REFRESH MATERIALIZED VIEW … WITH SYNC MODE**
+Pages 11 and 7 also expose **REFRESH MATERIALIZED VIEW … WITH SYNC MODE**
 (allowlisted to two MVs; the unified MV takes 13-117s — the button disables
 and reports elapsed) and **EXPLAIN both sessions** (shows `MaterializedView:`
 substitution ON vs the raw `IcebergScanNode` OFF).
@@ -65,7 +66,9 @@ RisingWave statements (marked `-- @RW`) sit in a purple band. Created objects
 render as type-colored chips everywhere they appear — tables blue,
 materialized views pink, routine loads red, external catalogs and resource
 groups gold, RW sinks purple — at the CREATE and at every FROM/ON/JOIN/REFRESH
-use site; `kafka_topic` name+value pairs render red.
+use site (the registry is tour-wide — an object created on any page chips on
+every page — and types the dbt/stack objects no block creates);
+`kafka_topic` name+value pairs render red.
 
 Comment discipline: every comment sits above its statement, every chart
 series, table, and KPI chip maps to its verbatim query, and blocks are
