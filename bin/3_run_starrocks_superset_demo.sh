@@ -74,9 +74,19 @@ wait_one_shot() {
     done
 }
 
-wait_dagster
-wait_one_shot starrocks-init "StarRocks is ready (FE + CN healthy, catalogs initialized)." 300
-wait_one_shot superset-init "Superset is ready (dashboards imported)." 300
+# The three readiness gates are independent (Dagster health, StarRocks
+# FE+CN + catalog init, Superset dashboard import) — wait for them
+# concurrently, same pattern as 3_run_reverse_etl_demo.sh: cold-start cost
+# becomes the longest gate instead of the sum of the three.
+echo "=== Waiting for Dagster, StarRocks and Superset readiness (in parallel) ==="
+wait_dagster & W_DAGSTER=$!
+wait_one_shot starrocks-init "StarRocks is ready (FE + CN healthy, catalogs initialized)." 300 & W_SR=$!
+wait_one_shot superset-init "Superset is ready (dashboards imported)." 300 & W_SUP=$!
+WAIT_FAIL=0
+wait $W_DAGSTER || WAIT_FAIL=1
+wait $W_SR || WAIT_FAIL=1
+wait $W_SUP || WAIT_FAIL=1
+if [ "$WAIT_FAIL" -ne 0 ]; then exit 1; fi
 
 # CloudBeaver (StarRocks web UI, :8978): finish its one-time setup over the
 # API (admin user + the three demo connections) if a fresh workspace needs

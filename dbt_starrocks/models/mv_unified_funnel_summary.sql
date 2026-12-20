@@ -4,20 +4,26 @@
     refresh_method='MANUAL',
     distributed_by=['window_start'],
     properties={'query_rewrite_consistency': 'loose'},
-    post_hook="REFRESH MATERIALIZED VIEW {{ this }} WITH SYNC MODE;"
+    post_hook="REFRESH MATERIALIZED VIEW {{ this }};"
   )
 }}
 
--- The post_hook forces a SYNCHRONOUS refresh right after CREATE. Without
--- it, `CREATE MATERIALIZED VIEW ... AS SELECT` returns as soon as the MV
--- object/task is registered -- the actual data population runs as a
--- separate background async task (confirmed live: dbt's own step reports
--- success in 1.86-5.42s, but the real population took 43s in one observed
--- run, per information_schema.materialized_views.last_refresh_duration).
--- That gap meant a Dagster job could report success while this MV (and
--- anything reading it, like dashboard_funnel_serving_cached) was still
--- empty or stale. `WITH SYNC MODE` blocks until the refresh actually
--- finishes, so dbt/Dagster only reports done once the data is real.
+-- The post_hook SUBMITS an async refresh right after CREATE and returns
+-- immediately (2026-12-20: was `WITH SYNC MODE`, which blocked the Dagster
+-- step -- and with it the whole stack start -- for the full 13-117s
+-- rebuild; the starrocks_demo_setup_job's own cold-start log showed this
+-- asset as the 91s job's long pole). The hook still fires the refresh --
+-- it just doesn't wait: the demo tour starts at page 1 and the rebuild
+-- lands long before anyone reaches the cached-serving pages, whose KPI
+-- chips surface the MV's refresh state either way. `WITH SYNC MODE`
+-- remains right where someone IS waiting: the demo UI's force-refresh
+-- button (it reports elapsed live) and manual hot-to-cold demos.
+-- History: SYNC MODE was added because a bare CREATE returns when the MV
+-- object/task is REGISTERED (dbt's step reported success in 1.86-5.42s
+-- while the real population took 43s in one observed run), leaving a job
+-- free to report success over an empty MV. The async submit keeps that
+-- guarantee where it matters -- the refresh task is queued, not forgotten
+-- -- while unblocking the start.
 
 -- Restored 2026-09-08 (was dropped as part of the zero-copy migration --
 -- see docs/SR_POC_ICEBERG_COUNTRIES_MIGRATION.md's twelfth follow-up) to
