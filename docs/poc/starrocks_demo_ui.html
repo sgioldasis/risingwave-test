@@ -1542,13 +1542,13 @@ const LINEAGE = {
       "Scheduled tasks on sr_local_db": ["information_schema.tasks"]} },
 
   "stream-load": { nodes: [
-      {id:"sl_post", label:"Stream Load — HTTP POST /_stream_load", type:"X", sub:"curl INSIDE the superset container (the Expect: 100-continue handshake hangs through Docker's host port-forward); the label makes it exactly-once", ly:0},
+      {id:"sl_post", label:"Stream Load — HTTP POST /_stream_load", type:"X", match:["/_stream_load"], sub:"curl INSIDE the superset container (the Expect: 100-continue handshake hangs through Docker's host port-forward); the label makes it exactly-once", ly:0},
       {id:"stream_load_demo", label:"stream_load_demo", type:"T", sub:"target table — re-POSTing the identical label returns Label Already Exists", ly:1},
     ], edges: [["sl_post","stream_load_demo"]],
     surfaces: {"Latest landed rows":"stream_load_demo"} },
 
   "delete-via-load": { nodes: [
-      {id:"dl_post", label:"Stream Load POSTs with __op", type:"X", sub:"__op=0 upserts/corrects, __op=1 tombstones — CDC rides in the rows, no SQL session", ly:0},
+      {id:"dl_post", label:"Stream Load POSTs with __op", type:"X", match:["__op"], sub:"__op=0 upserts/corrects, __op=1 tombstones — CDC rides in the rows, no SQL session", ly:0},
       {id:"delete_via_load_demo", label:"delete_via_load_demo", type:"T", sub:"target table — the tombstoned row vanishes; the page keeps its ghost", ly:1},
     ], edges: [["dl_post","delete_via_load_demo"]],
     surfaces: {
@@ -1851,7 +1851,7 @@ function openLineage(title){
     if (!n) return;
     if (n.id === "__read__") { renderRead(); return; }
     const t = LIN_TYPES[n.type] || LIN_TYPES.T;
-    const ddl = findCreateSql(FE(fid).sql, n.label);
+    const ddl = findCreateSql(FE(fid).sql, n.label, n.match);
     // the SAME coloring pipeline as the page's SQL block (colorSQL →
     // hljs + SR vocabulary + type chips + topic reds) — a .sql wrapper
     // inherits every theme rule; the extracted chunk is trusted (authored
@@ -1866,15 +1866,16 @@ function openLineage(title){
   });
 }
 
-function findCreateSql(sql, name){
+function findCreateSql(sql, name, extraNames){
   if (!sql) return null;
-  // DDL or DML that names the object — INSERT (a task's write) counts:
-  // clicking a task node should show what the task RUNS. Task nodes carry
-  // a "_task" suffix the engine's task name may lack, so try both.
-  const names = [name, name.replace(/_task$/, "")];
+  // DDL or DML that names the object — INSERT (a task's write) and POST
+  // (a Stream Load) count: clicking the node should show what it RUNS.
+  // Task nodes carry a "_task" suffix the engine's task name may lack, so
+  // try both; a node's explicit `match` names win over its label.
+  const names = extraNames || [name, name.replace(/_task$/, "")];
   for (const chunk of sql.split(/\n\s*\n/)) {
     const stmt = chunk.split("\n").filter(l => !/^\s*--/.test(l)).join("\n");
-    if (!/\b(CREATE|INSERT|SUBMIT)\b/.test(stmt)) continue;
+    if (!/\b(CREATE|INSERT|SUBMIT|POST)\b/.test(stmt)) continue;
     for (const nm of names) {
       const re = new RegExp("\\b" + nm.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "\\b");
       // name may live in a comment ("Wrapped in SUBMIT TASK <name>") —
