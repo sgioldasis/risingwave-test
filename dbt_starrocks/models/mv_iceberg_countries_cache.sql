@@ -58,4 +58,4 @@
 SELECT
   country,
   country_name
-FROM {{ source('databricks_uc', 'iceberg_countries') }}
+FROM {{ source(var('lake_read_catalog'), 'iceberg_countries') }}

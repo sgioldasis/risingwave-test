@@ -91,7 +91,7 @@ WITH unified_funnel AS (
     MAX(purchasers) AS purchasers,
     ROUND(CAST(MAX(carters) AS DOUBLE) / NULLIF(MAX(viewers), 0), 2) AS view_to_cart_rate,
     ROUND(CAST(MAX(purchasers) AS DOUBLE) / NULLIF(MAX(carters), 0), 2) AS cart_to_buy_rate
-  FROM {{ source('databricks_uc', 'funnel_summary_historical') }}
+  FROM {{ source(var('lake_read_catalog'), 'funnel_summary_historical') }}
   WHERE window_start < COALESCE(
     (SELECT MIN(window_start) FROM {{ source('risingwave', 'funnel_summary') }}),
     CAST('9999-12-31 00:00:00' AS DATETIME)

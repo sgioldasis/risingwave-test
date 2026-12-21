@@ -973,6 +973,7 @@ services:
     ports:
       - "3000:3000"
     environment:
+      - DATABRICKS_READ_CATALOG=${DATABRICKS_READ_CATALOG-}
       - DAGSTER_HOME=/workspace
       - PYTHONPATH=/workspace
       - DAGSTER_CODE_LOCATION=${DAGSTER_CODE_LOCATION:-orchestration.definitions}
@@ -1076,6 +1077,7 @@ services:
     entrypoint: ["/usr/local/bin/docker-entrypoint-dagster.sh"]
     command: ["dagster-daemon", "run", "-m", "${DAGSTER_CODE_LOCATION:-orchestration.definitions}"]
     environment:
+      - DATABRICKS_READ_CATALOG=${DATABRICKS_READ_CATALOG-}
       - DAGSTER_HOME=/workspace
       - PYTHONPATH=/workspace
       - DAGSTER_CODE_LOCATION=${DAGSTER_CODE_LOCATION:-orchestration.definitions}

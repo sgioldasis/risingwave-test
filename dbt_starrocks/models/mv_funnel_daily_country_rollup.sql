@@ -107,5 +107,5 @@ SELECT
   SUM(viewers) AS viewers,
   SUM(carters) AS carters,
   SUM(purchasers) AS purchasers
-FROM {{ source('databricks_uc', 'funnel_summary_historical') }}
+FROM {{ source(var('lake_read_catalog'), 'funnel_summary_historical') }}
 GROUP BY day, country

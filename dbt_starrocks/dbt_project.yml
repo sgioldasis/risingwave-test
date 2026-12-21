@@ -10,6 +10,12 @@ test-paths: ['tests']
 seed-paths: ['seeds']
 macro-paths: ['macros']
 
+vars:
+  # Lake read path: databricks_uc (vended UC IRC credentials, default) or
+  # databricks_share (the open Delta Sharing share — zero-DBU, bearer token
+  # DATABRICKS_SHARING_TOKEN). Flip via .env: DATABRICKS_READ_CATALOG=databricks_share
+  lake_read_catalog: "{{ env_var('DATABRICKS_READ_CATALOG', 'databricks_uc') }}"
+
 target-path: 'target'
 clean-targets:
   - 'target'

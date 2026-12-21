@@ -6,7 +6,11 @@ from confluent_kafka import Consumer
 from dagster import AssetExecutionContext, AssetKey, MetadataValue, asset
 from sqlalchemy import create_engine, text
 
-REQUIRED_CATALOGS = {"databricks_uc", "lakekeeper_local", "risingwave"}
+# The lake catalog follows the demo-wide switch (dbt_starrocks'
+# lake_read_catalog var / the demo UI server): databricks_uc = vended UC IRC
+# credentials (default), databricks_share = the open Delta Sharing share.
+LAKE_CATALOG = os.environ.get("DATABRICKS_READ_CATALOG", "databricks_uc")
+REQUIRED_CATALOGS = {LAKE_CATALOG, "lakekeeper_local", "risingwave"}
 REQUIRED_TOPIC = "funnel"
 
 
@@ -54,11 +58,11 @@ def modern_dashboard_preflight(context: AssetExecutionContext) -> dict:
         checks = {
             "country_reference": (
                 "SELECT country, country_name "
-                "FROM databricks_uc.sr_poc_vented_test2.iceberg_countries LIMIT 1"
+                f"FROM {LAKE_CATALOG}.sr_poc_vented_test2.iceberg_countries LIMIT 1"
             ),
             "databricks_history": (
                 "SELECT window_start, country "
-                "FROM databricks_uc.sr_poc_vented_test2.funnel_summary_historical LIMIT 1"
+                f"FROM {LAKE_CATALOG}.sr_poc_vented_test2.funnel_summary_historical LIMIT 1"
             ),
         }
         for name, query in checks.items():

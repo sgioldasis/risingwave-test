@@ -14,6 +14,17 @@ sources:
       - name: funnel_summary_historical
       - name: iceberg_countries
 
+  # The SAME lake tables through the open Delta Sharing share (zero-DBU,
+  # bearer-token auth — no UC vending). Selected when
+  # DATABRICKS_READ_CATALOG=databricks_share (dbt_project.yml vars): the
+  # switch for when the vended-UC path is down or its credentials lapse.
+  - name: databricks_share
+    database: databricks_share
+    schema: sr_poc_vented_test2
+    tables:
+      - name: funnel_summary_historical
+      - name: iceberg_countries
+
   # The sr_local_db source block (page_views_direct, dim_users) was removed
   # 2026-11-17: both are dbt models now (dbt_starrocks/models/), read via
   # ref() -- a source() pointing at a dbt-managed relation had no ordering

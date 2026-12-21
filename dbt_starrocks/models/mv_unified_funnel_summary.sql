@@ -69,7 +69,7 @@ WITH cold_deduplicated AS (
     MAX(viewers) AS viewers,
     MAX(carters) AS carters,
     MAX(purchasers) AS purchasers
-  FROM {{ source('databricks_uc', 'funnel_summary_historical') }}
+  FROM {{ source(var('lake_read_catalog'), 'funnel_summary_historical') }}
   WHERE window_start < DATE_SUB(CURRENT_TIMESTAMP(), INTERVAL 3 MINUTE)
   GROUP BY window_start, country
 )

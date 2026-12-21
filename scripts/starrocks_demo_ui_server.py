@@ -54,6 +54,10 @@ FAVICON_PNG_B64 = "iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAYAAACqaXHeAAAAAXNSR0IArs4c6
 HTML_PATH = REPO / "docs" / "poc" / "starrocks_demo_ui.html"
 JS_DIR = REPO / "docs" / "poc" / "js"
 
+# Lake read path: databricks_uc (vended UC IRC, default) or databricks_share
+# (the open Delta Sharing share) — mirrors dbt_starrocks' lake_read_catalog
+# var so the rewrite demos run against whatever the setup job built the MVs on
+_UC = os.environ.get("DATABRICKS_READ_CATALOG", "databricks_uc")
 REWRITE_OFF_INIT = "SET SESSION enable_materialized_view_rewrite=0"
 REFRESHABLE_MVS = ("mv_unified_funnel_summary", "mv_funnel_country_daily")
 EXPLAINABLE_QUERIES = ("rollup", "join")
@@ -63,8 +67,8 @@ EXPLAINABLE_QUERIES = ("rollup", "join")
 # twice per rewrite payload (default session = rewrite ON, init_command
 # session = rewrite OFF), and the EXPLAIN action explains exactly this.
 SQL_REWRITE_ROLLUP = (
-    "SELECT DATE(window_start) AS day, country, SUM(viewers) AS viewers "
-    "FROM databricks_uc.sr_poc_vented_test2.funnel_summary_historical "
+    f"SELECT DATE(window_start) AS day, country, SUM(viewers) AS viewers "
+    f"FROM {_UC}.sr_poc_vented_test2.funnel_summary_historical "
     "GROUP BY day, country"
 )
 SQL_REWRITE_JOIN = (
@@ -253,7 +257,7 @@ def _build_health():
     parts["risingwave"] = _probe("risingwave", rw)
 
     def uc():
-        _query("SELECT 1 FROM databricks_uc.sr_poc_vented_test2."
+        _query(f"SELECT 1 FROM {_UC}.sr_poc_vented_test2."
                "funnel_summary_historical LIMIT 1")
     parts["databricks"] = _probe("databricks", uc)
 
