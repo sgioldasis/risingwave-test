@@ -47,7 +47,7 @@ SECONDS=0
 log() { echo "[$((SECONDS))s] $*"; }
 
 RW_SERVICES="meta-node-0 compute-node-0 frontend-node-0 compactor-0 compactor-1"
-BASE_SERVICES="redpanda redpanda-init redpanda-console minio-0 lakekeeper lakekeeper-bootstrap lakekeeper-migrate lakekeeper-db postgres-0 dagster-webserver dagster-daemon starrocks starrocks-cn starrocks-init superset superset-init cloudbeaver"
+BASE_SERVICES="redpanda redpanda-init redpanda-console minio-0 lakekeeper lakekeeper-bootstrap lakekeeper-migrate lakekeeper-db postgres-0 dagster-webserver dagster-daemon starrocks starrocks-cn starrocks-init superset superset-init cloudbeaver trino"
 if [ "$SETUP_ONLY" = "1" ]; then
     # --setup-only (invoked by 3_toggle_risingwave.sh's resume): the stack is
     # already up — skip container start, gates and CloudBeaver, and go
@@ -121,14 +121,27 @@ wait_one_shot() {
 # FE+CN + catalog init, Superset dashboard import) — wait for them
 # concurrently, same pattern as 3_run_reverse_etl_demo.sh: cold-start cost
 # becomes the longest gate instead of the sum of the three.
-log "=== Waiting for Dagster, StarRocks and Superset readiness (in parallel) ==="
+log "=== Waiting for Dagster, StarRocks, Trino and Superset readiness (in parallel) ==="
 wait_dagster & W_DAGSTER=$!
 wait_one_shot starrocks-init "StarRocks is ready (FE + CN healthy, catalogs initialized)." 300 & W_SR=$!
 wait_one_shot superset-init "Superset is ready (dashboards imported)." 300 & W_SUP=$!
+# Trino's JVM answers /v1/info before the coordinator accepts queries — a
+# real SELECT is the definitive ready signal (same as the reverse-ETL demo).
+( for i in $(seq 1 60); do
+    if docker exec trino trino --execute "SELECT 1" 2>/dev/null | grep -q '^"1"$'; then
+        echo "✅ Trino is ready (databricks_share reachable)."
+        exit 0
+    fi
+    sleep 2
+done
+echo "❌ trino did not answer queries after 2 minutes:" >&2
+docker compose ps trino >&2 || true
+exit 1 ) & W_TRINO=$!
 WAIT_FAIL=0
 wait $W_DAGSTER || WAIT_FAIL=1
 wait $W_SR || WAIT_FAIL=1
 wait $W_SUP || WAIT_FAIL=1
+wait $W_TRINO || WAIT_FAIL=1
 if [ "$WAIT_FAIL" -ne 0 ]; then exit 1; fi
 
 # CloudBeaver (StarRocks web UI, :8978): finish its one-time setup over the
