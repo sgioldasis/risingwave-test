@@ -135,6 +135,27 @@ button.act .cap{display:block;font-size:11px;color:var(--muted);font-weight:400}
 .dot span{max-width:340px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .err{border:1px solid rgba(224,108,95,.4);background:rgba(224,108,95,.08);
   color:#f0c9c2;border-radius:10px;padding:10px 12px;font-size:13px;margin:8px 0}
+/* lineage modal (🧬 on every chart/table card) */
+.card h2.has-lin{display:flex;align-items:center;gap:8px}
+.lin-btn{margin-left:auto;background:rgba(255,255,255,.05);border:1px solid var(--card-border);
+  border-radius:6px;color:var(--muted);cursor:pointer;font-size:12px;padding:2px 8px;flex:none}
+.lin-btn:hover{color:var(--text);border-color:var(--active)}
+.lin-overlay{position:fixed;inset:0;background:rgba(12,11,10,.66);backdrop-filter:blur(3px);
+  display:flex;align-items:center;justify-content:center;z-index:99}
+.lin-card{background:#26241f;border:1px solid var(--card-border);border-radius:14px;
+  padding:14px 16px 12px;width:min(960px,94vw);max-height:92vh;overflow:auto;
+  box-shadow:0 18px 60px rgba(0,0,0,.5)}
+.lin-card h2{display:flex;align-items:center;gap:8px;margin:0 0 4px;font-size:14px}
+.lin-x{margin-left:auto;background:none;border:none;color:var(--muted);cursor:pointer;
+  font-size:17px;line-height:1;padding:2px 4px}
+.lin-x:hover{color:var(--text)}
+.lin-detail{font-family:var(--mono);font-size:12px;line-height:1.5;white-space:pre-wrap;
+  color:#cfd8dc;background:rgba(255,255,255,.03);border:1px solid var(--card-border);
+  border-radius:8px;padding:10px 12px;margin-top:8px;max-height:230px;overflow:auto}
+.lin-detail .t{color:var(--active);font-weight:700}
+.lin-hint{font-size:11px;color:var(--muted);margin-top:6px}
+.lin-back{margin-top:8px;color:var(--active);cursor:pointer;font-size:12px}
+.lin-back:hover{text-decoration:underline}
 .banner{position:fixed;left:50%;transform:translateX(-50%);bottom:18px;z-index:30;
   font-size:12px;color:var(--muted);background:rgba(31,30,29,.9);
   border:1px solid var(--card-border);border-radius:999px;padding:5px 14px;
@@ -496,6 +517,10 @@ function route(){
   const f = FEATURE_ORDER[i];
   const gen = ++routeGen;
   disposeCharts();
+  // a lineage modal must not survive navigation (seen in the driver: the
+  // overlay intercepted every click on the next page)
+  const linOv = document.querySelector(".lin-overlay");
+  if (linOv) closeLineage(linOv);
   if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
   hTitle.textContent = (i === 0 ? "StarRocks demo" : `${i}. ${f.title}`);
   hSub.textContent = i === 0 ? f.sub : (f.sub || "");
@@ -524,7 +549,7 @@ function el(tag, cls, text){
 }
 function chartCard(container, title, tall){
   const card = el("div", "card");
-  card.appendChild(el("h2", null, title));
+  cardHeader(card, title);
   const div = el("div", "chart" + (tall ? " tall" : ""));
   card.appendChild(div);
   container.appendChild(card);
@@ -548,7 +573,7 @@ function chartError(div, payload){
 }
 function tableCard(container, title, payload, maxRows, hl){
   const card = el("div", "card");
-  card.appendChild(el("h2", null, title));
+  cardHeader(card, title);
   const slot = errorSlot(card, payload);
   if (slot) { container.appendChild(card); return; }
   const wrap = el("div", "scroll");
@@ -685,12 +710,9 @@ function markSR(html){
   return html.replace(re, '<span class="srk">$1</span>');
 }
 
-function sqlDetails(container, sql){
-  const d = el("details", "sql");
-  d.open = true;   // the example SQL is part of the lesson, not an appendix
-  d.appendChild(el("summary", null, "Example SQL — the defining DDL and the query"));
-  const pre = el("pre");
-  // the vendored highlight.js (same build the 3D page uses) covers SQL;
+function colorSQL(sql){
+  // the FULL coloring pipeline, shared by the page SQL blocks and the
+  // lineage modal's node detail — same conventions everywhere
   // on top of it, StarRocks-specific vocabulary gets its own color so the
   // mechanism names the tour teaches stand out from standard SQL keywords.
   // Segments marked `-- @RW` are RISINGWAVE SQL — they render with a
@@ -708,7 +730,15 @@ function sqlDetails(container, sql){
           + "-- \u26a0 RISINGWAVE SQL \u2014 this statement runs in RisingWave, not StarRocks\n"
           + markRW(hl(parts[i])) + "</span>";
   }
-  pre.innerHTML = html;
+  return html;
+}
+
+function sqlDetails(container, sql){
+  const d = el("details", "sql");
+  d.open = true;   // the example SQL is part of the lesson, not an appendix
+  d.appendChild(el("summary", null, "Example SQL — the defining DDL and the query"));
+  const pre = el("pre");
+  pre.innerHTML = colorSQL(sql);
   d.appendChild(pre);
   container.appendChild(d);
 }
@@ -1406,6 +1436,456 @@ RENDERERS["rw-required"] = function(gen){
       "Start it via ⏯️ Pause/Resume RisingWave in the script runner — the resume runs the setup pass that builds the missing views, then the pages fill in on their own."));
   });
 };
+
+/* ------------------------------------------------- lineage (🧬 per card)
+   Every chart/table card carries a 🧬 button: a popup diagrams the objects
+   behind THAT surface — nodes typed like the SQL chips, arrows = "feeds",
+   ancestors of the surface's own source lit, everything else dimmed, and
+   clicking a node shows its CREATE SQL, extracted from this page's own
+   block (correspondence: the modal never shows SQL the page doesn't). */
+
+const LIN_TYPES = {
+  T:{c:"#79c0ff", n:"table"},            V:{c:"#f778ba", n:"view / materialized view"},
+  L:{c:"#ff6b6b", n:"routine load"},     C:{c:"#ffd43b", n:"external catalog"},
+  G:{c:"#ffd43b", n:"resource group"},   K:{c:"#d2a8ff", n:"RW sink"},
+  R:{c:"#d2a8ff", n:"RisingWave object"},Z:{c:"#ff9f43", n:"kafka topic"},
+  X:{c:"#56d4dd", n:"task / query-time step"},
+};
+
+/* shared backbones — the funnel direct path and the wallet path, reused
+   across pages (ids are object names; every page merges what it needs) */
+const _FB = {
+  nodes: [
+    {id:"page_views", label:"page_views", type:"Z", sub:"kafka topic — scripts/producer.py", ly:0},
+    {id:"cart_events", label:"cart_events", type:"Z", sub:"kafka topic — scripts/producer.py", ly:0},
+    {id:"purchases", label:"purchases", type:"Z", sub:"kafka topic — scripts/producer.py", ly:0},
+    {id:"page_views_direct_load", label:"page_views_direct_load", type:"L", sub:"Routine Load — loads the table in realtime", ly:1},
+    {id:"cart_events_direct_load", label:"cart_events_direct_load", type:"L", sub:"Routine Load — loads the table in realtime", ly:1},
+    {id:"purchases_direct_load", label:"purchases_direct_load", type:"L", sub:"Routine Load — loads the table in realtime", ly:1},
+    {id:"page_views_direct", label:"page_views_direct", type:"T", sub:"DUPLICATE KEY shell — dbt owns the schema, the load owns the data", ly:2},
+    {id:"cart_events_direct", label:"cart_events_direct", type:"T", sub:"DUPLICATE KEY shell — dbt owns the schema, the load owns the data", ly:2},
+    {id:"purchases_direct", label:"purchases_direct", type:"T", sub:"DUPLICATE KEY shell — dbt owns the schema, the load owns the data", ly:2},
+    {id:"funnel_summary_direct", label:"funnel_summary_direct", type:"V", sub:"view — 1-minute windows recomputed at every query", ly:3},
+  ],
+  edges: [
+    ["page_views","page_views_direct_load"], ["page_views_direct_load","page_views_direct"],
+    ["cart_events","cart_events_direct_load"], ["cart_events_direct_load","cart_events_direct"],
+    ["purchases","purchases_direct_load"], ["purchases_direct_load","purchases_direct"],
+    ["page_views_direct","funnel_summary_direct"], ["cart_events_direct","funnel_summary_direct"],
+    ["purchases_direct","funnel_summary_direct"],
+  ],
+};
+const _WB = {
+  nodes: [
+    {id:"wallet_transactions", label:"wallet_transactions", type:"Z", sub:"kafka topic — one topic, two jobs, two table models", ly:0},
+    {id:"wallet_status_updates", label:"wallet_status_updates", type:"Z", sub:"kafka topic — the second writer knows ONLY key + status", ly:0},
+    {id:"wallet_direct_kafka_load", label:"wallet_direct_kafka_load", type:"L", sub:"Routine Load — ON clause binds it to the PK table", ly:1},
+    {id:"wallet_log_kafka_load", label:"wallet_log_kafka_load", type:"L", sub:"Routine Load — identical, but ON names the log table", ly:1},
+    {id:"wallet_status_update_load", label:"wallet_status_update_load", type:"L", sub:"partial-update writer — re-sends keys, amount/type untouched", ly:1},
+    {id:"wallet_transactions_direct_kafka", label:"wallet_transactions_direct_kafka", type:"T", sub:"PRIMARY KEY — re-sent keys collapse to current state", ly:2},
+    {id:"wallet_transactions_log", label:"wallet_transactions_log", type:"T", sub:"DUPLICATE KEY — every event kept as its own row", ly:2},
+  ],
+  edges: [
+    ["wallet_transactions","wallet_direct_kafka_load"], ["wallet_direct_kafka_load","wallet_transactions_direct_kafka"],
+    ["wallet_transactions","wallet_log_kafka_load"], ["wallet_log_kafka_load","wallet_transactions_log"],
+    ["wallet_status_updates","wallet_status_update_load"],
+    ["wallet_status_update_load","wallet_transactions_direct_kafka","partial update (key+status only)"],
+  ],
+};
+const merge = (...parts) => ({
+  nodes: parts.flatMap(p => p.nodes),
+  edges: parts.flatMap(p => p.edges),
+});
+
+const LINEAGE = {
+  "ingest-aggregates": { ...merge(_FB), nodes: merge(_FB).nodes.concat([
+      {id:"funnel_viewers_agg_load", label:"funnel_viewers_agg_load", type:"L", sub:"Routine Load over page_views — aggregates maintained AT INGEST", ly:1},
+      {id:"funnel_carters_agg_load", label:"funnel_carters_agg_load", type:"L", sub:"Routine Load over cart_events", ly:1},
+      {id:"funnel_purchasers_agg_load", label:"funnel_purchasers_agg_load", type:"L", sub:"Routine Load over purchases", ly:1},
+      {id:"funnel_daily_totals_agg", label:"funnel_daily_totals_agg", type:"T", sub:"AGGREGATE KEY — viewers SUM, carters SUM, purchasers SUM declared in the DDL", ly:2},
+    ]), edges: merge(_FB).edges.concat([
+      ["page_views","funnel_viewers_agg_load"], ["funnel_viewers_agg_load","funnel_daily_totals_agg"],
+      ["cart_events","funnel_carters_agg_load"], ["funnel_carters_agg_load","funnel_daily_totals_agg"],
+      ["purchases","funnel_purchasers_agg_load"], ["funnel_purchasers_agg_load","funnel_daily_totals_agg"],
+    ]),
+    surfaces: {"Daily totals — AGGREGATE KEY (ingest) vs direct view (query-time)":"funnel_daily_totals_agg"},
+    readMatch: {"Daily totals — AGGREGATE KEY (ingest) vs direct view (query-time)": ["funnel_daily_totals_agg", "funnel_summary_direct"]} },
+
+  "upsert-semantics": { ...merge(_WB),
+    surfaces: {
+      "Events vs current state — same topic, two table models":"wallet_transactions_direct_kafka",
+      "wallet_transactions_log — every event, appended (DUPLICATE KEY)":"wallet_transactions_log",
+      "wallet_transactions_direct_kafka — re-sent keys collapsed (PRIMARY KEY)":"wallet_transactions_direct_kafka",
+      "Partial-update proof — flagged rows: the second writer knew only key + status; amount and type survived untouched":"wallet_status_update_load"},
+    readMatch: {
+      "Events vs current state — same topic, two table models": ["wallet_transactions_direct_kafka", "wallet_transactions_log"],
+      "wallet_transactions_log — every event, appended (DUPLICATE KEY)": ["wallet_transactions_log"],
+      "wallet_transactions_direct_kafka — re-sent keys collapsed (PRIMARY KEY)": ["wallet_transactions_direct_kafka"],
+      "Partial-update proof — flagged rows: the second writer knew only key + status; amount and type survived untouched": ["flagged"]} },
+
+  "unique-key": { ...merge(_WB), nodes: merge(_WB).nodes.concat([
+      {id:"wallet_type_totals_agg_load", label:"wallet_type_totals_agg_load", type:"L", sub:"Routine Load — the AGGREGATE twin's writer", ly:1},
+      {id:"wallet_type_totals_agg", label:"wallet_type_totals_agg", type:"T", sub:"AGGREGATE KEY — SUM/REPLACE as column annotations", ly:2},
+      {id:"wallet_type_totals_unique_refresh_task", label:"wallet_type_totals_unique_refresh_task", type:"X", sub:"SUBMIT TASK — scheduled 1-minute INSERT…GROUP BY", ly:3},
+      {id:"wallet_type_totals_unique", label:"wallet_type_totals_unique", type:"T", sub:"UNIQUE KEY — whole-row REPLACE on re-insert", ly:4},
+    ]), edges: merge(_WB).edges.concat([
+      ["wallet_transactions","wallet_type_totals_agg_load"], ["wallet_type_totals_agg_load","wallet_type_totals_agg"],
+      ["wallet_transactions_direct_kafka","wallet_type_totals_unique_refresh_task"],
+      ["wallet_type_totals_unique_refresh_task","wallet_type_totals_unique"],
+    ]),
+    surfaces: {
+      "UNIQUE KEY vs its AGGREGATE twin — per type":"wallet_type_totals_unique",
+      "wallet_type_totals_unique (with updated_at)":"wallet_type_totals_unique",
+      "Scheduled tasks on sr_local_db":"wallet_type_totals_unique_refresh_task"},
+    readMatch: {
+      "UNIQUE KEY vs its AGGREGATE twin — per type": ["wallet_type_totals_unique", "wallet_type_totals_agg"],
+      "Scheduled tasks on sr_local_db": ["information_schema.tasks"]} },
+
+  "stream-load": { nodes: [
+      {id:"sl_post", label:"Stream Load — HTTP POST /_stream_load", type:"X", sub:"curl INSIDE the superset container (the Expect: 100-continue handshake hangs through Docker's host port-forward); the label makes it exactly-once", ly:0},
+      {id:"stream_load_demo", label:"stream_load_demo", type:"T", sub:"target table — re-POSTing the identical label returns Label Already Exists", ly:1},
+    ], edges: [["sl_post","stream_load_demo"]],
+    surfaces: {"Latest landed rows":"stream_load_demo"} },
+
+  "delete-via-load": { nodes: [
+      {id:"dl_post", label:"Stream Load POSTs with __op", type:"X", sub:"__op=0 upserts/corrects, __op=1 tombstones — CDC rides in the rows, no SQL session", ly:0},
+      {id:"delete_via_load_demo", label:"delete_via_load_demo", type:"T", sub:"target table — the tombstoned row vanishes; the page keeps its ghost", ly:1},
+    ], edges: [["dl_post","delete_via_load_demo"]],
+    surfaces: {
+      "Current rows (the struck-through row is the tombstone)":"delete_via_load_demo",
+      "Tombstone ledger (what the deletes destroyed)":"delete_via_load_demo"} },
+
+  "sync-rollup-mv": { nodes: [
+      {id:"wallet_transactions", label:"wallet_transactions", type:"Z", sub:"kafka topic", ly:0},
+      {id:"wallet_log_kafka_load", label:"wallet_log_kafka_load", type:"L", sub:"Routine Load — fills the log table in realtime", ly:1},
+      {id:"wallet_type_totals_agg_load", label:"wallet_type_totals_agg_load", type:"L", sub:"Routine Load — the AGGREGATE table's writer", ly:1},
+      {id:"wallet_transactions_log", label:"wallet_transactions_log", type:"T", sub:"DUPLICATE KEY base table", ly:2},
+      {id:"wallet_type_totals_agg", label:"wallet_type_totals_agg", type:"T", sub:"AGGREGATE KEY — SUM/REPLACE column annotations", ly:2},
+      {id:"mv_wallet_type_rollup", label:"mv_wallet_type_rollup", type:"V", sub:"SYNC MV — an index-like rollup maintained on EVERY base write; never appears in SHOW MATERIALIZED VIEWS", ly:3},
+    ], edges: [
+      ["wallet_transactions","wallet_log_kafka_load"], ["wallet_transactions","wallet_type_totals_agg_load"],
+      ["wallet_log_kafka_load","wallet_transactions_log"], ["wallet_type_totals_agg_load","wallet_type_totals_agg"],
+      ["wallet_transactions_log","mv_wallet_type_rollup"],
+    ],
+    surfaces: {
+      "Per type — sync MV (via the base table) vs AGGREGATE KEY":"mv_wallet_type_rollup",
+      "Base-table aggregate — served by the sync MV":"mv_wallet_type_rollup"},
+    readMatch: {"Per type — sync MV (via the base table) vs AGGREGATE KEY": ["wallet_transactions_log", "wallet_type_totals_agg"]} },
+
+  "rewrite-rollup": { nodes: [
+      {id:"databricks_uc", label:"databricks_uc", type:"C", sub:"external catalog — UC's Iceberg REST endpoint (needs the VPN)", ly:0},
+      {id:"funnel_summary_historical", label:"funnel_summary_historical", type:"T", sub:"Databricks-managed Iceberg table on your own storage", ly:1},
+      {id:"mv_funnel_daily_country_rollup", label:"mv_funnel_daily_country_rollup", type:"V", sub:"async MV over the Iceberg table — transparent rewrite redirects matching queries here", ly:2},
+    ], edges: [["databricks_uc","funnel_summary_historical"], ["funnel_summary_historical","mv_funnel_daily_country_rollup"]],
+    surfaces: {"Daily funnel by country — MV rewrite ON vs OFF":"mv_funnel_daily_country_rollup"},
+    readMatch: {"Daily funnel by country — MV rewrite ON vs OFF": ["funnel_summary_historical"]} },
+
+  "rewrite-join": { nodes: _FB.nodes.filter(n => ["page_views","page_views_direct_load","page_views_direct"].includes(n.id)).concat([
+      {id:"dim_users", label:"dim_users", type:"T", sub:"seeded at init via generate_series — a static dimension", ly:2},
+      {id:"mv_funnel_country_daily", label:"mv_funnel_country_daily", type:"V", sub:"join MV — rewrite needs query_rewrite_consistency='loose'", ly:3},
+    ]), edges: [["page_views","page_views_direct_load"], ["page_views_direct_load","page_views_direct"],
+      ["page_views_direct","mv_funnel_country_daily"], ["dim_users","mv_funnel_country_daily"]],
+    surfaces: {"Page views by country — join rewrite ON vs OFF":"mv_funnel_country_daily"},
+    readMatch: {"Page views by country — join rewrite ON vs OFF": ["page_views_direct"]} },
+
+  "approximate-distincts": { nodes: _FB.nodes.filter(n => ["page_views","page_views_direct_load","page_views_direct"].includes(n.id)).concat([
+      {id:"mv_funnel_distinct_daily", label:"mv_funnel_distinct_daily", type:"V", sub:"BITMAP / HLL sketches — the engine stores the sketch, not the value", ly:3},
+      {id:"funnel_distinct_comparison", label:"funnel_distinct_comparison", type:"V", sub:"view — exact COUNT DISTINCT recomputed vs sketch merge, side by side", ly:4},
+    ]), edges: [["page_views","page_views_direct_load"], ["page_views_direct_load","page_views_direct"],
+      ["page_views_direct","mv_funnel_distinct_daily"], ["page_views_direct","funnel_distinct_comparison"],
+      ["mv_funnel_distinct_daily","funnel_distinct_comparison"]],
+    surfaces: {"Unique viewers per day — exact vs bitmap vs HLL":"funnel_distinct_comparison"} },
+
+  "computed-columns": { ...merge(_FB), nodes: merge(_FB).nodes.concat([
+      {id:"fws_task", label:"funnel_window_stats_refresh_task", type:"X", sub:"SUBMIT TASK — 1-minute INSERT that lists ONLY the base columns", ly:4},
+      {id:"funnel_window_stats", label:"funnel_window_stats", type:"T", sub:"rates declared as computed columns in the DDL — derived by the engine on every write", ly:5},
+    ]), edges: merge(_FB).edges.concat([
+      ["funnel_summary_direct","fws_task"], ["fws_task","funnel_window_stats"],
+    ]),
+    surfaces: {
+      "Conversion rates per 1-minute window (derived columns)":"funnel_window_stats",
+      "Latest windows (newest first)":"funnel_window_stats"} },
+
+  "asof-join": { nodes: _FB.nodes.filter(n => ["page_views","page_views_direct_load","page_views_direct"].includes(n.id)).concat([
+      {id:"dim_users", label:"dim_users", type:"T", sub:"seeded at init — static dimension (country per user)", ly:2},
+      {id:"country_scores", label:"country_scores", type:"T", sub:"per-country risk-score publication feed — seeded and re-published by the demo setup asset", ly:2},
+      {id:"asof_query", label:"ASOF JOIN — query-time", type:"X", sub:"no MV: both sides must be real tables; the ASOF picks each row's latest score at or before the event", ly:3},
+    ]), edges: [["page_views","page_views_direct_load"], ["page_views_direct_load","page_views_direct"],
+      ["page_views_direct","asof_query"], ["dim_users","asof_query"], ["country_scores","asof_query"]],
+    surfaces: {
+      "Avg country risk attached to page views (per day)":"asof_query",
+      "Day × country — the ASOF result":"asof_query"},
+    readMatch: {"Avg country risk attached to page views (per day)": ["country_scores"]} },
+
+  "grouping-sets": { nodes: _FB.nodes.filter(n => ["page_views","page_views_direct_load","page_views_direct"].includes(n.id)).concat([
+      {id:"dim_users", label:"dim_users", type:"T", sub:"seeded at init — static dimension", ly:2},
+      {id:"gs_query", label:"GROUPING SETS — query-time", type:"X", sub:"one scan, every rollup granularity; GROUPING() flags mark the collapsed dims", ly:3},
+    ]), edges: [["page_views","page_views_direct_load"], ["page_views_direct_load","page_views_direct"],
+      ["page_views_direct","gs_query"], ["dim_users","gs_query"]],
+    surfaces: {
+      "Country-level rollup rows (g_day = 1)":"gs_query",
+      "Country subtotals top each block, then that country's days (newest first); (all countries) day totals after; grand total last":"gs_query"},
+    readMatch: {"Country-level rollup rows (g_day = 1)": ["dim_users"]} },
+
+  "workload-groups": { nodes: [
+      {id:"snapshot_writer", label:"snapshot writer (Dagster asset)", type:"X", sub:"parses SHOW RESOURCE GROUPS ALL output and inserts the bridge rows", ly:0},
+      {id:"resource_group_snapshot", label:"resource_group_snapshot", type:"T", sub:"bridge table — SR 4.1.7 has no information_schema table for resource groups", ly:1},
+      {id:"rg_superset_demo", label:"rg_superset_demo", type:"G", sub:"workload group — a classifier pins every superset_demo login (cpu_weight 80, concurrency 10)", ly:1},
+    ], edges: [["snapshot_writer","resource_group_snapshot"]],
+    surfaces: {
+      "CPU weight per resource group (snapshot)":"resource_group_snapshot",
+      "SHOW RESOURCE GROUPS ALL (live)":"rg_superset_demo"},
+    readMatch: {"SHOW RESOURCE GROUPS ALL (live)": ["SHOW RESOURCE GROUPS"]} },
+
+  "federated-serving": { nodes: [
+      {id:"risingwave", label:"risingwave", type:"C", sub:"external catalog — a live Postgres-wire link into RisingWave (JDBC)", ly:0},
+      {id:"databricks_uc", label:"databricks_uc", type:"C", sub:"external catalog — the lake via UC's Iceberg REST", ly:0},
+      {id:"rw_funnel_summary", label:"risingwave.public.funnel_summary", type:"R", sub:"RisingWave MV — the HOT branch, queried in place", ly:1},
+      {id:"funnel_summary_historical", label:"funnel_summary_historical", type:"T", sub:"Databricks-managed Iceberg — the COLD branch", ly:1},
+      {id:"dashboard_funnel_serving", label:"dashboard_funnel_serving", type:"V", sub:"dbt view — UNIONs hot + cold; the seam is RW's earliest window, not a calendar date", ly:2},
+    ], edges: [
+      ["risingwave","rw_funnel_summary"], ["rw_funnel_summary","dashboard_funnel_serving"],
+      ["databricks_uc","funnel_summary_historical"], ["funnel_summary_historical","dashboard_funnel_serving"],
+    ],
+    surfaces: {
+      "Daily funnel — hot + cold, one view":"dashboard_funnel_serving",
+      "Daily totals (newest first)":"dashboard_funnel_serving"} },
+
+  "cached-serving": { nodes: merge(_FB).nodes.concat([
+      {id:"databricks_uc", label:"databricks_uc", type:"C", sub:"external catalog — the lake", ly:0},
+      {id:"risingwave", label:"risingwave", type:"C", sub:"external catalog — live RW link", ly:0},
+      {id:"funnel_summary_historical", label:"funnel_summary_historical", type:"T", sub:"Iceberg history in the lake", ly:1},
+      {id:"rw_funnel_summary", label:"risingwave.public.funnel_summary", type:"R", sub:"RW MV — the hot branch", ly:1},
+      {id:"mv_unified_funnel_summary", label:"mv_unified_funnel_summary", type:"V", sub:"MANUAL-refresh MV — the STORED checkpoint (13-117s rebuild, Dagster-warmed)", ly:2},
+      {id:"hot_funnel_summary", label:"hot_funnel_summary", type:"T", sub:"20s direct branch — reads RW live through the catalog", ly:2},
+      {id:"dashboard_funnel_serving_cached_direct", label:"dashboard_funnel_serving_cached_direct", type:"V", sub:"serving view — the cutoff window_start > MAX(mv.window_start) prevents double-counting; nothing here touches RW at query time once built", ly:3},
+    ]), edges: merge(_FB).edges.concat([
+      ["databricks_uc","funnel_summary_historical"], ["funnel_summary_historical","mv_unified_funnel_summary"],
+      ["risingwave","rw_funnel_summary"], ["rw_funnel_summary","hot_funnel_summary"],
+      ["mv_unified_funnel_summary","dashboard_funnel_serving_cached_direct"],
+      ["hot_funnel_summary","dashboard_funnel_serving_cached_direct"],
+      ["funnel_summary_direct","dashboard_funnel_serving_cached_direct"],
+    ]),
+    surfaces: {"Cached view — daily funnel":"dashboard_funnel_serving_cached_direct"} },
+};
+
+let _linChart = null;
+function closeLineage(ov){
+  document.removeEventListener("keydown", linEsc);
+  if (_linChart) { _linChart.dispose(); _linChart = null; }
+  ov.remove();
+}
+function linEsc(e){ if (e.key === "Escape") { const ov = document.querySelector(".lin-overlay"); if (ov) closeLineage(ov); } }
+
+function openLineage(title){
+  const fid = FEATURE_ORDER[currentIndex()].id;
+  const L = LINEAGE[fid];
+  const ov = document.createElement("div");
+  ov.className = "lin-overlay";
+  const card = el("div", "lin-card");
+  const h = el("h2", null, "🧬 Lineage — " + title);
+  const x = el("button", "lin-x", "✕");
+  x.onclick = () => closeLineage(ov);
+  h.appendChild(x); card.appendChild(h);
+  if (!L) {
+    card.appendChild(el("div", "lin-hint", "No lineage authored for this page."));
+    ov.appendChild(card); document.body.appendChild(ov); return;
+  }
+  const div = el("div"); // height set below, from the width-aware layout
+  card.appendChild(div);
+  const detail = el("div", "lin-detail");
+  card.appendChild(detail);
+  card.appendChild(el("div", "lin-hint", "arrows point downstream (feeds) · dimmed objects don't feed this surface · click a node for its DDL · esc closes"));
+  ov.appendChild(card);
+  ov.onclick = (e) => { if (e.target === ov) closeLineage(ov); };
+  document.body.appendChild(ov);
+  document.addEventListener("keydown", linEsc);
+
+  /* ancestors of the surface's root stay lit — they ARE the answer to
+     "which objects does this chart/table need" */
+  const root = L.surfaces[title] || null;
+  const byId = Object.fromEntries(L.nodes.map(n => [n.id, n]));
+  const rev = {};
+  L.edges.forEach(([f, t]) => { (rev[t] = rev[t] || []).push(f); });
+  const keep = new Set();
+  if (root) {
+    const stack = [root];
+    while (stack.length) {
+      const n = stack.pop();
+      if (keep.has(n)) continue;
+      keep.add(n);
+      (rev[n] || []).forEach(p => stack.push(p));
+    }
+  } else { L.nodes.forEach(n => keep.add(n.id)); }
+
+
+  /* the SURFACE'S OWN READ, verbatim from this page's SQL block (the
+     correspondence audit guarantees it's there) — the pane's default;
+     clicking a node swaps in the node's DDL, ↩ swaps back */
+  const readNames = (L.readMatch && L.readMatch[title])
+    || (root && byId[root] ? [byId[root].label] : []);
+  function renderRead(){
+    // match the STATEMENT, not the comments: a chunk whose comment says
+    // "the SELECT below reads them instantly" otherwise drags its whole
+    // CREATE TABLE into the read pane (seen live on ingest-aggregates)
+    const chunks = (FE(fid).sql || "").split(/\n\s*\n/).filter(c => {
+      const stmt = c.split("\n").filter(l => !/^\s*--/.test(l)).join("\n");
+      return /\b(SELECT|SHOW)\b/.test(stmt) && readNames.some(nm =>
+        new RegExp("\\b" + nm.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "\\b").test(stmt));
+    });
+    detail.innerHTML = '<span class="t">The chart\'s read</span> — verbatim from this page\'s SQL block:' +
+      (chunks.length
+        ? chunks.map(c => '<div class="sql" style="white-space:pre-wrap;margin-top:8px">' + colorSQL(c) + "</div>").join("")
+        : '<div style="margin-top:8px">(not in this page\'s block)</div>');
+  }
+  renderRead();
+
+  /* the read is a FIRST-CLASS node: pinned at the bottom of the graph,
+     fed by the surface's source (and any second source a readMatch names),
+     clicking it shows the SELECT — no hidden link to remember */
+  const readNode = { id: "__read__", label: "the chart's read (SELECT)", type: "X",
+                     sub: "the SELECT this surface runs — click to show it", ly: 0 };
+  const readEdges = [];
+  if (root) {
+    readEdges.push([root, "__read__"]);
+    readNames.forEach(nm => {
+      const src = L.nodes.find(x => x.label === nm);
+      if (src && src.id !== root) readEdges.push([src.id, "__read__"]);
+    });
+  }
+  /* a readMatch source that is NOT on the root's ancestor chain still
+     feeds the read (the second chart series) — light its chain too */
+  readEdges.forEach(([f]) => {
+    if (f === root) return;
+    const st = [f];
+    while (st.length) {
+      const n = st.pop();
+      if (keep.has(n)) continue;
+      keep.add(n);
+      (rev[n] || []).forEach(q => st.push(q));
+    }
+  });
+
+  /* width-aware layout in FINAL pixels: fixed per-layer grids overlapped
+     once a layer held six wide loads (seen live), and the graph series'
+     bbox-fit stretched whatever grid it got. Two fixes together:
+     - each layer wraps into as many rows as its node widths need
+     - two invisible corner pins force the bbox to exactly [0..innerW]×
+       [0..totalH] so the fit is an identity and px positions render as-is */
+  const innerW = Math.min(960, window.innerWidth * 0.94) - 36;
+  const rowH = 46, gapX = 24, gapY = 14, layerGap = 42;
+  const pos = {}, byLayer = {};
+  readNode.ly = Math.max(...L.nodes.map(n => n.ly)) + 1;
+  const allNodes = L.nodes.concat([readNode]);
+  allNodes.forEach(n => (byLayer[n.ly] = byLayer[n.ly] || []).push(n));
+  const maxLy = Math.max(...allNodes.map(n => n.ly));
+  keep.add("__read__");   // the read is the surface itself — never dimmed
+  let yCur = 12;
+  for (let ly = 0; ly <= maxLy; ly++) {
+    const items = (byLayer[ly] || []).map(n => ({
+      n, w: Math.max(96, Math.min(250, n.label.length * 6.4 + 26)) }));
+    const rows = [];
+    let row = [], rowW = 0;
+    for (const it of items) {
+      const add = row.length ? gapX + it.w : it.w;
+      if (row.length && rowW + add > innerW) { rows.push({row, rowW}); row = []; rowW = 0; }
+      row.push(it); rowW += row.length > 1 ? gapX + it.w : it.w;
+    }
+    if (row.length) rows.push({row, rowW});
+    rows.forEach(({row, rowW}, ri) => {
+      let x = (innerW - rowW) / 2;
+      const y = yCur + ri * (rowH + gapY) + rowH / 2;
+      row.forEach(({n, w}) => { pos[n.id] = {x: x + w / 2, y, w, n}; x += w + gapX; });
+    });
+    yCur += rows.length * (rowH + gapY) + layerGap;
+  }
+  const totalH = Math.max(yCur - layerGap + 10, 130);
+  div.style.height = totalH + "px";
+  const chartNodes = allNodes.map(n => {
+    const p = pos[n.id];
+    const t = LIN_TYPES[n.type] || LIN_TYPES.T;
+    const dim = !keep.has(n.id);
+    return {
+      id: n.id, name: n.label,
+      x: p.x, y: p.y,
+      symbol: n.type === "Z" ? "circle" : "roundRect",
+      symbolSize: [p.w, rowH - 12],
+      itemStyle: {
+        color: n.type === "Z" ? "rgba(255,159,67,.10)" : t.c + "2e",
+        borderColor: t.c, borderWidth: n.id === root ? 2.6 : 1.4,
+        opacity: dim ? 0.25 : 1,
+      },
+      label: {
+        show: true, position: "inside", fontSize: 11,
+        color: t.c, fontWeight: n.id === root ? 700 : 500, opacity: dim ? 0.4 : 1,
+        overflow: "break",
+      },
+      _meta: n,
+    };
+  });
+  // corner pins: invisible, no _meta (the click handler ignores them)
+  [[0, 0], [innerW, totalH]].forEach(([px, py], i) =>
+    chartNodes.push({ id: "__pin" + i + "__", name: "", x: px, y: py,
+                      symbolSize: 0.01, itemStyle: { opacity: 0 }, label: { show: false } }));
+  const chartLinks = L.edges.concat(root ? readEdges : []).map(([f, t, lbl]) => {
+    const dim = !(keep.has(f) && keep.has(t));
+    return {
+      source: f, target: t,
+      lineStyle: { color: "#6a675f", width: 1.4, curveness: 0, opacity: dim ? 0.18 : 0.9 },
+      edgeSymbol: ["none", "arrow"], edgeSymbolSize: 9,
+      label: lbl ? { show: !dim, formatter: lbl, fontSize: 10, color: "#9a978d" } : undefined,
+    };
+  });
+  _linChart = echarts.init(div, null, { renderer: "canvas" });
+  _linChart.setOption({
+    backgroundColor: "transparent",
+    animation: false,
+    series: [{
+      type: "graph", layout: "none", data: chartNodes, links: chartLinks,
+      top: 0, bottom: 0, left: 0, right: 0,
+      roam: false, silent: false,
+    }],
+  });
+  _linChart.on("click", (p) => {
+    const n = p.data && p.data._meta;
+    if (!n) return;
+    if (n.id === "__read__") { renderRead(); return; }
+    const t = LIN_TYPES[n.type] || LIN_TYPES.T;
+    const ddl = findCreateSql(FE(fid).sql, n.label);
+    // the SAME coloring pipeline as the page's SQL block (colorSQL →
+    // hljs + SR vocabulary + type chips + topic reds) — a .sql wrapper
+    // inherits every theme rule; the extracted chunk is trusted (authored
+    // blocks, not user input)
+    detail.innerHTML =
+      '<span class="t">' + n.label + "</span> — " + t.n +
+      (n.sub ? "<br>" + n.sub : "") +
+      (ddl ? '<div class="sql" style="white-space:pre-wrap;margin-top:8px">' + colorSQL(ddl) + "</div>"
+           : "<br><br>(defined outside this page's block — see the page that creates it)") +
+      '<div class="lin-back">↩ back to the chart\'s read</div>';
+    detail.querySelector(".lin-back").onclick = renderRead;
+  });
+}
+
+function findCreateSql(sql, name){
+  if (!sql) return null;
+  const esc = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const re = new RegExp("\\b" + esc + "\\b");
+  for (const chunk of sql.split(/\n\s*\n/)) {
+    if (/\bCREATE\b/.test(chunk) && re.test(chunk)) return chunk;
+  }
+  return null;
+}
+
+/* the 🧬 itself, in every chart/table header */
+function cardHeader(card, title){
+  const h = el("h2", "has-lin");
+  h.appendChild(el("span", null, title));
+  const b = el("button", "lin-btn", "🧬");
+  b.title = "Lineage — the objects behind this surface, with arrows";
+  b.onclick = (e) => { e.stopPropagation(); openLineage(title); };
+  h.appendChild(b);
+  card.appendChild(h);
+}
 
 /* --------------------------------------------------------------- boot */
 

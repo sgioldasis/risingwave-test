@@ -62,6 +62,26 @@ Pages 16 and 7 also expose **REFRESH MATERIALIZED VIEW … WITH SYNC MODE**
 and reports elapsed) and **EXPLAIN both sessions** (shows `MaterializedView:`
 substitution ON vs the raw `IcebergScanNode` OFF).
 
+## Lineage — the 🧬 on every chart/table
+
+Every chart and table card carries a 🧬 button: a popup diagrams the objects
+behind **that specific surface** — nodes typed exactly like the SQL chips
+(tables blue, MVs pink, Routine Loads red, catalogs/groups gold, RW objects
+purple, Kafka topics hollow orange circles, tasks/query-time steps teal),
+arrows pointing downstream ("feeds"), and the chain that feeds the surface's
+own source lit while everything else dims — the lit subgraph *is* the answer
+to "which objects does this chart need". The surface's own SELECT is a
+first-class node too: **"the chart's read (SELECT)"** sits at the bottom of
+every graph, fed by the object(s) the surface reads (charts with two series
+get two feeding edges, and both chains stay lit), and clicking it shows the
+verbatim read in the pane. Clicking any other node shows its definition
+(subtitle + the CREATE SQL, extracted from the page's own block — the modal
+never shows SQL the page doesn't); esc/✕/backdrop closes. The per-page graphs
+are authored in the `LINEAGE` map (`docs/poc/starrocks_demo_ui.html`) over two
+shared backbones (funnel-direct, wallet) — when the tour gains a page, add its
+entry there and map its card titles in `surfaces` (a title without a mapping
+opens the undimmed full graph).
+
 ## The SQL block on every page
 
 Each page's "Example SQL" details block is open by default and colored beyond
