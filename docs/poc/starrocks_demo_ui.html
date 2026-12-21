@@ -1526,7 +1526,7 @@ const LINEAGE = {
   "unique-key": { ...merge(_WB), nodes: merge(_WB).nodes.concat([
       {id:"wallet_type_totals_agg_load", label:"wallet_type_totals_agg_load", type:"L", sub:"Routine Load — the AGGREGATE twin's writer", ly:1},
       {id:"wallet_type_totals_agg", label:"wallet_type_totals_agg", type:"T", sub:"AGGREGATE KEY — SUM/REPLACE as column annotations", ly:2},
-      {id:"wallet_type_totals_unique_refresh_task", label:"wallet_type_totals_unique_refresh_task", type:"X", sub:"SUBMIT TASK — scheduled 1-minute INSERT…GROUP BY", ly:3},
+      {id:"wallet_type_totals_unique_refresh_task", label:"wallet_type_totals_unique_refresh", type:"X", sub:"SUBMIT TASK — scheduled 1-minute INSERT…GROUP BY", ly:3},
       {id:"wallet_type_totals_unique", label:"wallet_type_totals_unique", type:"T", sub:"UNIQUE KEY — whole-row REPLACE on re-insert", ly:4},
     ]), edges: merge(_WB).edges.concat([
       ["wallet_transactions","wallet_type_totals_agg_load"], ["wallet_type_totals_agg_load","wallet_type_totals_agg"],
@@ -1730,7 +1730,7 @@ function openLineage(title){
     // CREATE TABLE into the read pane (seen live on ingest-aggregates)
     const chunks = (FE(fid).sql || "").split(/\n\s*\n/).filter(c => {
       const stmt = c.split("\n").filter(l => !/^\s*--/.test(l)).join("\n");
-      return /\b(SELECT|SHOW)\b/.test(stmt) && readNames.some(nm =>
+      return /^\s*(SELECT|SHOW)\b/.test(stmt) && readNames.some(nm =>
         new RegExp("\\b" + nm.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "\\b").test(stmt));
     });
     detail.innerHTML = '<span class="t">The chart\'s read</span> — verbatim from this page\'s SQL block:' +
@@ -1868,10 +1868,19 @@ function openLineage(title){
 
 function findCreateSql(sql, name){
   if (!sql) return null;
-  const esc = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const re = new RegExp("\\b" + esc + "\\b");
+  // DDL or DML that names the object — INSERT (a task's write) counts:
+  // clicking a task node should show what the task RUNS. Task nodes carry
+  // a "_task" suffix the engine's task name may lack, so try both.
+  const names = [name, name.replace(/_task$/, "")];
   for (const chunk of sql.split(/\n\s*\n/)) {
-    if (/\bCREATE\b/.test(chunk) && re.test(chunk)) return chunk;
+    const stmt = chunk.split("\n").filter(l => !/^\s*--/.test(l)).join("\n");
+    if (!/\b(CREATE|INSERT|SUBMIT)\b/.test(stmt)) continue;
+    for (const nm of names) {
+      const re = new RegExp("\\b" + nm.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "\\b");
+      // name may live in a comment ("Wrapped in SUBMIT TASK <name>") —
+      // match the full chunk; only the statement TYPE gate is stripped
+      if (re.test(chunk)) return chunk;
+    }
   }
   return null;
 }
