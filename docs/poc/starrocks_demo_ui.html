@@ -653,11 +653,16 @@ function globalObjRegistry(){
                        .matchAll(/\u27e6([TVLCGK]):([^\u27e7]*)\u27e7/g))
       reg.set(m[2], m[1]);
   const stack = {
-    funnel_summary_direct: "V", dashboard_funnel_serving: "V",
+    funnel_summary_direct: "V", funnel_summary_direct_20s: "V",
+    dashboard_funnel_serving: "V", dashboard_funnel_serving_cached: "V",
     dashboard_funnel_serving_cached_direct: "V", funnel_distinct_comparison: "V",
+    dashboard_funnel_enriched: "V", mv_iceberg_countries_cache: "V",
     hot_funnel_summary: "T", page_views_direct: "T", dim_users: "T",
+    cart_events_direct: "T", purchases_direct: "T",
+    wallet_transactions: "T", iceberg_countries: "T",
     country_scores: "T", resource_group_snapshot: "T",
     funnel_summary_historical: "T", databricks_uc: "C",
+    lakekeeper_local: "C", databricks_share: "C",
   };
   for (const [n, c] of Object.entries(stack)) if (!reg.has(n)) reg.set(n, c);
   _OBJ_REG = reg;
@@ -1580,7 +1585,8 @@ const LINEAGE = {
     surfaces: {
       "Per type — sync MV (via the base table) vs AGGREGATE KEY":"mv_wallet_type_rollup",
       "Base-table aggregate — served by the sync MV":"mv_wallet_type_rollup"},
-    readMatch: {"Per type — sync MV (via the base table) vs AGGREGATE KEY": ["wallet_transactions_log", "wallet_type_totals_agg"]} },
+    readMatch: {"Per type — sync MV (via the base table) vs AGGREGATE KEY": ["wallet_transactions_log", "wallet_type_totals_agg"],
+      "Base-table aggregate — served by the sync MV": ["wallet_transactions_log"]} },
 
   "rewrite-rollup": { nodes: [
       {id:"databricks_uc", label:"databricks_uc", type:"C", sub:"external catalog — UC's Iceberg REST endpoint (needs the VPN)", ly:0},
@@ -1631,7 +1637,8 @@ const LINEAGE = {
     surfaces: {
       "Avg country risk attached to page views (per day)":"asof_query",
       "Day × country — the ASOF result":"asof_query"},
-    readMatch: {"Avg country risk attached to page views (per day)": ["country_scores"]} },
+    readMatch: {"Avg country risk attached to page views (per day)": ["country_scores"],
+      "Day × country — the ASOF result": ["country_scores"]} },
 
   "grouping-sets": { nodes: _FB.nodes.filter(n => ["page_views","page_views_direct_load","page_views_direct"].includes(n.id)).concat([
       {id:"dim_users", label:"dim_users", type:"T", sub:"seeded at init — static dimension", ly:2},
@@ -1641,7 +1648,8 @@ const LINEAGE = {
     surfaces: {
       "Country-level rollup rows (g_day = 1)":"gs_query",
       "Country subtotals top each block, then that country's days (newest first); (all countries) day totals after; grand total last":"gs_query"},
-    readMatch: {"Country-level rollup rows (g_day = 1)": ["dim_users"]} },
+    readMatch: {"Country-level rollup rows (g_day = 1)": ["dim_users"],
+      "Country subtotals top each block, then that country's days (newest first); (all countries) day totals after; grand total last": ["dim_users"]} },
 
   "workload-groups": { nodes: [
       {id:"snapshot_writer", label:"snapshot writer (Dagster asset)", type:"X", sub:"parses SHOW RESOURCE GROUPS ALL output and inserts the bridge rows", ly:0},
@@ -1748,20 +1756,39 @@ function openLineage(title){
      clicking a node swaps in the node's DDL, ↩ swaps back */
   const readNames = (L.readMatch && sk && L.readMatch[sk])
     || (root && byId[root] ? [byId[root].label] : []);
-  function renderRead(){
+  function readChunks(){
     // match the STATEMENT, not the comments: a chunk whose comment says
     // "the SELECT below reads them instantly" otherwise drags its whole
     // CREATE TABLE into the read pane (seen live on ingest-aggregates)
-    const chunks = (FE(fid).sql || "").split(/\n\s*\n/).filter(c => {
+    return (FE(fid).sql || "").split(/\n\s*\n/).filter(c => {
       const stmt = c.split("\n").filter(l => !/^\s*--/.test(l)).join("\n");
       return /^\s*(SELECT|SHOW)\b/.test(stmt) && readNames.some(nm =>
         new RegExp("\\b" + nm.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "\\b").test(stmt));
     });
+  }
+  function renderRead(){
+    const chunks = readChunks();
     detail.innerHTML = '<span class="t">The chart\'s read</span> — verbatim from this page\'s SQL block:' +
       (chunks.length
         ? chunks.map(c => '<div class="sql" style="white-space:pre-wrap;margin-top:8px">' + colorSQL(c) + "</div>").join("")
         : '<div style="margin-top:8px">(not in this page\'s block)</div>') +
       (L.readNote ? '<div style="margin-top:8px;color:var(--muted)">' + L.readNote + "</div>" : "");
+  }
+  function renderQueryStep(n){
+    // query-time step (ASOF JOIN / GROUPING SETS): no DDL exists — the
+    // step IS the query. Its pane must differ from the read (the modal's
+    // DEFAULT view) or the click looks dead — seen live on asof-join
+    const chunks = readChunks();
+    detail.dataset.node = n.label;
+    detail.innerHTML =
+      '<span class="t">' + n.label + "</span> — query-time step" +
+      (n.sub ? "<br>" + n.sub : "") +
+      "<br><br>No DDL — this step runs inside the query itself. The SELECT below is the chart's read:" +
+      (chunks.length
+        ? chunks.map(c => '<div class="sql" style="white-space:pre-wrap;margin-top:8px">' + colorSQL(c) + "</div>").join("")
+        : '<div style="margin-top:8px">(not in this page\'s block)</div>') +
+      '<div class="lin-back">↩ back to the chart\'s read</div>';
+    detail.querySelector(".lin-back").onclick = renderRead;
   }
   renderRead();
 
@@ -1882,37 +1909,135 @@ function openLineage(title){
     const n = p.data && p.data._meta;
     if (!n) return;
     if (n.id === "__read__") { renderRead(); return; }
+    if (n.type === "Z") {
+      // topics have no SQL — they're produced by the producer script and
+      // consumed by the red Routine Load nodes shown downstream
+      detail.dataset.node = n.label;
+      detail.innerHTML =
+        '<span class="t">' + n.label + "</span> — kafka topic" +
+        "<br><br>Topics are raw event streams, not SQL objects: scripts/producer.py writes them, " +
+        "and the red Routine Load nodes shown consuming them are where the SQL lives." +
+        '<div class="lin-back">↩ back to the chart\'s read</div>';
+      detail.querySelector(".lin-back").onclick = renderRead;
+      return;
+    }
+    if (n.id === "asof_query" || n.id === "gs_query") { renderQueryStep(n); return; }
     const t = LIN_TYPES[n.type] || LIN_TYPES.T;
-    const ddl = findCreateSql(FE(fid).sql, n.label, n.match);
+    const allowComment = !!n.match || /_task$/.test(n.label);
+    const hit = findCreateSqlAnywhere((n.match && n.match[0]) || n.label, allowComment)
+      || (!n.match && findCreateSqlAnywhere(n.label.replace(/_task$/, ""), allowComment));
     // the SAME coloring pipeline as the page's SQL block (colorSQL →
     // hljs + SR vocabulary + type chips + topic reds) — a .sql wrapper
     // inherits every theme rule; the extracted chunk is trusted (authored
     // blocks, not user input)
-    detail.innerHTML =
-      '<span class="t">' + n.label + "</span> — " + t.n +
-      (n.sub ? "<br>" + n.sub : "") +
-      (ddl ? '<div class="sql" style="white-space:pre-wrap;margin-top:8px">' + colorSQL(ddl) + "</div>"
-           : "<br><br>(defined outside this page's block — see the page that creates it)") +
-      '<div class="lin-back">↩ back to the chart\'s read</div>';
+    const backLink = '<div class="lin-back">↩ back to the chart\'s read</div>';
+    detail.dataset.node = n.label;   // stale-render guard for the async fetch
+    if (hit) {
+      detail.innerHTML =
+        '<span class="t">' + n.label + "</span> — " + t.n +
+        (n.sub ? "<br>" + n.sub : "") +
+        '<div style="margin-top:6px;color:var(--muted)">defined on page '
+        + (FEATURE_ORDER.indexOf(hit.page) || "\u2014") + ' — '
+        + hit.page.title + '</div>'
+        + '<div class="sql" style="white-space:pre-wrap;margin-top:8px">' + colorSQL(hit.chunk) + "</div>"
+        + backLink;
+    } else {
+      const note = ORIGIN_NOTES[n.label] || ORIGIN_NOTES[n.id]
+        || "defined outside the tour — a dbt/setup-job object";
+      detail.innerHTML =
+        '<span class="t">' + n.label + "</span> — " + t.n +
+        (n.sub ? "<br>" + n.sub : "") +
+        "<br><br>(" + note + ")" + backLink;
+      // dbt models: fetch the model's own SQL (pre-compilation, jinja and all)
+      const tryFetch = file => fetch("/api/model/" + file).then(r => r.ok ? r.json() : null);
+      tryFetch(n.label + ".sql")
+        .then(j => j || tryFetch(n.label + "_task.sql"))
+        .then(j => {
+          if (!j || !j.sql || detail.dataset.node !== n.label || !detail.isConnected) return;
+          // the fetch landed — REPLACE the pane, but keep the object's
+          // own origin note (only the generic "defined outside the tour"
+          // filler is what the SQL below makes obsolete)
+          const note = ORIGIN_NOTES[n.label] || ORIGIN_NOTES[n.id];
+          detail.innerHTML =
+            '<span class="t">' + n.label + "</span> — " + t.n +
+            (n.sub ? "<br>" + n.sub : "") +
+            (note ? "<br><br>(" + note + ")" : "") +
+            '<div class="sql" style="white-space:pre-wrap;margin-top:8px">'
+            + '<span class="t">object source</span> — ' + j.file + '\n'
+            + colorSQL(j.sql) + "</div>"
+            + backLink;
+          detail.querySelector(".lin-back").onclick = renderRead;
+        }).catch(() => {});
+    }
     detail.querySelector(".lin-back").onclick = renderRead;
   });
 }
 
-function findCreateSql(sql, name, extraNames){
+/* tour-wide DDL search: an object's CREATE may live on a different page
+   than the one you're on (the chip registry is tour-wide — the DDL lookup
+   should be too). Returns the chunk + the page that defines it. */
+function findCreateSqlAnywhere(name, allowComment){
+  for (const f of FEATURE_ORDER) {
+    if (!f.sql) continue;
+    const chunk = findCreateSql(f.sql, name, null, allowComment);
+    if (chunk) return { chunk, page: f };
+  }
+  return null;
+}
+
+/* truthful origins for objects NO tour page creates — dbt models, setup
+   assets, lake-side tables */
+const ORIGIN_NOTES = {
+  funnel_distinct_comparison: "dbt model — built by the Dagster setup job (dbt_starrocks/models/funnel_distinct_comparison.sql)",
+  page_views_direct: "dbt-owned shell table — dbt declares the schema, its Routine Load brings the data",
+  cart_events_direct: "dbt-owned shell table — dbt declares the schema, its Routine Load brings the data",
+  purchases_direct: "dbt-owned shell table — dbt declares the schema, its Routine Load brings the data",
+  dim_users: "dbt model — seeded via generate_series at init",
+  dashboard_funnel_serving: "dbt view — built by the Dagster setup job (dbt_starrocks/models/dashboard_funnel_serving.sql)",
+  dashboard_funnel_serving_cached_direct: "dbt view — built by the Dagster setup job",
+  hot_funnel_summary: "dbt model — built by the Dagster setup job (reads RW live)",
+  funnel_summary_direct: "dbt view — built by the Dagster setup job (1-minute windows over the direct tables)",
+  funnel_summary_historical: "Databricks-managed lake table (de_dev.sr_poc_vented_test2) — written upstream, shared read-only",
+  resource_group_snapshot: "created by the starrocks_feature_demo_setup asset (SQL under orchestration/)",
+  country_scores: "created by the starrocks_feature_demo_setup asset (seed + scheduled re-publish)",
+  page_views_direct_load: "created by the funnel_events_direct_kafka asset — its SQL is generated from the asset's template (orchestration/assets/funnel_direct_kafka_setup.py)",
+  cart_events_direct_load: "created by the funnel_events_direct_kafka asset — its SQL is generated from the asset's template",
+  purchases_direct_load: "created by the funnel_events_direct_kafka asset — its SQL is generated from the asset's template",
+  iceberg_countries: "created by the iceberg_countries Dagster asset via Trino (orchestration/assets/iceberg_countries.py)",
+  rw_funnel_summary: "RisingWave MV — created by the RW dbt project on the RisingWave side",
+  risingwave: "external catalog — created by the dbt on-run-start hook",
+  databricks_uc: "external catalog — created by the dbt on-run-start hook (UC Iceberg REST, credential vending)",
+  snapshot_writer: "the modern setup asset parses SHOW RESOURCE GROUPS ALL and inserts the bridge rows (orchestration/assets/starrocks_feature_demo_setup.py)",
+};
+
+function findCreateSql(sql, name, extraNames, allowComment){
   if (!sql) return null;
-  // DDL or DML that names the object — INSERT (a task's write) and POST
-  // (a Stream Load) count: clicking the node should show what it RUNS.
-  // Task nodes carry a "_task" suffix the engine's task name may lack, so
-  // try both; a node's explicit `match` names win over its label.
+  // Two tiers. Tier 1 matches the CREATED/WRITTEN name — the token right
+  // after CREATE <kind> / INSERT INTO / SUBMIT TASK / POST — so a chunk that
+  // merely REFERENCES the object can't pose as its DDL (seen live: the
+  // rewrite-join MV's chunk, which reads page_views_direct, posed as that
+  // table's DDL). Tier 2 lets the name live in a comment — task names often
+  // only appear there ("Wrapped in SUBMIT TASK <name>") — and is opt-in
+  // (task labels and explicit match names).
   const names = extraNames || [name, name.replace(/_task$/, "")];
-  for (const chunk of sql.split(/\n\s*\n/)) {
-    const stmt = chunk.split("\n").filter(l => !/^\s*--/.test(l)).join("\n");
+  const chunks = sql.split(/\n\s*\n/);
+  const strip = c => c.split("\n").filter(l => !/^\s*--/.test(l)).join("\n");
+  for (const chunk of chunks) {
+    const stmt = strip(chunk);
     if (!/\b(CREATE|INSERT|SUBMIT|POST)\b/.test(stmt)) continue;
     for (const nm of names) {
-      const re = new RegExp("\\b" + nm.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "\\b");
-      // name may live in a comment ("Wrapped in SUBMIT TASK <name>") —
-      // match the full chunk; only the statement TYPE gate is stripped
-      if (re.test(chunk)) return chunk;
+      const esc = nm.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      if (new RegExp("(?:CREATE\\s+(?:MATERIALIZED\\s+VIEW|ROUTINE\\s+LOAD|EXTERNAL\\s+CATALOG|RESOURCE\\s+GROUP|TABLE|SINK)|INSERT\\s+INTO|SUBMIT\\s+TASK|POST)\\s+(?:IF\\s+NOT\\s+EXISTS\\s+)?\\S*" + esc + "\\b").test(stmt)) return chunk;
+    }
+  }
+  if (allowComment) {
+    for (const chunk of chunks) {
+      const stmt = strip(chunk);
+      if (!/\b(CREATE|INSERT|SUBMIT|POST)\b/.test(stmt)) continue;
+      for (const nm of names) {
+        const re = new RegExp("\\b" + nm.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "\\b");
+        if (re.test(chunk)) return chunk;
+      }
     }
   }
   return null;

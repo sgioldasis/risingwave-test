@@ -54,6 +54,103 @@ FAVICON_PNG_B64 = "iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAYAAACqaXHeAAAAAXNSR0IArs4c6
 HTML_PATH = REPO / "docs" / "poc" / "starrocks_demo_ui.html"
 JS_DIR = REPO / "docs" / "poc" / "js"
 
+# sql/starrocks files are str.format TEMPLATES (orchestration/assets/
+# sql_loader.py fills {placeholders} for the owning Dagster asset). The
+# lineage modal shows what actually runs, so serve them rendered —
+# replicating the assets' parameter values exactly (funnel_direct_kafka_
+# setup._TABLES, funnel_agg_key_setup._LOAD_JOBS). _RENDERED_JOBS is keyed
+# by Routine-Load job name = the UI's LINEAGE node labels; plain files get
+# only their {schema} placeholder filled. dbt models serve pre-compilation
+# (jinja and all) — the modal captions say which is which.
+_SR_SCHEMA = "sr_local_db"
+
+# lineage node label -> sql/starrocks file (the file is named for its
+# TABLE, the node label for the JOB defined inside it)
+_MODEL_ALIASES = {
+    "wallet_log_kafka_load": "wallet_transactions_log_load",
+}
+
+_RENDERED_JOBS = {
+    # funnel_events_direct_kafka asset (orchestration/assets/funnel_direct_
+    # kafka_setup.py _TABLES): cols = fields + event_time_raw, jsonpaths =
+    # fields + event_time, escaped-quote spelling per the wallet loaders
+    "page_views_direct_load": (
+        "funnel_events_routine_load",
+        {"table": "page_views_direct",
+         "cols": "user_id BIGINT, page_id VARCHAR(32), event_time_raw",
+         "jsonpaths": '[\\"$.user_id\\",\\"$.page_id\\",\\"$.event_time\\"]',
+         "topic": "page_views"},
+    ),
+    "cart_events_direct_load": (
+        "funnel_events_routine_load",
+        {"table": "cart_events_direct",
+         "cols": "user_id BIGINT, item_id VARCHAR(32), event_time_raw",
+         "jsonpaths": '[\\"$.user_id\\",\\"$.item_id\\",\\"$.event_time\\"]',
+         "topic": "cart_events"},
+    ),
+    "purchases_direct_load": (
+        "funnel_events_routine_load",
+        {"table": "purchases_direct",
+         "cols": "user_id BIGINT, amount DECIMAL(38,9), event_time_raw",
+         "jsonpaths": '[\\"$.user_id\\",\\"$.amount\\",\\"$.event_time\\"]',
+         "topic": "purchases"},
+    ),
+    # funnel_daily_totals_agg asset (orchestration/assets/funnel_agg_key_
+    # setup.py _LOAD_JOBS): each job sets ALL three counter columns, 1 for
+    # its own and 0 literals for the rest
+    "funnel_viewers_agg_load": (
+        "funnel_daily_totals_agg_load",
+        {"job_name": "funnel_viewers_agg_load",
+         "columns": ("event_time_raw, "
+                     "day = str_to_date(left(event_time_raw, 10), '%Y-%m-%d'), "
+                     "country = 'GR', viewers = 1, carters = 0, purchasers = 0"),
+         "jsonpaths": '\\"$.event_time\\"',
+         "topic": "page_views"},
+    ),
+    "funnel_carters_agg_load": (
+        "funnel_daily_totals_agg_load",
+        {"job_name": "funnel_carters_agg_load",
+         "columns": ("event_time_raw, "
+                     "day = str_to_date(left(event_time_raw, 10), '%Y-%m-%d'), "
+                     "country = 'GR', viewers = 0, carters = 1, purchasers = 0"),
+         "jsonpaths": '\\"$.event_time\\"',
+         "topic": "cart_events"},
+    ),
+    "funnel_purchasers_agg_load": (
+        "funnel_daily_totals_agg_load",
+        {"job_name": "funnel_purchasers_agg_load",
+         "columns": ("event_time_raw, "
+                     "day = str_to_date(left(event_time_raw, 10), '%Y-%m-%d'), "
+                     "country = 'GR', viewers = 0, carters = 0, purchasers = 1"),
+         "jsonpaths": '\\"$.event_time\\"',
+         "topic": "purchases"},
+    ),
+}
+
+
+def _model_sql(name):
+    """Lineage-modal source for a job/model name -> (sql text, citation)
+    or (None, None). Renders sql/starrocks templates the same way the
+    owning assets render them."""
+    if name in _RENDERED_JOBS:
+        template, params = _RENDERED_JOBS[name]
+        f = REPO / "sql" / "starrocks" / f"{template}.sql"
+        if f.exists():
+            return (f.read_text().format(schema=_SR_SCHEMA, **params),
+                    f"sql/starrocks/{template}.sql (rendered for {name})")
+        return None, None
+    for d in ("dbt_starrocks/models", "sql/starrocks"):
+        f = REPO / d / f"{_MODEL_ALIASES.get(name, name)}.sql"
+        if f.exists():
+            txt = f.read_text()
+            if d == "sql/starrocks":
+                # the sql_loader convention: {placeholders} only, never
+                # literal braces — a plain replace can't misfire
+                txt = txt.replace("{schema}", _SR_SCHEMA)
+            return txt, f"{d}/{f.name}"
+    return None, None
+
+
 # Lake read path: databricks_uc (vended UC IRC, default) or databricks_share
 # (the open Delta Sharing share) — mirrors dbt_starrocks' lake_read_catalog
 # var so the rewrite demos run against whatever the setup job built the MVs on
@@ -915,6 +1012,18 @@ class DemoUIHandler(BaseHTTPRequestHandler):
         if path == "/":
             self._send(200, "text/html; charset=utf-8",
                        HTML_PATH.read_bytes())
+        elif path.startswith("/api/model/") and path.endswith(".sql"):
+            # a dbt model's own SQL (pre-compilation) or a setup asset's
+            # rendered SQL for the lineage modal. Allowlist: flat files
+            # from dbt_starrocks/models and sql/starrocks plus the named
+            # template renders — strict charset, no traversal.
+            name = path[len("/api/model/"):].rsplit(".", 1)[0]
+            served = _model_sql(name) if name.replace("_", "").isalnum() else None
+            if served:
+                body = json.dumps({"sql": served[0], "file": served[1]}).encode()
+                self._send(200, "application/json", body)
+            else:
+                self._send(404, "application/json", b'{"error": "no such dbt model"}')
         elif path == "/favicon.ico":
             # the HTML's <link> is a data URI; direct favicon fetchers
             # (bookmark bars, sidebars) hit this path instead — serve the

@@ -75,12 +75,22 @@ first-class node too: **"the chart's read (SELECT)"** sits at the bottom of
 every graph, fed by the object(s) the surface reads (charts with two series
 get two feeding edges, and both chains stay lit), and clicking it shows the
 verbatim read in the pane. Clicking any other node shows its definition
-(subtitle + the CREATE SQL, extracted from the page's own block — the modal
-never shows SQL the page doesn't); esc/✕/backdrop closes. The per-page graphs
+(subtitle + SQL), resolved in tiers: the CREATE SQL extracted from the
+page's own block first, then — tour-wide — any other page's block (cited),
+then the server's model fetch (dbt models pre-compilation from
+`dbt_starrocks/models/`, setup-asset SQL from `sql/starrocks/` rendered
+exactly as the Dagster assets render their templates — verified against the
+live Routine Load jobs), and finally honest origin notes for the objects
+with no SQL of their own (Kafka topics, RW-side objects, the snapshot
+writer). Query-time steps (ASOF JOIN, GROUPING SETS) explain themselves —
+they have no DDL; their pane shows the query they run. esc/✕/backdrop
+closes. The per-page graphs
 are authored in the `LINEAGE` map (`docs/poc/starrocks_demo_ui.html`) over two
 shared backbones (funnel-direct, wallet) — when the tour gains a page, add its
 entry there and map its card titles in `surfaces` (a title without a mapping
-opens the undimmed full graph).
+opens the undimmed full graph; a card whose read SQL can't be found by its
+root's name needs a `readMatch` entry whose values are node labels that also
+appear in the read's SQL).
 
 ## The SQL block on every page
 
