@@ -820,13 +820,13 @@ wallet_pipeline_setup_job = define_asset_job(
 # halves of the wallet pipeline. Launched by
 # 3_run_starrocks_superset_demo.sh --no-rw; RisingWave (and these excluded
 # objects) arrive later via 3_add_risingwave.sh -> modern_dashboard_setup_job.
-_SR_ONLY_EXCLUDED = AssetSelection.keys(
-    AssetKey(["dashboard_funnel_enriched"]),
-    AssetKey(["dashboard_funnel_serving"]),
-    AssetKey(["dashboard_funnel_serving_cached"]),
-    AssetKey(["dashboard_funnel_serving_cached_direct"]),
-    AssetKey(["hot_funnel_summary"]),
-    AssetKey(["mv_unified_funnel_summary"]),
+_SR_ONLY_EXCLUDED = AssetSelection.assets(
+    "dashboard_funnel_enriched",
+    "dashboard_funnel_serving",
+    "dashboard_funnel_serving_cached",
+    "dashboard_funnel_serving_cached_direct",
+    "hot_funnel_summary",
+    "mv_unified_funnel_summary",
 )
 starrocks_demo_setup_sr_only_job = define_asset_job(
     name="starrocks_demo_setup_sr_only_job",
