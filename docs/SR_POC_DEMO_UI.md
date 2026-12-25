@@ -27,7 +27,7 @@ refetch (the header shows whether a payload came from the server's TTL cache).
 | 6 | Synchronous rollup MV | Engine-maintained aggregation with NO REFRESH statement; COUNT(*) is rejected in sync MVs | wallet-upsert-demo |
 | 7 | Query rewrite (rollup) | Identical SQL, two sessions; ON trails OFF by 0-2 min (1-min ASYNC tick + 20-46s force rebuild) — the design, not a bug | query-rewrite-demo |
 | 8 | Query rewrite (join) | Join MV rewrite needs query_rewrite_consistency='loose' | query-rewrite-demo |
-| 9 | Exact / BITMAP / HLL distincts | Bitmap IS exact; HLL ~1-2%; sketches merge, COUNT DISTINCT doesn't | funnel-dashboard |
+| 9 | Exact / BITMAP / HLL distincts — and Theta overlap | Bitmap IS exact; HLL ~1-2%; sketches merge, COUNT DISTINCT doesn't; THETA sketches (SR 4.2) intersect — the funnel overlap estimated from stored sketches vs exact INTERSECT | funnel-dashboard |
 | 10 | Computed columns | Rates defined once in DDL, derived at write time; 1-min SUBMIT TASK feeds it | starrocks-serving-features |
 | 11 | ASOF JOIN | Point-in-time dimension lookup; both sides must be real tables | starrocks-serving-features |
 | 12 | GROUPING SETS | Every rollup granularity in one scan; GROUPING() flags mark collapsed dims | starrocks-serving-features |

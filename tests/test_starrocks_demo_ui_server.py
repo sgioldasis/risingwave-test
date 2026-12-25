@@ -125,6 +125,12 @@ class TestSqlShapes:
         src = inspect.getsource(server._build_distincts)
         assert "BITMAP_UNION_COUNT" in src
         assert "HLL_UNION_AGG" in src
+        # the theta overlap (SR 4.2): intersects STORED sketches from the
+        # two theta MVs and checks against an exact INTERSECT
+        assert "ds_theta_intersect" in src
+        assert "mv_funnel_theta_viewers_daily" in src
+        assert "mv_funnel_theta_purchasers_daily" in src
+        assert "INTERSECT" in src
 
     def test_asof_sql_is_the_dataset_sql(self):
         assert "ASOF JOIN" in server.SQL_ASOF

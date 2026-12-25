@@ -356,16 +356,17 @@ const FEATURE_ORDER = [
    actions:[{kind:"rewrite-explain", query:"join",
              label:"EXPLAIN both sessions",
              cap:"join MV substitution vs the hashed join"}]},
-  {id:"approximate-distincts", title:"Exact, BITMAP and HLL distinct counts",
+  {id:"approximate-distincts", title:"Exact, BITMAP, HLL — and THETA overlap",
    superset:"funnel-dashboard",
    doc:"https://docs.starrocks.io/docs/sql-reference/sql-functions/bitmap-functions/",
    sub:"Three ways to count uniques — and when the approximation is exact",
    blurb:[
      "Counting uniques (how many distinct users?) is deceptively hard at scale: exact counting must remember every value it has seen. StarRocks ships three count-distinct engines in one dialect: COUNT(DISTINCT user_id) (exact, full state), BITMAP_UNION_COUNT (also exact — a bitmap IS the set — but compact and MERGEABLE), and HLL_UNION_AGG (HyperLogLog: ~1-2% error from a fixed-size sketch).",
      "The point isn't accuracy — it's mergeability. COUNT DISTINCT state grows with cardinality and can't be pre-combined; bitmap and HLL sketches can be unioned across days, shards and MVs, which is exactly what mv_funnel_distinct_daily does on a 1-minute refresh. The per-day bars show all three agreeing; the error column tells you what HLL costs you.",
-     "Watch the labels on small days: 421 vs 423 — that's HLL's fixed ~1-2% band, by design, not drift."],
+     "Watch the labels on small days: 421 vs 423 — that's HLL's fixed ~1-2% band, by design, not drift.",
+     "And the sketch family's reason to exist: INTERSECTION. HLL sketches cannot be intersected at all (union is their only merge), and a bitmap intersection is exact but its memory grows with cardinality. SR 4.2's DataSketches THETA sketches are fixed-size AND intersectable — the second chart estimates the funnel overlap ('users who viewed AND bought') from per-day viewer and purchaser sketches stored in their own MVs, intersected at query time with ds_theta_intersect, against the exact INTERSECT ground truth."],
    vs:{with:"Sketch aggregates (BITMAP/HLL) precomputed and merged by the engine — unique counts over any depth at dashboard speed.", without:"COUNT(DISTINCT) over the full history on every page load, or hand-rolled sketching in application code."},
-   sql:"-- THE MECHANISM: sketches that MERGE — the engine pre-combines them\n-- across days, shards and MVs (COUNT DISTINCT state can't do that).\n-- BITMAP: a bitmap IS the set — exact, compact, mergeable.\n-- HLL: HyperLogLog — ~1-2% error from a FIXED-SIZE sketch\nCREATE MATERIALIZED VIEW mv_funnel_distinct_daily\nREFRESH SCHEDULE EVERY(INTERVAL 1 MINUTE) AS\nSELECT DATE(event_time) AS day,\n       BITMAP_UNION(to_bitmap(user_id)) AS viewers_bitmap,\n       HLL_UNION(hll_hash(user_id))     AS viewers_hll\nFROM sr_local_db.page_views_direct GROUP BY day;\n\n-- THE COMPARISON: one view, three answers for the same question.\n-- exact = COUNT(DISTINCT) over full history; bitmap matches it exactly;\n-- hll_error_pct shows what the approximation costs (watch 421 vs 423)\nSELECT viewers_exact, viewers_bitmap, viewers_hll, hll_error_pct\nFROM sr_local_db.funnel_distinct_comparison\n\n-- THE CHART'S TWO SERIES (per day, last 7):\n-- exact = COUNT DISTINCT recomputed on the raw table:\nSELECT DATE(event_time) AS day, COUNT(DISTINCT user_id) AS viewers\nFROM sr_local_db.page_views_direct GROUP BY day ORDER BY day DESC LIMIT 7\n\n-- bitmap + HLL read the MV's STORED sketches, merged per day — no rescan:\nSELECT day, BITMAP_UNION_COUNT(viewers_bitmap) AS viewers_bitmap,\n  HLL_UNION_AGG(viewers_hll) AS viewers_hll\nFROM sr_local_db.mv_funnel_distinct_daily GROUP BY day ORDER BY day DESC LIMIT 7",
+   sql:"-- THE MECHANISM: sketches that MERGE — the engine pre-combines them\n-- across days, shards and MVs (COUNT DISTINCT state can't do that).\n-- BITMAP: a bitmap IS the set — exact, compact, mergeable.\n-- HLL: HyperLogLog — ~1-2% error from a FIXED-SIZE sketch\nCREATE MATERIALIZED VIEW mv_funnel_distinct_daily\nREFRESH SCHEDULE EVERY(INTERVAL 1 MINUTE) AS\nSELECT DATE(event_time) AS day,\n       BITMAP_UNION(to_bitmap(user_id)) AS viewers_bitmap,\n       HLL_UNION(hll_hash(user_id))     AS viewers_hll\nFROM sr_local_db.page_views_direct GROUP BY day;\n\n-- THE COMPARISON: one view, three answers for the same question.\n-- exact = COUNT(DISTINCT) over full history; bitmap matches it exactly;\n-- hll_error_pct shows what the approximation costs (watch 421 vs 423)\nSELECT viewers_exact, viewers_bitmap, viewers_hll, hll_error_pct\nFROM sr_local_db.funnel_distinct_comparison\n\n-- THE CHART'S TWO SERIES (per day, last 7):\n-- exact = COUNT DISTINCT recomputed on the raw table:\nSELECT DATE(event_time) AS day, COUNT(DISTINCT user_id) AS viewers\nFROM sr_local_db.page_views_direct GROUP BY day ORDER BY day DESC LIMIT 7\n\n-- bitmap + HLL read the MV's STORED sketches, merged per day — no rescan:\nSELECT day, BITMAP_UNION_COUNT(viewers_bitmap) AS viewers_bitmap,\n  HLL_UNION_AGG(viewers_hll) AS viewers_hll\nFROM sr_local_db.mv_funnel_distinct_daily GROUP BY day ORDER BY day DESC LIMIT 7\n\n-- THE THETA STORY (SR 4.2): sketches that INTERSECT — fixed-size like HLL,\n-- which cannot intersect at all. Two MVs store per-day theta sketches;\n-- the query joins them per day and intersects:\nCREATE MATERIALIZED VIEW mv_funnel_theta_viewers_daily\nREFRESH SCHEDULE EVERY(INTERVAL 1 MINUTE) AS\nSELECT DATE(event_time) AS day, ds_theta_accumulate(user_id) AS viewers_theta\nFROM sr_local_db.page_views_direct WHERE user_id IS NOT NULL GROUP BY day;\n\nCREATE MATERIALIZED VIEW mv_funnel_theta_purchasers_daily\nREFRESH SCHEDULE EVERY(INTERVAL 1 MINUTE) AS\nSELECT DATE(event_time) AS day, ds_theta_accumulate(user_id) AS purchasers_theta\nFROM sr_local_db.purchases_direct WHERE user_id IS NOT NULL GROUP BY day;\n\n-- THE OVERLAP (the second chart): ds_theta_intersect estimates 'viewed AND\n-- bought' from the two STORED sketches; the exact INTERSECT is ground truth:\nSELECT v.day,\n  ds_theta_estimate(ds_theta_intersect(v.viewers_theta, p.purchasers_theta)) AS overlap_theta,\n  e.overlap_exact\nFROM (SELECT day, viewers_theta FROM sr_local_db.mv_funnel_theta_viewers_daily) v\nJOIN (SELECT day, purchasers_theta FROM sr_local_db.mv_funnel_theta_purchasers_daily) p\n  ON v.day = p.day\nJOIN (SELECT a.day, COUNT(*) AS overlap_exact FROM (\n    SELECT DISTINCT DATE(event_time) AS day, user_id FROM sr_local_db.page_views_direct WHERE user_id IS NOT NULL\n    INTERSECT\n    SELECT DISTINCT DATE(event_time), user_id FROM sr_local_db.purchases_direct WHERE user_id IS NOT NULL\n) a GROUP BY a.day) e ON v.day = e.day\nORDER BY v.day DESC LIMIT 7",
    poll:30},
   {id:"computed-columns", title:"Computed columns",
    superset:"starrocks-serving-features",
@@ -488,7 +489,9 @@ function mount(el, option){
   // bar charts with few points carry their values — the user must not
   // need a tooltip to read the current numbers (user review 2026-12-20).
   // Dense bars (30-day histories) stay unlabeled; labels would collide.
-  const barSeries = (option.series || []).filter(s => s.type === "bar");
+  const allSeries = option.series || [];
+  const barSeries = allSeries.filter(s => s.type === "bar");
+  const lineSeries = allSeries.filter(s => s.type === "line");
   barSeries.forEach((s, i) => {
     if (!s.label && Array.isArray(s.data) && s.data.length <= 12) {
       // edge-align adjacent labels (first extends left, last extends
@@ -505,6 +508,58 @@ function mount(el, option){
       s.labelLayout = {hideOverlap: true};
     }
   });
+  // MARK CRAFT (chart-polish pass 2026-12-25): rounded data-ends anchored
+  // to the baseline, gaps between adjacent bars, soft area gradients under
+  // lines (opt out per series with area:false), staggered data entrance,
+  // hover emphasis, and a crosshair on line-only charts — all applied here
+  // so every page inherits them; per-chart overrides still win because
+  // they're set before this loop runs.
+  const nBars = barSeries.length;
+  allSeries.forEach((s, i) => {
+    if (s.type === "bar") {
+      // rounded data-ends live under itemStyle for BARS (the top-level
+      // borderRadius is a PIE option — a top-level set rendered square,
+      // seen live 2026-12-25)
+      const ist = s.itemStyle = (typeof s.itemStyle === "object" && !Array.isArray(s.itemStyle)) ? s.itemStyle : {};
+      if (ist.borderRadius === undefined) ist.borderRadius = [4, 4, 0, 0];
+      if (s.barGap === undefined && nBars > 1) s.barGap = "30%";
+      s.emphasis = s.emphasis || {focus: "series",
+        itemStyle: {shadowBlur: 10, shadowOffsetY: 3, shadowColor: "rgba(0,0,0,.45)"}};
+    } else if (s.type === "line" && s.area !== false && !s.stack) {
+      // gradient fading to transparent — depth without chartjunk; the
+      // alpha stays low so overlapping series keep their edges readable
+      const hex = PALETTE[i % PALETTE.length];
+      s.areaStyle = s.areaStyle || {color: {
+        type: "linear", x: 0, y: 0, x2: 0, y2: 1,
+        colorStops: [{offset: 0, color: hex + "30"}, {offset: 1, color: hex + "00"}]}};
+      if (!s.showSymbol) { s.symbol = s.symbol || "circle"; s.symbolSize = s.symbolSize || 4; }
+      s.emphasis = s.emphasis || {focus: "series"};
+    }
+    // staggered data entrance — bars/points rise in sequence, not as one
+    // uniform block (per-series delay stacks on the per-index delay)
+    if (s.animationDelay === undefined && !s.silent) {
+      s.animationDelay = idx => idx * 14 + (s.type === "bar" ? barSeries.indexOf(s) * 60 : 0);
+    }
+  });
+  if (option.animationDuration === undefined) option.animationDuration = 620;
+  if (lineSeries.length && allSeries.every(s => s.type === "line")) {
+    option.tooltip = Object.assign({}, baseChart().tooltip, option.tooltip,
+      {axisPointer: {type: "cross", crossStyle: {color: "#55524c"},
+                     label: {backgroundColor: "#3a3835", color: C.text}}});
+  }
+  // long histories get an interactive range slider — the demo moment:
+  // scrub time while the MV refreshes underneath
+  const longest = Math.max(0, ...allSeries.map(s => Array.isArray(s.data) ? s.data.length : 0));
+  if (longest >= 14) {
+    option.grid = Object.assign({}, option.grid || baseChart().grid, {bottom: 34});
+    option.dataZoom = option.dataZoom || [
+      {type: "inside"},
+      {type: "slider", height: 14, bottom: 4, borderColor: "#3a3835",
+       backgroundColor: "rgba(255,255,255,.03)", fillerColor: "rgba(239,159,39,.14)",
+       handleStyle: {color: C.amber}, moveHandleStyle: {color: C.amber},
+       textStyle: {color: C.muted, fontSize: 9}, dataBackground: {
+         lineStyle: {color: "#55524c"}, areaStyle: {color: "rgba(255,255,255,.04)"}}}];
+  }
   const chart = echarts.init(el);
   chart.setOption(Object.assign(baseChart(), option));
   activeCharts.push(chart);
@@ -931,16 +986,30 @@ function paintActionRow(container, actions, resultEl){
   container.appendChild(wrap);
 }
 
-function dailyLine(div, series, days){
+function dailyLine(div, series, days, seam){
   // same single-point rule as the rewrite pages: an unsymbolled line with
   // one day of data draws nothing
   const showSymbol = days.length <= 2;
+  const extra = {};
+  if (seam) {
+    // the hot/cold SEAM (federated page): RW's earliest window — left of
+    // it the view reads the lake, at/right of it it reads RW. The seam
+    // isn't a calendar date; marking it turns the page's thesis visual.
+    extra.markLine = {silent: true, symbol: "none",
+      lineStyle: {color: C.amber, type: "dashed", width: 1.5},
+      label: {color: C.amber, fontSize: 10,
+              formatter: "RW's earliest window — the seam"},
+      data: [{xAxis: seam}]};
+    extra.markArea = {silent: true,
+      itemStyle: {color: "rgba(239,159,39,.06)"},
+      data: [[{xAxis: seam}, {xAxis: days[days.length - 1] || seam}]]};
+  }
   mount(div, {
     // extra right padding so the end labels have room to breathe
     grid: Object.assign({}, baseChart().grid, {right: 62}),
     xAxis: Object.assign(baseChart().xAxis, {type: "category", data: days}),
     yAxis: Object.assign(baseChart().yAxis, {type: "value"}),
-    series: series.map(s => Object.assign(
+    series: series.map((s, i) => Object.assign(
       {showSymbol, symbolSize: 7,
        // direct-label the line's terminus: the current values must not
        // require hovering a tooltip to be read (user review 2026-12-20)
@@ -948,7 +1017,7 @@ function dailyLine(div, series, days){
                   fontWeight: 600,
                   formatter: p => Number(p.value).toLocaleString("en-US")},
        labelLayout: {hideOverlap: true}},
-      s, {showSymbol})),
+      s, {showSymbol}, i === 0 ? extra : {})),
   });
 }
 
@@ -962,11 +1031,13 @@ RENDERERS["federated-serving"] = function(gen){
     if (gen !== routeGen) return;
     if (chartError(div, p)) return;
     const rows = rowsBy(p).reverse();
+    const seamDay = p.meta && p.meta.rw_earliest
+      ? String(p.meta.rw_earliest).slice(0, 10) : null;
     dailyLine(div, [
       {name: "viewers", type: "line", data: rows.map(r => r.viewers), smooth: true, showSymbol: false},
       {name: "carters", type: "line", data: rows.map(r => r.carters), smooth: true, showSymbol: false},
       {name: "purchasers", type: "line", data: rows.map(r => r.purchasers), smooth: true, showSymbol: false},
-    ], rows.map(r => r.day));
+    ], rows.map(r => r.day), seamDay);
     tableCard(tbl, "Daily totals (newest first)", p, 15);
   });
 };
@@ -1027,6 +1098,10 @@ RENDERERS["approximate-distincts"] = function(gen){
   blurbCard(stage, FE("approximate-distincts").blurb, FE("approximate-distincts").vs);
   const chips = el("div"); stage.appendChild(chips);
   const div = chartCard(stage, "Unique viewers per day — exact vs bitmap vs HLL");
+  // the theta chart is created BEFORE sqlDetails so the page keeps its
+  // charts-then-SQL order (a chartCard appended inside .then() landed
+  // below the SQL block — seen live 2026-12-25)
+  const tdiv = chartCard(stage, "The funnel overlap — viewers ∩ purchasers (Theta vs exact)");
   sqlDetails(stage, FE("approximate-distincts").sql);
   get("/api/funnel/distincts").then(p => {
     if (gen !== routeGen) return;
@@ -1049,7 +1124,31 @@ RENDERERS["approximate-distincts"] = function(gen){
       series: [
         {name: "COUNT DISTINCT", type: "bar", data: ex.map(r => r.viewers), barMaxWidth: 14},
         {name: "BITMAP", type: "bar", data: days.map(d => (smap[d] || {}).viewers_bitmap ?? null), barMaxWidth: 14},
-        {name: "HLL", type: "bar", data: days.map(d => (smap[d] || {}).viewers_hll ?? null), barMaxWidth: 14},
+        {name: "HLL", type: "bar", data: days.map(d => (smap[d] || {}).viewers_hll ?? null), barMaxWidth: 14,
+         // the ±2% tolerance band around the EXACT count — HLL's error is
+         // supposed to stay inside it; the bars wandering inside the band
+         // IS the page's accuracy story, drawn not told
+         markArea: {silent: true, itemStyle: {color: "rgba(183,148,224,.12)"},
+           // index pairs (i-0.5 → i+0.5) make each band exactly one
+           // category slot wide — same-category pairs drew full-width
+           // bands when the chart held a single day (seen live)
+           data: days.map((d, i) => [{xAxis: i - 0.5, yAxis: ex[i] ? ex[i].viewers * 1.02 : null},
+                                     {xAxis: i + 0.5, yAxis: ex[i] ? ex[i].viewers * 0.98 : null}])}},
+      ],
+    });
+    // the THETA story (SR 4.2): sketches that INTERSECT — the funnel
+    // overlap "viewed AND bought", estimated from two STORED per-day
+    // sketches, against the exact INTERSECT ground truth
+    const ov = (p.meta.overlap && p.meta.overlap.rows ? p.meta.overlap.rows : []).slice().reverse();
+    const ocols = p.meta.overlap && p.meta.overlap.columns || [];
+    const i_day = ocols.indexOf("day"), i_th = ocols.indexOf("overlap_theta"), i_ex = ocols.indexOf("overlap_exact");
+    const odays = ov.map(r => r[i_day]);
+    mount(tdiv, {
+      xAxis: Object.assign(baseChart().xAxis, {type: "category", data: odays}),
+      yAxis: Object.assign(baseChart().yAxis, {type: "value"}),
+      series: [
+        {name: "THETA (estimate)", type: "bar", data: ov.map(r => r[i_th]), barMaxWidth: 18},
+        {name: "exact INTERSECT", type: "bar", data: ov.map(r => r[i_ex]), barMaxWidth: 18},
       ],
     });
   });
@@ -1183,7 +1282,13 @@ function rewriteRenderer(featureIdx, endpoint, metricLabel){
             {value: p.meta.off.took_ms, itemStyle: {color: C.dim}},
           ],
           label: {show: true, position: "right", color: C.text,
-                  formatter: c => c.value + " ms"}}],
+                  formatter: c => c.value + " ms"},
+          // the raw-scan baseline — the ON bar reads against it (even
+          // mid-refresh, when ON briefly dips below: the tooltip explains)
+          markLine: {silent: true, symbol: "none",
+            lineStyle: {color: "#93917f", type: "dashed", width: 1.2},
+            label: {color: C.muted, fontSize: 10, formatter: "OFF baseline"},
+            data: [{xAxis: p.meta.off.took_ms}]}}],
       });
       chips.innerHTML = "";
       kpi(chips, [
@@ -1409,7 +1514,15 @@ RENDERERS["workload-groups"] = function(gen){
       xAxis: Object.assign(baseChart().xAxis, {type: "category", data: rows.map(r => r.group_name)}),
       yAxis: Object.assign(baseChart().yAxis, {type: "value"}),
       series: [{name: "cpu_weight", type: "bar", data: rows.map(r => Number(r.cpu_weight)), barMaxWidth: 26,
-                itemStyle: {color: rows.map(r => r.group_name === "rg_superset_demo" ? C.amber : C.dim)}}],
+                itemStyle: {color: rows.map(r => r.group_name === "rg_superset_demo" ? C.amber : C.dim)},
+                // the pinned group's weight as a reference line — the demo
+                // point is that BI is PINNED to rg_superset_demo
+                markLine: rows.some(r => r.group_name === "rg_superset_demo") ? {
+                  silent: true, symbol: "none",
+                  lineStyle: {color: C.amber, type: "dashed", width: 1.2},
+                  label: {color: C.amber, fontSize: 10, formatter: "pinned weight"},
+                  data: [{yAxis: Number(rows.find(r => r.group_name === "rg_superset_demo").cpu_weight)}]
+                } : undefined}],
     });
     tableCard(tbl, "SHOW RESOURCE GROUPS ALL (live)", p.meta.live, 10);
   });
@@ -1610,13 +1723,19 @@ const LINEAGE = {
                 "The cost — one query's elapsed, per refresh": ["page_views_direct"]},
     readNote: "The read never names the MV — transparent query rewrite swaps it in at PLAN time (the SQL text never changes; that's what the elapsed comparison measures). Click the MV node for its CREATE."},
 
-  "approximate-distincts": { nodes: _FB.nodes.filter(n => ["page_views","page_views_direct_load","page_views_direct"].includes(n.id)).concat([
+  "approximate-distincts": { nodes: _FB.nodes.filter(n => ["page_views","page_views_direct_load","page_views_direct","purchases","purchases_direct_load","purchases_direct"].includes(n.id)).concat([
       {id:"mv_funnel_distinct_daily", label:"mv_funnel_distinct_daily", type:"V", sub:"BITMAP / HLL sketches — the engine stores the sketch, not the value", ly:3},
       {id:"funnel_distinct_comparison", label:"funnel_distinct_comparison", type:"V", sub:"view — exact COUNT DISTINCT recomputed vs sketch merge, side by side", ly:4},
+      {id:"mv_funnel_theta_viewers_daily", label:"mv_funnel_theta_viewers_daily", type:"V", sub:"THETA sketches (SR 4.2) — fixed-size AND intersectable, unlike HLL", ly:4},
+      {id:"mv_funnel_theta_purchasers_daily", label:"mv_funnel_theta_purchasers_daily", type:"V", sub:"daily purchaser theta sketches — the second half of the overlap", ly:4},
     ]), edges: [["page_views","page_views_direct_load"], ["page_views_direct_load","page_views_direct"],
+      ["purchases","purchases_direct_load"], ["purchases_direct_load","purchases_direct"],
       ["page_views_direct","mv_funnel_distinct_daily"], ["page_views_direct","funnel_distinct_comparison"],
-      ["mv_funnel_distinct_daily","funnel_distinct_comparison"]],
-    surfaces: {"Unique viewers per day — exact vs bitmap vs HLL":"funnel_distinct_comparison"} },
+      ["mv_funnel_distinct_daily","funnel_distinct_comparison"],
+      ["page_views_direct","mv_funnel_theta_viewers_daily"], ["purchases_direct","mv_funnel_theta_purchasers_daily"]],
+    surfaces: {"Unique viewers per day — exact vs bitmap vs HLL":"funnel_distinct_comparison",
+      "The funnel overlap — viewers ∩ purchasers (Theta vs exact)":"mv_funnel_theta_viewers_daily"},
+    readMatch: {"The funnel overlap — viewers ∩ purchasers (Theta vs exact)": ["mv_funnel_theta_viewers_daily", "mv_funnel_theta_purchasers_daily"]} },
 
   "computed-columns": { ...merge(_FB), nodes: merge(_FB).nodes.concat([
       {id:"fws_task", label:"funnel_window_stats_refresh_task", type:"X", sub:"SUBMIT TASK — 1-minute INSERT that lists ONLY the base columns", ly:4},

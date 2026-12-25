@@ -405,8 +405,18 @@ def _build_funnel_serving():
         "FROM sr_local_db.dashboard_funnel_serving "
         "WHERE window_start >= DATE_SUB(NOW(), INTERVAL 1 HOUR) "
         "ORDER BY window_start")
+    # the SEAM (the page's whole thesis): RisingWave's earliest window —
+    # left of it the view reads the lake (cold), at/right of it it reads
+    # RW (hot). The chart marks the boundary as an annotation.
+    seam = _query(
+        "SELECT MIN(window_start) AS rw_earliest FROM ("
+        "  SELECT window_start FROM sr_local_db.dashboard_funnel_serving "
+        "  WHERE window_start >= ("
+        "    SELECT MIN(window_start) FROM risingwave.public.funnel_summary)) t")
+    seam_day = (seam["rows"][0][0] if seam["rows"] and seam["rows"][0][0] else None)
     return {"columns": daily["columns"], "rows": daily["rows"],
-            "meta": {"hour": hour, "took_ms": daily["took_ms"]}}
+            "meta": {"hour": hour, "took_ms": daily["took_ms"],
+                     "rw_earliest": seam_day}}
 
 
 def _build_cached_vs_live():
@@ -457,8 +467,28 @@ def _build_distincts():
         "HLL_UNION_AGG(viewers_hll) AS viewers_hll "
         "FROM sr_local_db.mv_funnel_distinct_daily "
         "GROUP BY day ORDER BY day DESC LIMIT 7")
+    # the THETA story (SR 4.2's DataSketches theta, demo addition
+    # 2026-12-25): the funnel overlap "viewed AND bought" — per-day viewer
+    # and purchaser sketches are STORED in MVs and intersected at query
+    # time with ds_theta_intersect (HLL cannot intersect; bitmap would be
+    # exact but its memory grows with cardinality). Exact ground truth via
+    # an INTERSECT of the two distinct sets.
+    overlap = _query(
+        "SELECT v.day, "
+        "  ds_theta_estimate(ds_theta_intersect(v.viewers_theta, p.purchasers_theta)) AS overlap_theta, "
+        "  e.overlap_exact "
+        "FROM (SELECT day, viewers_theta FROM sr_local_db.mv_funnel_theta_viewers_daily) v "
+        "JOIN (SELECT day, purchasers_theta FROM sr_local_db.mv_funnel_theta_purchasers_daily) p "
+        "  ON v.day = p.day "
+        "JOIN (SELECT a.day, COUNT(*) AS overlap_exact FROM ("
+        "    SELECT DISTINCT DATE(event_time) AS day, user_id FROM sr_local_db.page_views_direct WHERE user_id IS NOT NULL "
+        "    INTERSECT "
+        "    SELECT DISTINCT DATE(event_time), user_id FROM sr_local_db.purchases_direct WHERE user_id IS NOT NULL"
+        ") a GROUP BY a.day) e ON v.day = e.day "
+        "ORDER BY v.day DESC LIMIT 7")
     return {"columns": totals["columns"], "rows": totals["rows"],
-            "meta": {"exact_by_day": exact, "sketches_by_day": sketches}}
+            "meta": {"exact_by_day": exact, "sketches_by_day": sketches,
+                     "overlap": overlap}}
 
 
 def _build_wallet_upserts():
