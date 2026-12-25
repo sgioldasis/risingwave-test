@@ -164,7 +164,14 @@ PROPERTIES (
   # jdbc_connection_timeout_ms in starrocks/fe-entrypoint.sh, which is what
   # actually bounds the 10-30s RW-down error lag seen live 2026-11-14).
   "jdbc_uri"        = "jdbc:postgresql://frontend-node-0:4566/dev?binaryTransfer=false&connectTimeout=2&loginTimeout=2",
-  "driver_url"      = "https://repo1.maven.org/maven2/org/postgresql/postgresql/42.7.7/postgresql-42.7.7.jar",
+  # VENDORED driver (compose mounts it into FE + CN from ./drivers/):
+  # pgjdbc 42.7.15+ qualify their metadata SQL as OPERATOR(pg_catalog.!~),
+  # which RisingWave can't execute (risingwave#112), so SR 4.2.1's
+  # getSchemas()-based database validation fails with "Unknown database
+  # 'public'" (seen live 2026-12-25). 42.7.14 is the last plain-SQL
+  # release; file:// also removes the Maven-Central download dependency,
+  # whose failure behind a VPN silently fell back to the bundled 42.7.15.
+  "driver_url"      = "file:///opt/starrocks/jdbc_drivers/postgresql-42.7.14.jar",
   "driver_class"    = "org.postgresql.Driver",
   "schema_resolver" = "postgresql"
 );
@@ -183,7 +190,14 @@ PROPERTIES (
   # the Postgres JDBC driver's binary protocol misdecodes timestamps in the
   # CN's native scanner.
   "jdbc_uri"        = "jdbc:postgresql://0.250.250.254:5432/postgres?binaryTransfer=false",
-  "driver_url"      = "https://repo1.maven.org/maven2/org/postgresql/postgresql/42.7.7/postgresql-42.7.7.jar",
+  # VENDORED driver (compose mounts it into FE + CN from ./drivers/):
+  # pgjdbc 42.7.15+ qualify their metadata SQL as OPERATOR(pg_catalog.!~),
+  # which RisingWave can't execute (risingwave#112), so SR 4.2.1's
+  # getSchemas()-based database validation fails with "Unknown database
+  # 'public'" (seen live 2026-12-25). 42.7.14 is the last plain-SQL
+  # release; file:// also removes the Maven-Central download dependency,
+  # whose failure behind a VPN silently fell back to the bundled 42.7.15.
+  "driver_url"      = "file:///opt/starrocks/jdbc_drivers/postgresql-42.7.14.jar",
   "driver_class"    = "org.postgresql.Driver",
   "schema_resolver" = "postgresql"
 );

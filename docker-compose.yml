@@ -1302,7 +1302,7 @@ services:
     # found. See the doc for the full investigation. Bumped again to 4.1.6 on
     # 2026-10-21 for the 4.1.x patch fixes (docs.starrocks.io release notes 4.1),
     # and to 4.1.7 on 2026-11-07 (latest 4.1 patch).
-    image: starrocks/fe-ubuntu:4.2.0
+    image: starrocks/fe-ubuntu:4.2.1
     hostname: starrocks
     container_name: starrocks
     user: root
@@ -1313,6 +1313,19 @@ services:
       nproc: 65535
     volumes:
       - "./starrocks/fe-entrypoint.sh:/fe-entrypoint.sh:ro"
+      # the JDBC catalog's postgres driver — VENDORED (CloudBeaver's copy,
+      # pgjdbc 42.7.14): 42.7.15+ qualify their metadata SQL as
+      # OPERATOR(pg_catalog.!~), which RisingWave can't execute (issue #112),
+      # so the catalog's database enumeration fails and every read dies with
+      # "Unknown database 'public'". Two mounts: SHADOW the FE's bundled
+      # 42.7.15 (DriverManager resolves the already-registered class, so
+      # driver_url alone can't win) and expose the jar for driver_url
+      # distribution to the CN, where scans run.
+      - "./drivers/postgresql-42.7.14.jar:/opt/starrocks/fe/lib/postgresql-42.7.15.jar:ro"
+      - "./drivers/postgresql-42.7.14.jar:/opt/starrocks/jdbc_drivers/postgresql-42.7.14.jar:ro"
+      # FE journal + image (databases, tables, MVs, Routine Load jobs,
+      # catalogs) — survives container recreation
+      - "starrocks-fe-meta:/opt/starrocks/fe/meta"
     environment:
       - AWS_EC2_METADATA_DISABLED=true
       - ADLS_ACCOUNT_NAME=${ADLS_ACCOUNT_NAME-}
@@ -1348,12 +1361,17 @@ services:
       iceberg_net:
 
   starrocks-cn:
-    image: starrocks/cn-ubuntu:4.2.0
+    image: starrocks/cn-ubuntu:4.2.1
     hostname: starrocks-cn
     container_name: starrocks-cn
     user: root
     volumes:
       - "./starrocks/cn-entrypoint.sh:/cn-entrypoint.sh:ro"
+      # same vendored postgres driver as the FE — JDBC scans run on the CN
+      - "./drivers/postgresql-42.7.14.jar:/opt/starrocks/jdbc_drivers/postgresql-42.7.14.jar:ro"
+      # data cache (node identity re-registers via the entrypoint's
+      # ALTER SYSTEM ADD COMPUTE NODE each start)
+      - "starrocks-cn-storage:/opt/starrocks/cn/storage"
     environment:
       - HOST_TYPE=FQDN
       - AWS_EC2_METADATA_DISABLED=true
@@ -1595,6 +1613,16 @@ services:
     command: sh /init_catalog.sh
 
 volumes:
+  # StarRocks state as NAMED volumes: the FE/CN otherwise keep their state
+  # in ANONYMOUS volumes / the container layer, so any container recreate
+  # (image bump, compose config change) silently wipes SR — the whole demo
+  # rebuilds from scratch on the next start (seen live 2026-12-25 during
+  # the 4.2.1 upgrade, where the wipe also hid the driver bug behind a
+  # full rebuild).
+  starrocks-fe-meta:
+    external: false
+  starrocks-cn-storage:
+    external: false
   postgres-0:
     external: false
   minio-0:
