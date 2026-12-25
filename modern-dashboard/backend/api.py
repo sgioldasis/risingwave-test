@@ -1652,15 +1652,63 @@ def query_funnel_aggregate_cached(
         raise _starrocks_http_error(e) from e
 
 
+def _risk_current_sr():
+    """The StarRocks twin of the RW risk read: same item/stats shape, sourced
+    from sr_purchase_risk (the verdict view over sr_purchase_risk_raw, filled
+    by the sr_purchase_risk_adjudicate SUBMIT TASK via the SR Python UDF)."""
+    try:
+        with starrocks_engine.connect() as conn:
+            rows = conn.execute(text("""
+                SELECT user_id, amount, event_time, high_risk, team, urgency
+                FROM sr_purchase_risk
+                ORDER BY event_time DESC
+                LIMIT 200
+            """)).fetchall()
+    except Exception as e:
+        logger.warning(f"SR risk view unavailable: {e}")
+        return {"degraded": True, "items": [], "stats": None}
+    items = [
+        {
+            "user_id": r[0], "amount": float(r[1]),
+            # SR DATETIME is naive UTC; stamp it so the browser renders the
+            # same local time the RW tab (tz-aware from psycopg2) shows —
+            # otherwise SR verdicts render exactly the UTC offset early
+            # (2h here), reading as stale when they are not.
+            "event_time": r[2].replace(tzinfo=timezone.utc).isoformat() if r[2] else None,
+            "high_risk": float(r[3]) if r[3] is not None else None,
+            "team": r[4], "urgency": float(r[5]) if r[5] is not None else None,
+        }
+        for r in rows
+    ]
+    risks = [i["high_risk"] for i in items if i["high_risk"] is not None]
+    times = [i["event_time"] for i in items if i["event_time"]]
+    stats = {
+        "scored": len(risks),
+        "avg_high_risk": round(sum(risks) / len(risks), 3) if risks else None,
+        "flagged": sum(1 for r in risks if r >= 0.5),
+        "latest": max(times) if times else None,
+    }
+    return {"degraded": False, "items": items, "stats": stats}
+
+
 @app.get("/api/risk/current")
-def risk_current():
+def risk_current(
+    source: str = Query("rw", description="rw = RisingWave streaming MV, sr = StarRocks task-adjudicated table"),
+):
     """Live LLM adjudication of the purchase stream (ai_decide demo).
 
-    Reads the RisingWave `purchase_risk` MV, in which every purchase row is
-    scored by an LLM via ai_decide() (probability / choice / score verdict).
-    Degrades gracefully like the other RW-backed endpoints: when RW is down
-    the card renders empty with degraded=true instead of erroring.
+    Two engines run the same adjudication with the same adapter contract:
+    - source=rw: the RisingWave `purchase_risk` MV scores every purchase as
+      it streams (ai_risk UDF, psycopg2 read).
+    - source=sr: StarRocks' twin — `sr_purchase_risk` (a view over
+      sr_purchase_risk_raw) is filled by a SUBMIT TASK every 10 seconds (SR's minimum interval) whose
+      INSERT calls the SR Python UDF ai_risk (same /v1/systemone contract,
+      same three typed questions), pymysql read.
+    Both degrade gracefully: the unreachable engine renders the card empty
+    with degraded=true instead of erroring.
     """
+    if source == "sr":
+        return _risk_current_sr()
     if not _risingwave_reachable():
         return {"degraded": True, "items": [], "stats": None}
     try:

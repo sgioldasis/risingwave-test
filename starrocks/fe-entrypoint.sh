@@ -143,6 +143,26 @@ hive_meta_cache_refresh_interval_s = 5
 remote_file_cache_refresh_interval_s = 5
 EOF
 
+# --- flexible partial update (SR 4.2, demo addition 2026-12-25): lets
+# partial_update_mode=flexible_row Stream Loads merge supplied columns with
+# the stored row without reading it first. Off by default in 4.2.1; the
+# stream-load demo's fourth load uses the mode, so persist it here (and on
+# the CN — see cn-entrypoint.sh). Runtime-immutable on this build, hence
+# fe.conf + restart rather than ADMIN SET. ---
+grep -q 'enable_flexible_partial_update' /opt/starrocks/fe/conf/fe.conf || cat >> /opt/starrocks/fe/conf/fe.conf <<'EOF'
+
+enable_flexible_partial_update = true
+EOF
+
+# --- Python UDFs (SR 4.2, demo addition 2026-12-25): the AI Risk demo's SR
+# twin (sql/ai_risk_sr_demo.sql) runs its adjudication UDF as type='Python'.
+# Not runtime-mutable (ADMIN SET rejected), hence fe.conf + restart. The UDF
+# runtime itself lives in the derived CN image (starrocks/cn-Dockerfile).
+grep -q 'enable_udf' /opt/starrocks/fe/conf/fe.conf || cat >> /opt/starrocks/fe/conf/fe.conf <<'EOF'
+
+enable_udf = true
+EOF
+
 # --- Arrow Flight SQL serving (spike 2026-11-10): columnar result delivery for
 # Python/DuckDB/BI clients over gRPC, instead of the MySQL wire protocol. The
 # Flight jars ship in the image but the port is disabled by default

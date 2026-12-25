@@ -144,6 +144,24 @@ wait $W_SUP || WAIT_FAIL=1
 wait $W_TRINO || WAIT_FAIL=1
 if [ "$WAIT_FAIL" -ne 0 ]; then exit 1; fi
 
+# Self-heal the Routine Loads: a CN outage PAUSES every load and they never
+# self-resume (seen live 2026-12-25 — all ten loads stayed PAUSED after the
+# CN came back, silently starving the demo tables). One sweep after
+# readiness: resuming a RUNNING load is a harmless no-op.
+log "=== Resuming any PAUSED Routine Loads (CN-outage self-heal) ==="
+SR_PAUSES=$(docker exec starrocks-cn mysql --connect-timeout 5 -h starrocks -P9030 -uroot --batch \
+    -e "SHOW ROUTINE LOAD FROM sr_local_db" 2>/dev/null \
+    | awk -F'\t' 'NR==1{for(i=1;i<=NF;i++){if($i=="Name")n=i;if($i=="State")s=i}next} $s=="PAUSED"{printf "%s ", $n}')
+if [ -n "$SR_PAUSES" ]; then
+    for _rl in $SR_PAUSES; do
+        docker exec starrocks-cn mysql --connect-timeout 5 -h starrocks -P9030 -uroot \
+            -e "RESUME ROUTINE LOAD FOR sr_local_db.$_rl" >/dev/null 2>&1 \
+            && log "  resumed Routine Load $_rl"
+    done
+else
+    log "  no paused Routine Loads"
+fi
+
 # CloudBeaver (StarRocks web UI, :8978): finish its one-time setup over the
 # API (admin user + the three demo connections) if a fresh workspace needs
 # it; seconds and a no-op otherwise. Non-fatal — the UI stays manually

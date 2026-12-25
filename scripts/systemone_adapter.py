@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
-"""System One adapter for RisingWave's ai_decide().
+"""System One adapter for RisingWave's ai_decide() AND StarRocks 4.2 AI providers.
 
 ai_decide(state, model_url, model, questions, api_key) POSTs
 {"state", "model", "questions"} to model_url and expects
 {"answers": {...}} with strictly typed answers (noul/choice/score).
-This adapter bridges that protocol to the Anthropic-style LLM gateway
-used by the team (ANTHROPIC_BASE_URL + ANTHROPIC_AUTH_TOKEN in env).
+StarRocks 4.2's ai_* functions instead speak the OPENAI chat protocol to
+a CREATE AI PROVIDER endpoint — this adapter serves BOTH: /v1/systemone
+(the RW contract) and /v1/chat/completions (OpenAI shape for SR), both
+bridged to the same Anthropic-style LLM gateway.
 
 The real gateway token never enters RisingWave: demo SQL passes a dummy
 api_key (Bearer) which this adapter ignores. Run with the token in env:
@@ -64,13 +66,15 @@ def _extract_json(text):
         return None
 
 
-def _ask_gateway(state, model, questions, attempts=2):
-    """Call the Anthropic-style gateway; return the answers dict or None."""
+def _gateway_text(system, user_content, model, max_tokens=1024, attempts=2):
+    """Call the Anthropic-style gateway; return the raw reply text or None.
+    Shared by the /v1/systemone contract (RW) and the OpenAI-compatible
+    /v1/chat/completions route (StarRocks 4.2 AI providers, 2026-12-25)."""
     body = json.dumps({
         "model": model or DEFAULT_MODEL,
-        "max_tokens": 1024,
-        "system": SYSTEM_PROMPT,
-        "messages": [{"role": "user", "content": _build_user_prompt(state, questions)}],
+        "max_tokens": max_tokens,
+        "system": system or SYSTEM_PROMPT,
+        "messages": [{"role": "user", "content": user_content}],
     }).encode()
     req = urllib.request.Request(
         f"{GATEWAY}/v1/messages", body,
@@ -83,11 +87,22 @@ def _ask_gateway(state, model, questions, attempts=2):
             with urllib.request.urlopen(req, timeout=60) as resp:
                 reply = json.load(resp)
             text = "".join(b.get("text", "") for b in reply.get("content", []))
-            parsed = _extract_json(text)
-            if isinstance(parsed, dict) and isinstance(parsed.get("answers"), dict):
-                return parsed["answers"]
+            if text.strip():
+                return text
         except Exception:
             time.sleep(1)
+    return None
+
+
+def _ask_gateway(state, model, questions, attempts=2):
+    """Call the Anthropic-style gateway; return the answers dict or None."""
+    text = _gateway_text(SYSTEM_PROMPT, _build_user_prompt(state, questions),
+                         model, attempts=attempts)
+    if text is None:
+        return None
+    parsed = _extract_json(text)
+    if isinstance(parsed, dict) and isinstance(parsed.get("answers"), dict):
+        return parsed["answers"]
     return None
 
 
@@ -109,6 +124,42 @@ class Handler(BaseHTTPRequestHandler):
         }).encode())
 
     def do_POST(self):
+        if self.path == "/v1/chat/completions":
+            # OPENAI-COMPATIBLE route for StarRocks 4.2 AI providers: SR's
+            # ai_* functions speak the OpenAI chat protocol to the provider
+            # endpoint, so this route translates {model, messages} into the
+            # gateway's Anthropic-style call and answers in OpenAI shape.
+            # The gateway token never leaves this process; demo SQL passes
+            # a dummy api_key which is ignored here exactly as /v1/systemone does.
+            try:
+                length = int(self.headers.get("content-length", 0))
+                payload = json.loads(self.rfile.read(length))
+            except Exception:
+                return self._send(400, b'{"error":"bad json"}')
+            messages = payload.get("messages") or []
+            system = "\n".join(m.get("content", "") for m in messages
+                               if m.get("role") == "system")
+            user = "\n".join(m.get("content", "") for m in messages
+                             if m.get("role") != "system")
+            if not user.strip():
+                return self._send(400, b'{"error":"messages with a user turn required"}')
+            text = _gateway_text(system or None, user,
+                                 payload.get("model"),
+                                 max_tokens=int(payload.get("max_tokens") or 1024))
+            if text is None:
+                return self._send(502, b'{"error":"gateway did not return usable text"}')
+            self._send(200, json.dumps({
+                "id": "chatcmpl-systemone-adapter",
+                "object": "chat.completion",
+                "created": int(time.time()),
+                "model": payload.get("model") or DEFAULT_MODEL,
+                "choices": [{"index": 0,
+                             "message": {"role": "assistant", "content": text},
+                             "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": 0, "completion_tokens": 0,
+                          "total_tokens": 0},
+            }).encode())
+            return
         if self.path != "/v1/systemone":
             return self._send(404, b'{"error":"not found"}')
         try:

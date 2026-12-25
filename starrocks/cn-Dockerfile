@@ -1,0 +1,39 @@
+# The StarRocks CN with a Python UDF runtime baked in.
+#
+# WHY: the stock cn-ubuntu image ships libpython3.12 but NO interpreter, so
+# Python UDFs (the AI Risk demo's SR twin, sql/ai_risk_sr_demo.sql) cannot
+# run. The CN also VALIDATES python_envs at startup and exits cleanly when
+# the env is missing (be/src/platform/python/env.cpp requires bin/python3) —
+# a broken env means a silent docker crash loop, so the env must be complete
+# in the image, not installed post-start.
+#
+# The env shape the worker needs (all learned live 2026-12-25):
+#   - a real interpreter at /opt/pyenv/bin/python3 (the validator's path AND
+#     the worker's PYTHONHOME target — so a venv is wrong: no stdlib, dies
+#     with "No module named 'encodings'")
+#   - the FULL stdlib tree copied under /opt/pyenv/lib/python3.12
+#   - pyarrow + grpcio installed into dist-packages (Ubuntu's site.py looks
+#     for dist-packages, not site-packages, in a custom prefix)
+#
+# The CN-side config (python_envs = /opt/pyenv) is appended by
+# starrocks/cn-entrypoint.sh, guarded on its own key.
+
+FROM starrocks/cn-ubuntu:4.2.1
+
+RUN apt-get update -qq \
+    && apt-get install -y -qq --no-install-recommends \
+       python3.12 python3.12-venv \
+    && rm -rf /var/lib/apt/lists/*
+
+# Build the interpreter prefix: real bin/python3, full stdlib, pyarrow+grpcio.
+RUN set -e; \
+    mkdir -p /opt/pyenv/bin /opt/pyenv/lib; \
+    ln -s /usr/bin/python3.12 /opt/pyenv/bin/python3; \
+    ln -s /usr/bin/python3.12 /opt/pyenv/bin/python; \
+    cp -r /usr/lib/python3.12 /opt/pyenv/lib/python3.12; \
+    python3.12 -m venv /tmp/boot; \
+    /tmp/boot/bin/pip install --no-cache-dir \
+        --target /opt/pyenv/lib/python3.12/dist-packages \
+        pyarrow grpcio; \
+    rm -rf /tmp/boot; \
+    PYTHONHOME=/opt/pyenv /opt/pyenv/bin/python3 -c "import pyarrow, grpc, urllib.request; print('pyenv OK: pyarrow', pyarrow.__version__, '| grpc', grpc.__version__)"

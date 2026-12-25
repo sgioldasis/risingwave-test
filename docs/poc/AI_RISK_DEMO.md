@@ -87,3 +87,45 @@ psql -h localhost -p 4566 -U root -d dev -f sql/ai_decide_demo.sql
 [`DATABRICKS_ICEBERG_SINK.md`](DATABRICKS_ICEBERG_SINK.md) §20–21) predates the merge, so
 the demo runs the same thing as an embedded Python UDF. Upgrade the image, swap the UDF
 call for the native one — same adapter, same MV shape.
+
+## The StarRocks twin (source toggle in the dashboard tab)
+
+The same adjudication runs on StarRocks too — `sql/ai_risk_sr_demo.sql`, surfaced by the
+**🪨 StarRocks — task** toggle in the dashboard's AI Risk tab (the RW view is untouched;
+the toggle switches `/api/risk/current?source=sr|rw` and the per-engine explainer).
+
+The architecture could NOT be SR's native `ai_complete()`: its two-layer SSRF guard
+(FE vetoes private IP literals at planning; the CN re-checks the resolved IP class at
+request time) silently NULLs every call to an internal endpoint, `ai_function_on_error`
+from the docs is absent from the 4.2.1 build, and our LLM gateway is internal-only by
+design. But SR 4.2 has **Python UDFs** (`type = 'Python'`), and the guard gates only the
+engine's own AI client — user code is trusted exactly like RW's embedded UDFs. So the
+**identical contract** runs there: same `/v1/systemone` route, same three typed
+questions, same schema-valid answers — one HTTP call per purchase to the adapter.
+
+Differences by design:
+
+| | RisingWave | StarRocks |
+|---|---|---|
+| Trigger | per-event, streaming (MV column) | `SUBMIT TASK` every 10s (SR's floor), anti-join on unseen keys |
+| Store | `purchase_risk` MV | `sr_purchase_risk` view over `sr_purchase_risk_raw` (PK table) |
+| UDF | RW embedded Python | SR `type='Python'` worker on the CN |
+| Throughput | per-event | ~8 calls/s observed (740-row backlog in ~90s) |
+
+SR-side setup gotchas (all learned live, all in the SQL file's comments):
+
+- The CN validates `python_envs` **at startup** and exits cleanly (silent crash loop) if
+  the env lacks `bin/python3`; the worker then runs with `PYTHONHOME` set to that env, so
+  it needs a FULL interpreter tree (a venv dies with `No module named 'encodings'`) plus
+  `pyarrow` + `grpcio` in `dist-packages` (Ubuntu's `site.py` looks for dist-packages,
+  not site-packages).
+- `enable_udf = true` on the FE (fe.conf + restart; not runtime-mutable).
+- `CREATE FUNCTION` params must be positional `STRING` — named or bare `VARCHAR` fails
+  parsing/validation; `SUBMIT TASK ... AS <statement>` needs the `AS`.
+- A CN outage pauses all ten Routine Loads and they never self-resume; the adjudicate
+  task queues its runs as PENDING through the same outage and catches up afterwards.
+- These are provisioned durably: the Python runtime is **baked into a derived CN image**
+  (`starrocks/cn-Dockerfile`, compose builds `sr-cn-py:4.2.1`), and the entrypoints
+  persist `enable_udf = true` (FE) + `python_envs = /opt/pyenv` (CN), each guarded on
+  its own key. Verified by recreating the CN mid-demo: the UDF kept working and the
+  adjudicate task caught up (its runs queue PENDING through CN downtime and merge).

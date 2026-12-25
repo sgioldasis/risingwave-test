@@ -91,6 +91,40 @@ datacache_enable = true
 datacache_mem_size = 671088640
 EOF
 
+# The rejection ledger (SR 4.2, demo addition 2026-12-25): keep every
+# FILTERED row in _statistics_.rejected_records (raw record + reason).
+# Without this the stream-load page's malformed load would filter silently.
+# Guarded on ITS OWN key — piggybacking on the datacache guard above would
+# never append to a container whose cn.conf predates this addition.
+grep -q 'enable_rejected_record_sync' /opt/starrocks/cn/conf/cn.conf || cat >> /opt/starrocks/cn/conf/cn.conf <<'EOF'
+
+enable_rejected_record_sync = true
+EOF
+
+# Flexible partial update (SR 4.2, demo addition 2026-12-25): required on
+# the CN alongside the FE's flag for partial_update_mode=flexible_row
+# Stream Loads (the stream-load page's fourth load). Mirrors the FE flag
+# in fe-entrypoint.sh. Written to BOTH conf files — the CN is documented
+# to read be.conf for some keys (see the arrow_flight block below).
+for _conf in /opt/starrocks/cn/conf/be.conf /opt/starrocks/cn/conf/cn.conf; do
+  grep -q 'enable_flexible_partial_update' "$_conf" || cat >> "$_conf" <<'EOF'
+
+enable_flexible_partial_update = true
+EOF
+done
+
+# Python UDF runtime location (SR 4.2, demo addition 2026-12-25): points at
+# the interpreter prefix baked into the derived CN image
+# (starrocks/cn-Dockerfile). The CN validates this AT STARTUP and exits
+# cleanly (silent crash loop) if <env>/bin/python3 is missing — the guard
+# here is on its own key so existing containers pick it up on restart.
+for _conf in /opt/starrocks/cn/conf/be.conf /opt/starrocks/cn/conf/cn.conf; do
+  grep -q 'python_envs' "$_conf" || cat >> "$_conf" <<'EOF'
+
+python_envs = /opt/pyenv
+EOF
+done
+
 # --- Arrow Flight SQL (spike 2026-11-10, mirrors fe-entrypoint.sh): the FE
 # proxies DoGet result batches to the CN's own Flight service. Without this
 # port the proxy fails with "port out of range:-1". Only reachable inside the

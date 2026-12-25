@@ -16,24 +16,81 @@ const teamStyle = (team) => ({
     color: team === 'fraud' ? '#ef4444' : team === 'payments' ? '#f59e0b' : 'rgba(255,255,255,0.5)',
 });
 
+// The same adjudication runs on TWO engines with the SAME adapter contract:
+// RW scores each purchase as it streams (ai_risk UDF inside a materialized
+// view); StarRocks runs the identical UDF contract as user code (its native
+// ai_complete is gated off for private endpoints) on a 10-second SUBMIT TASK (SR's minimum task interval).
+// The toggle switches the read; the verdicts, questions and stats identical.
+const SOURCE_META = {
+    rw: {
+        chip: 'LLM in the streaming path',
+        chipStyle: { background: 'rgba(167,139,250,0.15)', color: '#a78bfa' },
+        body: (
+            <>An <strong style={{ color: '#a78bfa' }}>AI model</strong> (GLM-5.3, served through the team&apos;s LLM
+                gateway) adjudicates <strong>every purchase</strong> as it streams through RisingWave: the
+                database&apos;s <code style={{ fontFamily: 'monospace' }}>ai_decide</code> UDF sends each event&apos;s context
+                to the model with three typed questions and gets back a{' '}
+                <strong>fraud probability</strong>, the <strong>reviewing team</strong>, and an{' '}
+                <strong>urgency score</strong> — as queryable SQL columns, not free text. The verdicts below are
+                the 10 most recent, refreshed every 5 seconds.</>
+        ),
+        degraded: (
+            <><strong style={{ opacity: 1 }}>RisingWave is required for this tab.</strong> The{' '}
+                <code style={{ fontFamily: 'monospace' }}>purchase_risk</code> materialized view (the LLM
+                adjudication) lives in RisingWave, so no verdicts can be scored while it&apos;s not running —
+                start it via <code style={{ fontFamily: 'monospace' }}>⏯️ Pause/Resume RisingWave</code> in the
+                script runner and the verdicts backfill automatically. Every other card on this dashboard
+                works without it by design.</>
+        ),
+        engineStep: { name: 'RisingWave', text: 'the star: ingests the stream, and a materialized view calls the LLM per event as just another column. Verdicts are stored incrementally and queried like a normal table — no orchestrator, no cron.', udf: { name: 'ai_risk UDF', text: 'packs each row’s context + three typed questions into one HTTP call (native ai_decide() from RW 3.1.2 — our alpha predates it).' } },
+        footer: 'Kafka carries events; RisingWave turns "call an LLM per event" into a column in a materialized view; the adapter makes the LLM answer in a database-grade contract; the dashboard just reads rows.',
+    },
+    sr: {
+        chip: 'LLM on a 10-second task',
+        chipStyle: { background: 'rgba(0,204,150,0.15)', color: '#00cc96' },
+        body: (
+            <>The <strong style={{ color: '#00cc96' }}>same adjudication on StarRocks</strong>: the identical
+                adapter contract runs as a <code style={{ fontFamily: 'monospace' }}>type=&apos;Python&apos;</code> UDF
+                (SR&apos;s native <code style={{ fontFamily: 'monospace' }}>ai_complete</code> is gated off for
+                private endpoints — user code is not), and a{' '}
+                <code style={{ fontFamily: 'monospace' }}>SUBMIT TASK</code> every 10 seconds scores purchases the
+                verdict table has never seen. The same three typed questions, the same{' '}
+                <strong>fraud probability</strong> / <strong>team</strong> / <strong>urgency</strong> verdict
+                columns — batch-scheduled instead of per-event streaming. Toggle back to compare engines on
+                the same stream.</>
+        ),
+        degraded: (
+            <><strong style={{ opacity: 1 }}>StarRocks is required for this tab.</strong> The{' '}
+                <code style={{ fontFamily: 'monospace' }}>sr_purchase_risk</code> view (the LLM adjudication)
+                lives in StarRocks, and the Python UDF needs the CN&apos;s Python worker — check the stack is
+                up. Every other card on this dashboard works without it by design.</>
+        ),
+        engineStep: { name: 'StarRocks', text: 'the twin: a SUBMIT TASK every 10 seconds (the SR floor) INSERTs newly-seen purchases through the UDF into a PRIMARY KEY verdict table — the page-3 pattern doing the LLM orchestration, no external scheduler.', udf: { name: 'ai_risk UDF (type=Python)', text: 'the identical contract as RW’s: state + three typed questions → /v1/systemone → schema-valid answers. SR validates its python_envs at startup and runs the worker on the CN.' } },
+        footer: 'Kafka carries events; StarRocks turns "call an LLM per 10-second batch" into rows in a PRIMARY KEY table via a scheduled task; the adapter makes the LLM answer in a database-grade contract; the dashboard just reads rows.',
+    },
+};
+
 const RiskTab = () => {
     const [data, setData] = useState({ degraded: true, items: [], stats: null });
     const [error, setError] = useState(false);
     const [lastFetch, setLastFetch] = useState(null);
     const [flaggedOnly, setFlaggedOnly] = useState(false);
+    const [source, setSource] = useState('rw');
+    const meta = SOURCE_META[source];
 
     const fetchRisk = () => {
-        fetch(`${API_BASE}/api/risk/current`)
+        fetch(`${API_BASE}/api/risk/current?source=${source}`)
             .then((r) => r.json())
             .then((d) => { setData(d); setError(false); setLastFetch(new Date()); })
             .catch(() => setError(true));
     };
 
     useEffect(() => {
+        setData({ degraded: true, items: [], stats: null });
         fetchRisk();
         const id = setInterval(fetchRisk, 5000);
         return () => clearInterval(id);
-    }, []);
+    }, [source]);
 
     const stats = data.stats;
     const shown = flaggedOnly
@@ -52,20 +109,30 @@ const RiskTab = () => {
                         AI Risk Review
                     </span>
                     <span style={{
-                        ...teamStyle('ai'), fontSize: 10, padding: '3px 10px',
-                        background: 'rgba(167,139,250,0.15)', color: '#a78bfa',
+                        ...teamStyle('ai'), fontSize: 10, padding: '3px 10px', ...meta.chipStyle,
                     }}>
-                        LLM in the streaming path
+                        {meta.chip}
                     </span>
+                    {/* The engine toggle: same adapter contract, two schedulers */}
+                    <div style={{ display: 'flex', marginLeft: 'auto', gap: 0, border: '1px solid rgba(255,255,255,0.12)', borderRadius: 999, overflow: 'hidden' }}>
+                        {[
+                            { id: 'rw', text: '⚡ RisingWave — streaming' },
+                            { id: 'sr', text: '🪨 StarRocks — task' },
+                        ].map((t) => (
+                            <button key={t.id} onClick={() => setSource(t.id)}
+                                style={{
+                                    cursor: 'pointer', border: 'none', padding: '5px 14px',
+                                    fontFamily: "'Outfit', sans-serif", fontSize: 11, fontWeight: 700,
+                                    background: source === t.id ? (t.id === 'rw' ? 'rgba(167,139,250,0.25)' : 'rgba(0,204,150,0.22)') : 'transparent',
+                                    color: source === t.id ? (t.id === 'rw' ? '#a78bfa' : '#00cc96') : 'rgba(255,255,255,0.45)',
+                                }}>
+                                {t.text}
+                            </button>
+                        ))}
+                    </div>
                 </div>
                 <div style={{ opacity: 0.75, fontSize: 13, lineHeight: 1.45, fontFamily: "'Outfit', sans-serif" }}>
-                    An <strong style={{ color: '#a78bfa' }}>AI model</strong> (GLM-5.3, served through the team's LLM
-                    gateway) adjudicates <strong>every purchase</strong> as it streams through RisingWave: the
-                    database's <code style={{ fontFamily: 'monospace' }}>ai_decide</code> UDF sends each event's context
-                    to the model with three typed questions and gets back a{' '}
-                    <strong>fraud probability</strong>, the <strong>reviewing team</strong>, and an{' '}
-                    <strong>urgency score</strong> — as queryable SQL columns, not free text. The verdicts below are
-                    the 10 most recent, refreshed every 5 seconds.
+                    {meta.body}
                 </div>
             </div>
 
@@ -90,12 +157,7 @@ const RiskTab = () => {
 
             {data.degraded && !error && (
                 <div style={{ ...card, padding: 16, fontSize: 13, opacity: 0.6, background: 'rgba(245,158,11,0.08)', borderColor: 'rgba(245,158,11,0.2)' }}>
-                    <strong style={{ opacity: 1 }}>RisingWave is required for this tab.</strong> The{' '}
-                    <code style={{ fontFamily: 'monospace' }}>purchase_risk</code> materialized view (the LLM
-                    adjudication) lives in RisingWave, so no verdicts can be scored while it's not running —
-                    start it via <code style={{ fontFamily: 'monospace' }}>⏯️ Pause/Resume RisingWave</code> in the
-                    script runner and the verdicts backfill automatically. Every other card on this dashboard
-                    works without it by design.
+                    {meta.degraded}
                 </div>
             )}
             {error && (
@@ -232,8 +294,8 @@ const RiskTab = () => {
                     {[
                         { n: 1, name: 'Producer', text: 'generates synthetic purchases, one per second, into Kafka.' },
                         { n: 2, name: 'Kafka (Redpanda)', text: 'the durable event log — one topic feeds the dashboard, the syncs, and this pipeline independently.' },
-                        { n: 3, name: 'RisingWave', text: 'the star: ingests the stream, and a materialized view calls the LLM per event as just another column. Verdicts are stored incrementally and queried like a normal table — no orchestrator, no cron.', star: true },
-                        { n: 4, name: 'ai_risk UDF', text: 'packs each row’s context + three typed questions into one HTTP call (native ai_decide() from RW 3.1.2 — our alpha predates it).' },
+                        { n: 3, name: meta.engineStep.name, text: meta.engineStep.text, star: true },
+                        { n: 4, name: meta.engineStep.udf.name, text: meta.engineStep.udf.text },
                         { n: 5, name: 'Adapter (:8011)', text: 'protocol shim: forces schema-valid JSON answers (never prose) and holds the only copy of the gateway token.' },
                         { n: 6, name: 'LLM (GLM-5.3)', text: 'the judge — fraud probability, reviewing team, urgency score, per event.' },
                         { n: 7, name: 'This dashboard', text: 'just reads rows. No ML code, no AI SDK — all intelligence happened upstream, inside the database.' },
@@ -258,9 +320,7 @@ const RiskTab = () => {
                     ))}
                 </div>
                 <div style={{ marginTop: 14, paddingTop: 12, borderTop: '1px solid rgba(255,255,255,0.08)', fontSize: 11.5, lineHeight: 1.5, fontStyle: 'italic', opacity: 0.55, fontFamily: "'Outfit', sans-serif" }}>
-                    Kafka carries events; RisingWave turns "call an LLM per event" into a column in a
-                    materialized view; the adapter makes the LLM answer in a database-grade contract;
-                    the dashboard just reads rows.
+                    {meta.footer}
                 </div>
                 </div>
             </div>

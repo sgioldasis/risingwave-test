@@ -1361,7 +1361,15 @@ services:
       iceberg_net:
 
   starrocks-cn:
-    image: starrocks/cn-ubuntu:4.2.1
+    # Derived image: the stock cn-ubuntu + a Python UDF runtime (/opt/pyenv —
+    # see starrocks/cn-Dockerfile). Without it the AI Risk demo's SR twin
+    # (sql/ai_risk_sr_demo.sql) cannot run; the CN also exits at startup when
+    # python_envs points at a missing/invalid env, so the env must be baked
+    # into the image, not installed post-start.
+    build:
+      context: ./starrocks
+      dockerfile: cn-Dockerfile
+    image: sr-cn-py:4.2.1
     hostname: starrocks-cn
     container_name: starrocks-cn
     user: root
