@@ -232,6 +232,13 @@ echo "Raising planner optimize timeout for external-catalog queries..."
 # including Superset's, without per-connection init_command changes.
 mysql -h starrocks -P 9030 -u root -e "SET GLOBAL new_planner_optimize_timeout = 15000;"
 
+# Benchmark catalog (SR 4.2, demo addition 2026-12-25): a built-in catalog
+# that GENERATES TPC-H / TPC-DS / SSB data at query time — no loading, no
+# storage. The demo UI's benchmark page runs real analytics over it
+# (TPC-H SF1 = 6M lineitem rows, sub-second aggregations). Idempotent:
+# skipped if it already exists (the FE persists catalogs across restarts).
+mysql -h starrocks -P 9030 -u root -e "CREATE EXTERNAL CATALOG sr_benchmark PROPERTIES('type'='benchmark', 'scale'='1');" 2>/dev/null || true
+
 echo "Verifying catalogs..."
 mysql -h starrocks -P 9030 -u root -e "SHOW CATALOGS LIKE 'databricks_uc'; SHOW CATALOGS LIKE 'risingwave'; SHOW CATALOGS LIKE 'postgres_local';"
 if [ "${SKIP_LAKEKEEPER_CATALOG:-0}" != "1" ]; then

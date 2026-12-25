@@ -34,16 +34,18 @@ refetch (the header shows whether a payload came from the server's TTL cache).
 | 13 | Workload groups | superset_demo pinned to rg_superset_demo so BI and MV refresh can't starve each other | starrocks-serving-features |
 | 14 | Python UDFs | The engine runs your Python per row: inline `type='Python'`, the CN's Python worker (python_envs validated at startup — bin/python3, full stdlib, pyarrow+grpcio in dist-packages), and the SSRF-guard contrast: native ai_complete is gated, UDFs are trusted user code. The button calls the real ai_risk UDF (no writes) and shows the verdict JSON + worker round-trip | — |
 | 15 | LLM adjudication — the RW pipeline's SR twin | The same adapter contract as RisingWave's ai_risk, driven by a `SUBMIT TASK` every 10s (SR's floor) with an anti-join on unseen keys into a PK verdict table; a view unpacks the JSON. Risk-distribution + routing charts over the live verdicts, and the button adjudicates the next unseen purchase on demand (the task's INSERT, once, timed). The dashboard's AI Risk tab toggles between the engines | — |
-| 16 | **The following pages need RisingWave** (section gate) | Everything before this page runs entirely inside StarRocks; the gate polls RW's health live and explains the ⏯️ resume path | — |
-| 17 | Federated hot + cold funnel serving | One SQL surface over RisingWave (JDBC catalog, hot) and Databricks Iceberg (UC REST, cold); the seam is RW's earliest window, not a calendar date. Needs RW live + the VPN | funnel-dashboard |
-| 18 | Live vs cached serving | RW-free at query time once built: MANUAL-refresh MV owns history + a direct window owns the tail; the cutoff prevents double-counting. Its views are built by the RW-dependent setup pass, so an SR-only start can't serve it yet | funnel-dashboard |
+| 16 | The benchmark catalog | SR 4.2's built-in catalog GENERATES TPC-H/TPC-DS/SSB at query time — 6M lineitem rows, zero storage. Table-size + revenue charts over generated data, and the button runs the full nine-aggregate TPC-H Q1, timed (~0.9s) | — |
+| 17 | StarRocks writes the lake | UPDATE and MERGE INTO on Iceberg (4.2): SR created the demo table itself through the Lakekeeper REST catalog and commits copy-on-write DML sub-second; the page shows the lake's own commit log ($snapshots — append vs overwrite) and the catalog matrix (UC vending takes delete files only on v3, SR's DML wants v2 — Lakekeeper takes v2). The Databricks path is INSERT-only and visible here too: the UC scratch table's rows read back live, and a bounded one-row-per-click append commits to the company's UC schema | — |
+| 18 | **The following pages need RisingWave** (section gate) | Everything before this page runs entirely inside StarRocks; the gate polls RW's health live and explains the ⏯️ resume path | — |
+| 19 | Federated hot + cold funnel serving | One SQL surface over RisingWave (JDBC catalog, hot) and Databricks Iceberg (UC REST, cold); the seam is RW's earliest window, not a calendar date. Needs RW live + the VPN | funnel-dashboard |
+| 20 | Live vs cached serving | RW-free at query time once built: MANUAL-refresh MV owns history + a direct window owns the tail; the cutoff prevents double-counting. Its views are built by the RW-dependent setup pass, so an SR-only start can't serve it yet | funnel-dashboard |
 
 The tour groups by story: the table models sit together (2–3: PRIMARY vs
 DUPLICATE, then UNIQUE KEY), ingestion is 1 and 4–5, aggregation and
-acceleration 6–9, the feature toolbox 10–13, the in-engine code story 14–15
-— and then a **section gate**
-(16) separates everything that runs purely inside StarRocks from the pages
-that need RisingWave (17–18). On an SR-only start (the default 📊 click,
+acceleration 6–9, the feature toolbox 10–13, the in-engine code story
+14–15, the scale-and-lake finale 16–17 — and then a **section gate**
+(18) separates everything that runs purely inside StarRocks from the pages
+that need RisingWave (19–20). On an SR-only start (the default 📊 click,
 which skips RisingWave) the tour is fully walkable up to the gate; the
 gate shows RW's live health and the one-click resume path instead of letting
 the last two pages fail mysteriously.
@@ -65,7 +67,7 @@ The two ingestion demo pages (4, 5) carry the live actions:
   reversed from intuition: 0 upserts, 1 deletes. Never TRUNCATEs; the CLI
   demos (`bin/3_starrocks_*.sh`) own their table resets.
 
-Pages 18 and 7 also expose **REFRESH MATERIALIZED VIEW … WITH SYNC MODE**
+Pages 20 and 7 also expose **REFRESH MATERIALIZED VIEW … WITH SYNC MODE**
 (allowlisted to two MVs; the unified MV takes 13-117s — the button disables
 and reports elapsed) and **EXPLAIN both sessions** (shows `MaterializedView:`
 substitution ON vs the raw `IcebergScanNode` OFF). Page 16 pairs the refresh
@@ -119,7 +121,7 @@ every page — and types the dbt/stack objects no block creates);
 Comment discipline: every comment sits above its statement, every chart
 series, table, and KPI chip maps to its verbatim query, and blocks are
 dependency-ordered — tables before the loads/POSTs that fill them (audited
-across all 17 blocks: if it renders, its query is in the block; if it's in
+across all 19 blocks: if it renders, its query is in the block; if it's in
 the block, it renders).
 
 ## Troubleshooting
@@ -139,7 +141,7 @@ the block, it renders).
   HTML + vendored JS, `/api/*` JSON via pymysql (env overrides
   `STARROCKS_HOST/PORT/USER`), TTL caches (successes only), six allowlisted
   actions.
-- `docs/poc/starrocks_demo_ui.html` — the whole SPA (hash router, 19 views,
+- `docs/poc/starrocks_demo_ui.html` — the whole SPA (hash router, 21 views,
   ECharts builders, SQL coloring passes). Dependencies vendored to
   `docs/poc/js/`: `echarts.min.js` + `highlight.min.js` — fully
   offline-capable, like the 3D page's three.js.

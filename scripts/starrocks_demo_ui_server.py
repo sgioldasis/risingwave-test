@@ -1176,6 +1176,135 @@ def _build_ai_verdicts():
         "ORDER BY event_time DESC LIMIT 200")
 
 
+def _build_benchmark_overview():
+    """The benchmark catalog (SR 4.2): TPC-H/TPC-DS/SSB data GENERATED at
+    query time — no loading, no storage. Returns the generated table sizes
+    and the classic Q1-shape aggregation (revenue by returnflag) so the
+    page can show real analytics over data that doesn't exist. Counts are
+    deterministic, hence the long TTL."""
+    t0 = time.monotonic()
+    counts = {}
+    for tbl in ("lineitem", "orders", "customer", "part", "partsupp",
+                "supplier"):
+        r = _query(f"SELECT COUNT(*) FROM sr_benchmark.tpch.{tbl}")
+        counts[tbl] = r["rows"][0][0]
+    q1 = _query(
+        "SELECT l_returnflag, COUNT(*) AS cnt, "
+        "SUM(l_extendedprice * (1 - l_discount)) AS revenue "
+        "FROM sr_benchmark.tpch.lineitem "
+        "GROUP BY l_returnflag ORDER BY l_returnflag")
+    elapsed = int(time.monotonic() - t0)
+    return {"columns": q1["columns"], "rows": q1["rows"],
+            "meta": {"counts": counts, "elapsed_s": elapsed}}
+
+
+def _build_lake_write_state():
+    """The lake-write demo table (lakekeeper_local.public.sr_lake_write_demo,
+    created by SR itself) plus its own commit history via SR 4.2's
+    $snapshots metadata table — the lake's commit log, queryable from SQL:
+    appends for INSERT, overwrites for UPDATE/MERGE (copy-on-write). Also
+    reads the Databricks scratch table (read-only) so the UC append path is
+    visible without writing externally on poll; its failure is per-card
+    (the VPN note) rather than page-wide."""
+    rows = _query(
+        "SELECT id, country, revenue FROM lakekeeper_local.public."
+        "sr_lake_write_demo ORDER BY id")
+    snaps = _query(
+        "SELECT committed_at, operation, summary FROM "
+        "lakekeeper_local.public.sr_lake_write_demo$snapshots "
+        "ORDER BY committed_at DESC LIMIT 8")
+    try:
+        uc = _query(
+            "SELECT id, val FROM databricks_uc.sr_poc_vented_test2."
+            "iceberg_write_test ORDER BY id DESC LIMIT 5")
+        databricks = {"columns": uc["columns"], "rows": uc["rows"],
+                      "error": None}
+    except Exception as exc:  # noqa: BLE001
+        databricks = {"columns": [], "rows": [],
+                      "error": _classify_error(exc)}
+    return {"columns": rows["columns"], "rows": rows["rows"],
+            "meta": {"snapshots": snaps, "databricks": databricks}}
+
+
+def _action_bench_query(_body):
+    """TPC-H Q1, verbatim, over generated data — the benchmark page's
+    'run it yourself' action. Timed end-to-end."""
+    t0 = time.monotonic()
+    out = _query(
+        "SELECT l_returnflag, l_linestatus, "
+        "SUM(l_quantity) AS sum_qty, SUM(l_extendedprice) AS sum_base_price, "
+        "SUM(l_extendedprice * (1 - l_discount)) AS sum_disc_price, "
+        "SUM(l_extendedprice * (1 - l_discount) * (1 + l_tax)) AS sum_charge, "
+        "AVG(l_quantity) AS avg_qty, AVG(l_extendedprice) AS avg_price, "
+        "AVG(l_discount) AS avg_disc, COUNT(*) AS cnt_order "
+        "FROM sr_benchmark.tpch.lineitem "
+        "WHERE l_shipdate <= DATE '1998-09-02' "
+        "GROUP BY l_returnflag, l_linestatus "
+        "ORDER BY l_returnflag, l_linestatus")
+    elapsed = int((time.monotonic() - t0) * 1000)
+    return {"columns": out["columns"], "rows": out["rows"],
+            "meta": {"elapsed_ms": elapsed,
+                     "summary": f"TPC-H Q1 over the generated lineitem "
+                                f"finished in {elapsed} ms"}}
+
+
+def _action_lake_merge(_body):
+    """The lake-write page's action: one MERGE INTO against the Iceberg
+    table SR created — upserts the demo key (id=2) with a fresh revenue
+    and inserts a new rotating key, so every click is visible both in the
+    rows and in the $snapshots commit log. This is the same statement the
+    page's SQL block teaches; SR drives the whole commit."""
+    import random
+    new_id = int(time.time()) % 100000
+    rev = round(random.uniform(20, 600), 2)
+    t0 = time.monotonic()
+    _query(
+        "MERGE INTO lakekeeper_local.public.sr_lake_write_demo t "
+        "USING (SELECT 2 AS id, 'BR' AS country, "
+        f"{round(random.uniform(300, 900), 2)} AS revenue "
+        f"UNION ALL SELECT {new_id}, 'DE', {rev}) s ON t.id = s.id "
+        "WHEN MATCHED THEN UPDATE SET revenue = s.revenue "
+        "WHEN NOT MATCHED THEN INSERT (id, country, revenue) "
+        "VALUES (s.id, s.country, s.revenue)")
+    elapsed = int((time.monotonic() - t0) * 1000)
+    rows = _query(
+        "SELECT id, country, revenue FROM lakekeeper_local.public."
+        "sr_lake_write_demo ORDER BY id")
+    snaps = _query(
+        "SELECT COUNT(*) FROM lakekeeper_local.public."
+        "sr_lake_write_demo$snapshots")
+    return {"columns": rows["columns"], "rows": rows["rows"],
+            "meta": {"elapsed_ms": elapsed, "new_id": new_id,
+                     "snapshots": snaps["rows"][0][0],
+                     "summary": f"MERGE committed in {elapsed} ms — upserted "
+                                f"id 2, inserted id {new_id} (revenue {rev}); "
+                                f"the table now has "
+                                f"{snaps['rows'][0][0]} snapshots"}}
+
+
+def _action_uc_append(_body):
+    """One append into the Databricks-side scratch table — the bounded,
+    user-driven version of the UC INSERT path (verified 2026-11-15 on 4.1.7
+    and again on 4.2.1). One row per click: id = epoch seconds, so repeats
+    never collide and every click is a visible, external write the user
+    chose to make. UPDATE/MERGE can't run on this catalog (the v2/v3
+    pincer — see the page's SQL block)."""
+    uid = int(time.time())
+    ts = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+    t0 = time.monotonic()
+    _query("INSERT INTO databricks_uc.sr_poc_vented_test2.iceberg_write_test "
+           f"VALUES ({uid}, 'SR 4.2.1 append at {ts}')")
+    elapsed = int((time.monotonic() - t0) * 1000)
+    read = _query("SELECT id, val FROM databricks_uc.sr_poc_vented_test2."
+                  "iceberg_write_test ORDER BY id DESC LIMIT 5")
+    return {"columns": read["columns"], "rows": read["rows"],
+            "meta": {"elapsed_ms": elapsed, "appended_id": uid,
+                     "summary": f"row {uid} committed to the Databricks table "
+                                f"in {elapsed} ms — the same catalog the "
+                                "read pages use; verify from the Databricks "
+                                "side anytime (DESCRIBE HISTORY)"}}
+
+
 ACTIONS = {
     "stream-load": _action_stream_load,
     "delete-via-load": _action_delete_via_load,
@@ -1185,12 +1314,17 @@ ACTIONS = {
     "explain-refresh": _action_explain_refresh,
     "udf-probe": _action_udf_probe,
     "adjudicate-now": _action_adjudicate_now,
+    "bench-query": _action_bench_query,
+    "lake-merge": _action_lake_merge,
+    "uc-append": _action_uc_append,
 }
 
 ENDPOINTS = {
     "health": (15, _build_health),
     "overview": (15, _build_overview),
     "ai/verdicts": (10, _build_ai_verdicts),
+    "benchmark/overview": (600, _build_benchmark_overview),
+    "lake-write/state": (10, _build_lake_write_state),
     "funnel/serving": (60, _build_funnel_serving),
     "funnel/cached-vs-live": (60, _build_cached_vs_live),
     "funnel/agg-vs-direct": (30, _build_agg_vs_direct),

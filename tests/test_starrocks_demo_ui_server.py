@@ -321,6 +321,110 @@ class TestActionSafety:
         assert q["team"]["options"] == ["payments", "fraud", "none"]
         assert q["urgency"]["levels"] == ["routine", "today", "immediate"]
 
+    def test_benchmark_overview_counts_the_generated_tables(self, monkeypatch):
+        # six COUNT(*) queries over the generated TPC-H tables + the Q1-shape
+        # aggregation; counts land in meta for the size chart
+        calls = []
+
+        def fake_query(sql, **k):
+            calls.append(sql)
+            if "GROUP BY l_returnflag" in sql:
+                return {"columns": ["l_returnflag", "cnt", "revenue"],
+                        "rows": [["A", 1, "2.0"]]}
+            return {"columns": ["c"], "rows": [(777,)]}
+
+        monkeypatch.setattr(server, "_query", fake_query)
+        out = server._build_benchmark_overview()
+        counts = [s for s in calls if s.startswith("SELECT COUNT(*)")]
+        assert len(counts) == 6
+        assert all("sr_benchmark.tpch." in s for s in counts)
+        assert out["meta"]["counts"]["lineitem"] == 777
+        assert out["meta"]["counts"]["supplier"] == 777
+
+    def test_bench_query_is_tpc_h_q1_verbatim(self, monkeypatch):
+        # the full nine-aggregate Q1 with the ship-date filter, timed
+        sqls = []
+        monkeypatch.setattr(server, "_query",
+                            lambda sql, **k: sqls.append(sql)
+                            or {"columns": ["l_returnflag"], "rows": [["A"]]})
+        out = server._action_bench_query({})
+        assert len(sqls) == 1
+        sql = sqls[0]
+        assert sql.count("SUM(") == 4 and sql.count("AVG(") == 3
+        assert "l_shipdate <= DATE '1998-09-02'" in sql
+        assert "GROUP BY l_returnflag, l_linestatus" in sql
+        assert out["meta"]["summary"].endswith("ms")
+
+    def test_lake_write_state_reads_rows_and_commit_log(self, monkeypatch):
+        sqls = []
+        monkeypatch.setattr(server, "_query",
+                            lambda sql, **k: sqls.append(sql)
+                            or {"columns": ["x"], "rows": [(1,)]})
+        server._build_lake_write_state()
+        assert any("$snapshots" in s for s in sqls), \
+            "the commit log (4.2's metadata table) is the page's proof"
+        assert any("lakekeeper_local.public.sr_lake_write_demo" in s
+                   for s in sqls)
+
+    def test_lake_merge_upserts_and_inserts(self, monkeypatch):
+        # the action's MERGE has both branches: a fixed upsert key and a
+        # rotating insert key; the receipt reports the new snapshot count
+        sqls = []
+
+        def fake_query(sql, **k):
+            sqls.append(sql)
+            if "MERGE INTO" in sql:
+                return {"columns": [], "rows": []}
+            if "$snapshots" in sql:
+                return {"columns": ["n"], "rows": [(9,)]}
+            return {"columns": ["id", "country", "revenue"],
+                    "rows": [(2, "BR", 500.0)]}
+
+        monkeypatch.setattr(server, "_query", fake_query)
+        out = server._action_lake_merge({})
+        merge = next(s for s in sqls if "MERGE INTO" in s)
+        assert "WHEN MATCHED THEN UPDATE" in merge
+        assert "WHEN NOT MATCHED THEN INSERT" in merge
+        assert "lakekeeper_local.public.sr_lake_write_demo" in merge
+        assert out["meta"]["snapshots"] == 9
+        assert "upserted id 2" in out["meta"]["summary"]
+
+    def test_uc_append_is_one_bounded_insert(self, monkeypatch):
+        # the Databricks action: exactly ONE INSERT per click against the
+        # scratch table, epoch-keyed so repeats never collide, then a read
+        sqls = []
+
+        def fake_query(sql, **k):
+            sqls.append(sql)
+            if sql.startswith("INSERT"):
+                return {"columns": [], "rows": []}
+            return {"columns": ["id", "val"],
+                    "rows": [(123, "SR 4.2.1 append")]}
+
+        monkeypatch.setattr(server, "_query", fake_query)
+        out = server._action_uc_append({})
+        inserts = [s for s in sqls if s.startswith("INSERT")]
+        assert len(inserts) == 1, "one external write per click, no more"
+        assert "databricks_uc.sr_poc_vented_test2.iceberg_write_test" \
+            in inserts[0]
+        assert out["meta"]["appended_id"] == int(out["meta"]["appended_id"])
+        assert "DESCRIBE HISTORY" in out["meta"]["summary"]
+
+    def test_lake_write_state_degrades_databricks_per_card(self, monkeypatch):
+        # the UC read is read-only and per-card: VPN down degrades the
+        # Databricks card, not the whole lakekeeper page
+        def fake_query(sql, **k):
+            if "databricks_uc" in sql:
+                raise Exception("(2003, Can't connect)")
+            if "$snapshots" in sql:
+                return {"columns": ["op"], "rows": [("append",)]}
+            return {"columns": ["id"], "rows": [(1,)]}
+
+        monkeypatch.setattr(server, "_query", fake_query)
+        out = server._build_lake_write_state()
+        assert out["rows"], "lakekeeper rows still served"
+        assert out["meta"]["databricks"]["error"], "UC failure named per card"
+
     def test_explain_refresh_returns_the_plan(self, monkeypatch):
         # EXPLAIN REFRESH returns the whole plan as ONE row with embedded
         # newlines — the action must join rows, not cap by row count

@@ -442,6 +442,36 @@ const FEATURE_ORDER = [
    poll:10,
    actions:[{kind:"adjudicate-now", label:"Adjudicate the next purchase now",
              cap:"The newest unseen purchase → ai_risk → sr_purchase_risk_raw — exactly the INSERT the task runs, once, with timing"}]},
+  {id:"benchmark-catalog", title:"The benchmark catalog — TPC-H out of thin air",
+   superset:null,
+   doc:"https://docs.starrocks.io/docs/release_notes/release-4.2/",
+   sub:"Real analytics over data that doesn't exist — the engine measured, not the pipeline",
+   blurb:[
+     "SR 4.2 ships a built-in catalog that GENERATES benchmark data at query time: point any TPC-H, TPC-DS or SSB query at ⟦C:sr_benchmark⟧ and the engine materializes the schema — 6,001,215 lineitem rows at scale 1 — straight from a data generator, every query. No loading, no storage, no data engineering.",
+     "That makes it the honest way to measure the ENGINE rather than the pipeline: every number on this page is computed over freshly generated rows. The classic TPC-H Q1 shape — filter, discount arithmetic, group, aggregate — runs in under a second over six million rows; the full nine-aggregate Q1 runs in about 0.9s (the button runs it, timed).",
+     "The catalog's scale property decides the size (recreate it with 'scale'='10' for 60M rows and watch the same queries stretch). Everything else in this tour runs on data the stack ingests; this page runs on data the ENGINE writes for you."],
+   vs:{with:"A performance baseline with zero setup: the whole TPC-H/TPC-DS/SSB corpus queryable on demand, so engine changes are measurable in seconds — not after a data-loading project.",
+       without:"Benchmarking means materializing datasets first: storage, load pipelines, refresh runs — or trusting someone else's numbers."},
+   sql:"-- THE CATALOG: 'type'='benchmark' — built in, generates data at query\n-- time. 'scale' is TPC-H scale factor 1 (6,001,215 lineitem rows).\n-- Persisted in starrocks/init_catalog.sh so fresh stacks get it.\nCREATE EXTERNAL CATALOG sr_benchmark\nPROPERTIES('type'='benchmark', 'scale'='1')\n\n-- THE GENERATED SIZES (the size chart above, one query per bar):\nSELECT COUNT(*) FROM sr_benchmark.tpch.lineitem    -- 6,001,215\nSELECT COUNT(*) FROM sr_benchmark.tpch.orders      -- 1,500,000\nSELECT COUNT(*) FROM sr_benchmark.tpch.customer    --   150,000\nSELECT COUNT(*) FROM sr_benchmark.tpch.part        --   200,000\nSELECT COUNT(*) FROM sr_benchmark.tpch.partsupp    --   800,000\nSELECT COUNT(*) FROM sr_benchmark.tpch.supplier    --    10,000\n\n-- THE AGGREGATION (the revenue chart above): the Q1 shape — discount\n-- arithmetic, group, aggregate — over all six million rows:\nSELECT l_returnflag, COUNT(*) AS cnt,\n  SUM(l_extendedprice * (1 - l_discount)) AS revenue\nFROM sr_benchmark.tpch.lineitem\nGROUP BY l_returnflag ORDER BY l_returnflag\n\n-- THE BUTTON: full TPC-H Q1, verbatim — nine aggregates, timed live:\nSELECT l_returnflag, l_linestatus,\n  SUM(l_quantity) AS sum_qty,\n  SUM(l_extendedprice) AS sum_base_price,\n  SUM(l_extendedprice * (1 - l_discount)) AS sum_disc_price,\n  SUM(l_extendedprice * (1 - l_discount) * (1 + l_tax)) AS sum_charge,\n  AVG(l_quantity) AS avg_qty, AVG(l_extendedprice) AS avg_price,\n  AVG(l_discount) AS avg_disc, COUNT(*) AS cnt_order\nFROM sr_benchmark.tpch.lineitem\nWHERE l_shipdate <= DATE '1998-09-02'\nGROUP BY l_returnflag, l_linestatus\nORDER BY l_returnflag, l_linestatus",
+   poll:0,
+   actions:[{kind:"bench-query", label:"Run TPC-H Q1 now",
+             cap:"The full nine-aggregate Q1, verbatim, over six million generated rows — timed"}]},
+  {id:"lake-write", title:"StarRocks writes the lake — UPDATE and MERGE INTO on Iceberg",
+   superset:null,
+   doc:"https://docs.starrocks.io/docs/release_notes/release-4.2/",
+   sub:"The lake story completed: reads four ways, and now upsert-grade writes",
+   blurb:[
+     "Pages 18–19 read the lake four ways; SR 4.2 completes the story on the WRITE side: ⟦T:sr_lake_write_demo⟧ is an Iceberg table StarRocks CREATED itself (CREATE TABLE through the Lakekeeper REST catalog — no Databricks, no Spark), and 4.2's UPDATE and MERGE INTO now run against it: sub-second, copy-on-write, no sink, no orchestrator.",
+     "The catalog matrix we probed live is the lesson. INSERT works everywhere. UPDATE/MERGE need Iceberg V2 (SR refuses v3: 'UPDATE is only supported for Iceberg V2 tables') AND a commit endpoint that accepts delete files — UC's vending endpoint rejects them below v3 ('Iceberg delete files are not supported with format version < 3'), an empty intersection on that path; Lakekeeper takes them on v2, so the DML runs here. (Databricks-side verification of the UC scratch INSERT still works — reads instant through the same catalog.)",
+     "The proof below is the lake's own commit log — ⟦T:$snapshots⟧, one of 4.2's new Iceberg metadata tables, queryable from SQL: 'append' snapshots for the INSERT, 'overwrite' for every UPDATE/MERGE (copy-on-write rewrites the touched files). Press the button: each click MERGEs one upsert and one new key — both the rows and the snapshot count move."],
+   vs:{with:"Upsert-grade lake writes from the serving engine itself: a MERGE INTO is one statement, committed to the lake's own transaction log, readable back through the same catalog — and the commit history is a queryable table.",
+       without:"Lake upserts need a separate writer — Spark or a sink connector with its own queue — and the commit log lives in whatever tool wrote the files."},
+   sql:"-- THE TABLE: created BY StarRocks through the Lakekeeper REST catalog\n-- (the local OSS Iceberg REST — MinIO storage, no Databricks involved):\nCREATE TABLE lakekeeper_local.public.sr_lake_write_demo\n  (id BIGINT, country STRING, revenue DOUBLE)\n\n-- THE DML BATTERY (timed live: INSERT 0.61s, UPDATE 0.16s, MERGE 0.16s):\nINSERT INTO lakekeeper_local.public.sr_lake_write_demo VALUES\n  (1, 'GR', 100.5), (2, 'BR', 250.0), (3, 'US', 80.25)\n\nUPDATE lakekeeper_local.public.sr_lake_write_demo\nSET revenue = 999.0 WHERE id = 2\n\nMERGE INTO lakekeeper_local.public.sr_lake_write_demo t\nUSING (SELECT 2 AS id, 'BR' AS country, 555.5 AS revenue\n       UNION ALL SELECT 4, 'DE', 42.0) s\nON t.id = s.id\nWHEN MATCHED THEN UPDATE SET revenue = s.revenue\nWHEN NOT MATCHED THEN INSERT (id, country, revenue) VALUES (s.id, s.country, s.revenue)\n\n-- THE COMMIT LOG (the table below): SR 4.2's Iceberg metadata tables —\n-- $snapshots here, plus $properties/$entries. 'append' = the INSERT;\n-- 'overwrite' = copy-on-write UPDATE/MERGE commits:\nSELECT committed_at, operation, summary\nFROM lakekeeper_local.public.sr_lake_write_demo$snapshots\nORDER BY committed_at DESC LIMIT 8\n\n-- THE READ (both charts above read this):\nSELECT id, country, revenue\nFROM lakekeeper_local.public.sr_lake_write_demo ORDER BY id\n\n-- THE DATABRICKS APPEND (the second button — one row per click, your\n-- call each time): INSERT works on the UC vended catalog on BOTH v2 and\n-- v3 tables — verified 2026-11-15 (4.1.7) and again on 4.2.1 (4.9s incl.\n-- commit). This is the RW-free-history pattern: SR appends, the lake\n-- commits, and the row is readable back through the same catalog:\nINSERT INTO databricks_uc.sr_poc_vented_test2.iceberg_write_test\nVALUES (<epoch-id>, 'SR 4.2.1 append at <utc-ts>')\n\n-- THE CATALOG MATRIX (probed live 2026-12-25):\n--   INSERT  -> works on every Iceberg REST catalog here (UC vend, Lakekeeper)\n--   UPDATE/MERGE -> SR wants V2; UC vending wants v3 (delete files rejected\n--   below v3); Lakekeeper takes v2 delete files -> the DML runs here.\n--   The UC scratch INSERT probe: databricks_uc.sr_poc_vented_test2.\n--   iceberg_write_test (verified again on 4.2.1, 4.9s incl. commit).",
+   poll:10,
+   actions:[{kind:"lake-merge", label:"MERGE a batch into the lake",
+             cap:"One MERGE: upsert the demo key + insert a fresh one — the rows and the $snapshots commit count both move"},
+            {kind:"uc-append", label:"Append one row to Databricks",
+             cap:"One row per click into the company's UC scratch table (~5s commit) — an external write you choose to make; UPDATE/MERGE can't run there (v2/v3 pincer)"}]},
   {id:"rw-required", title:"The following pages need RisingWave",
    sub:"Section gate — everything before this page runs entirely inside StarRocks",
    blurb:[
@@ -766,16 +796,30 @@ function globalObjRegistry(){
 // `wallet_transactions` from matching inside `wallet_transactions_log`.
 function markObjUses(html, reg){
   if (!reg.size) return html;
+  // ONE position-aware pass, longest key wins: per-entry passes nested
+  // markers when a catalog name (lakekeeper_local, C) is the schema prefix
+  // of a created table (lakekeeper_local.public.x, T) \u2014 the short key
+  // re-wrapped inside the long key's marker and corrupted it (seen live on
+  // the lake-write page). A combined alternation consumes the longest form
+  // in one match; the callback then picks the longest matching key.
+  const esc = s => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const alts = [...reg.entries()].map(([name, code]) => {
+    const i = name.lastIndexOf(".");
+    const pre = i < 0 ? "" : esc(name.slice(0, i + 1));
+    const base = esc(i < 0 ? name : name.slice(i + 1));
+    return {name, code, src: "(?:" + pre + ")?" + base};
+  });
+  const big = new RegExp("\\b(" + alts.map(a => a.src).join("|") + ")\\b", "g");
   return html.split(/(\u27e6[TVLCGKFZ]:[^\u27e7]*\u27e7)/).map(part =>
     part.charAt(0) === "\u27e6" ? part
-      : [...reg.entries()].reduce((acc, [name, code]) => {
-          const i = name.lastIndexOf(".");
-          const pre = i < 0 ? "" : name.slice(0, i + 1).replace(/\./g, "\\.");
-          const base = (i < 0 ? name : name.slice(i + 1)).replace(/\./g, "\\.");
-          return acc.replace(
-            new RegExp("\\b(?:" + pre + ")?" + base + "\\b", "g"),
-            m => "\u27e8" + code + ":" + m + "\u27e9");
-        }, part)
+      : part.replace(big, m => {
+          let best = null;
+          for (const a of alts) {
+            if ((m === a.name || m.endsWith(a.name))
+                && (!best || a.name.length > best.name.length)) best = a;
+          }
+          return "\u27e8" + (best ? best.code : "T") + ":" + m + "\u27e9";
+        })
   ).join("");
 }
 
@@ -924,6 +968,9 @@ const BUSY_MESSAGES = {
   "rewrite-explain": "Running EXPLAIN on both sessions…",
   "explain-refresh": "Planning the refresh — EXPLAIN touches no data…",
   "udf-probe": "Calling ai_risk — the CN's Python worker → adapter → gateway, one round trip…",
+  "bench-query": "Running TPC-H Q1 over six million generated rows…",
+  "lake-merge": "MERGEing into the Iceberg table — one commit, copy-on-write…",
+  "uc-append": "Committing one row to the Databricks lake (~5s)…",
   "adjudicate-now": "Scoring the newest unseen purchase through the UDF…",
 };
 
@@ -1682,6 +1729,97 @@ RENDERERS["llm-adjudication"] = function(gen){
   paintActionRow(actWrap, FE("llm-adjudication").actions);
 };
 
+RENDERERS["benchmark-catalog"] = function(gen){
+  stage.innerHTML = "";
+  blurbCard(stage, FE("benchmark-catalog").blurb, FE("benchmark-catalog").vs);
+  const chips = el("div"); stage.appendChild(chips);
+  const div = chartCard(stage, "Generated table sizes — rows materialized per query", true);
+  const div2 = chartCard(stage, "Q1 shape — revenue by returnflag (all 6M rows)", true);
+  const tbl = el("div"); stage.appendChild(tbl);
+  const actWrap = el("div"); stage.appendChild(actWrap);
+  sqlDetails(stage, FE("benchmark-catalog").sql);
+  get("/api/benchmark/overview").then(p => {
+    if (gen !== routeGen) return;
+    if (chartError(div, p)) return;
+    const counts = p.meta.counts || {};
+    const order = ["lineitem", "orders", "partsupp", "part", "customer", "supplier"];
+    mount(div, {
+      xAxis: Object.assign(baseChart().xAxis, {type: "category", data: order}),
+      yAxis: Object.assign(baseChart().yAxis, {type: "value"}),
+      series: [{name: "rows", type: "bar", barMaxWidth: 30,
+                data: order.map(t => counts[t] || 0),
+                itemStyle: {color: order.map(t => t === "lineitem" ? C.amber : C.dim)}}],
+    });
+    mount(div2, {
+      xAxis: Object.assign(baseChart().xAxis, {type: "category",
+        data: p.rows.map(r => "return " + r[0])}),
+      yAxis: Object.assign(baseChart().yAxis, {type: "value"}),
+      series: [{name: "revenue", type: "bar", barMaxWidth: 34,
+                data: p.rows.map(r => Math.round(Number(r[2]) / 1e9)),
+                itemStyle: {color: "#7ee787"}}],
+    });
+    chips.innerHTML = "";
+    kpi(chips, [
+      ["Generated lineitem rows", (counts.lineitem || 0).toLocaleString("en-US")],
+      ["Aggregation time", `${(p.meta.elapsed_s || 0).toFixed(1)}s (first load)`],
+      ["Storage used", "0 bytes — generated per query"],
+      ["Catalog scale", "TPC-H SF1 ('scale'='1')"],
+    ]);
+    tableCard(tbl, "Q1 shape — counts and revenue by returnflag", p, 5);
+  });
+  paintActionRow(actWrap, FE("benchmark-catalog").actions);
+};
+
+RENDERERS["lake-write"] = function(gen){
+  stage.innerHTML = "";
+  blurbCard(stage, FE("lake-write").blurb, FE("lake-write").vs);
+  const chips = el("div"); stage.appendChild(chips);
+  const div = chartCard(stage, "The lake table's rows — written by StarRocks", true);
+  const tbl = el("div"); stage.appendChild(tbl);
+  const tbl2 = el("div"); stage.appendChild(tbl2);
+  const actWrap = el("div"); stage.appendChild(actWrap);
+  sqlDetails(stage, FE("lake-write").sql);
+  get("/api/lake-write/state").then(p => {
+    if (gen !== routeGen) return;
+    if (chartError(div, p)) return;
+    const rows = p.rows;
+    mount(div, {
+      xAxis: Object.assign(baseChart().xAxis, {type: "category",
+        data: rows.map(r => `#${r[0]} ${r[1]}`)}),
+      yAxis: Object.assign(baseChart().yAxis, {type: "value"}),
+      series: [{name: "revenue", type: "bar", barMaxWidth: 26,
+                data: rows.map(r => Number(r[2])),
+                itemStyle: {color: rows.map(r => r[0] === 2 ? C.amber : "#7ee787")}}],
+    });
+    chips.innerHTML = "";
+    const snaps = (p.meta.snapshots || {}).rows || [];
+    kpi(chips, [
+      ["Rows in the lake", rows.length],
+      ["Snapshots (commits)", snaps.length
+        ? snaps[0][0] : (p.meta.snapshots || {}).rows || "—"],
+      // the catalog matrix — the page's one-glance answer to "where can
+      // SR write?"; values are the live-probed facts, not decorations
+      ["INSERT → Databricks", "✓ 4.9s (v2 + v3)"],
+      ["INSERT → Lakekeeper", "✓ 0.6s"],
+      ["UPDATE/MERGE → Databricks", "✗ v2/v3 pincer"],
+      ["UPDATE/MERGE → Lakekeeper", "✓ 0.16s"],
+    ]);
+    tableCard(tbl, "The lake's commit log — $snapshots (newest first)",
+              p.meta.snapshots, 8);
+    // the Databricks scratch table: the UC append path, visible read-only;
+    // its rows only change when someone clicks the append action
+    tbl2.innerHTML = "";
+    const db = p.meta.databricks || {};
+    if (db.error) {
+      tbl2.appendChild(el("div", "err", db.error));
+    } else if (db.rows && db.rows.length) {
+      tableCard(tbl2, "The Databricks scratch table — SR's UC appends, read back through the same catalog",
+                {columns: db.columns, rows: db.rows}, 5);
+    }
+  });
+  paintActionRow(actWrap, FE("lake-write").actions);
+};
+
 RENDERERS["rw-required"] = function(gen){
   stage.innerHTML = "";
   blurbCard(stage, FE("rw-required").blurb);
@@ -1854,6 +1992,44 @@ const LINEAGE = {
       "Risk distribution — scored purchases by band": ["sr_purchase_risk"],
       "Routing — which team the model chose": ["sr_purchase_risk"],
       "Latest verdicts (newest first)": ["sr_purchase_risk"]} },
+
+  "benchmark-catalog": { nodes: [
+      {id:"sr_benchmark", label:"sr_benchmark", type:"C", sub:"built-in catalog (type='benchmark', scale=1) — GENERATES TPC-H/TPC-DS/SSB at query time; zero storage", ly:0},
+      {id:"lineitem", label:"tpch.lineitem", type:"T", sub:"6,001,215 rows materialized per query by the generator", ly:1},
+      {id:"orders_bench", label:"tpch.orders", type:"T", sub:"1,500,000 generated rows", ly:1},
+    ], edges: [["sr_benchmark","lineitem"], ["sr_benchmark","orders_bench"]],
+    surfaces: {
+      "Generated table sizes — rows materialized per query":"lineitem",
+      "Q1 shape — revenue by returnflag (all 6M rows)":"lineitem",
+      "Q1 shape — counts and revenue by returnflag":"lineitem"},
+    readMatch: {
+      "Generated table sizes — rows materialized per query": ["lineitem"],
+      "Q1 shape — revenue by returnflag (all 6M rows)": ["lineitem"],
+      "Q1 shape — counts and revenue by returnflag": ["lineitem"]} },
+
+  "lake-write": { nodes: [
+      {id:"lakekeeper", label:"lakekeeper_local", type:"C", sub:"local OSS Iceberg REST catalog — MinIO storage, accepts v2 delete files", ly:0},
+      {id:"sr_lake_write_demo", label:"sr_lake_write_demo", type:"T", sub:"Iceberg table CREATED by StarRocks; INSERT/UPDATE/MERGE all committed by SR", ly:1},
+      {id:"lake_merge", label:"MERGE a batch", type:"X", match:["MERGE INTO"], sub:"the page's action — upsert + insert in one statement; SR drives the whole commit", ly:2},
+      {id:"snapshots", label:"$snapshots", type:"T", sub:"4.2's Iceberg metadata table — the lake's commit log, queryable from SQL (append vs overwrite)", ly:2},
+      {id:"databricks_uc_lw", label:"databricks_uc", type:"C", sub:"the company lake's REST catalog — INSERT-only from SR (v2/v3 pincer blocks UPDATE/MERGE)", ly:0},
+      {id:"iceberg_write_test", label:"iceberg_write_test", type:"T", sub:"the UC scratch table — SR's appends land here; read back through the same catalog", ly:1},
+      {id:"uc_append", label:"Append one row to Databricks", type:"X", match:["INSERT INTO databricks_uc"], sub:"one row per click, user-driven — the bounded form of the UC INSERT path", ly:1},
+    ], edges: [
+      ["lakekeeper","sr_lake_write_demo"],
+      ["lake_merge","sr_lake_write_demo"],
+      ["sr_lake_write_demo","snapshots"],
+      ["databricks_uc_lw","iceberg_write_test"],
+      ["uc_append","iceberg_write_test"],
+    ],
+    surfaces: {
+      "The lake table's rows — written by StarRocks":"sr_lake_write_demo",
+      "The lake's commit log — $snapshots (newest first)":"snapshots",
+      "The Databricks scratch table — SR's UC appends, read back through the same catalog":"iceberg_write_test"},
+    readMatch: {
+      "The lake table's rows — written by StarRocks": ["sr_lake_write_demo"],
+      "The lake's commit log — $snapshots (newest first)": ["snapshots"],
+      "The Databricks scratch table — SR's UC appends, read back through the same catalog": ["iceberg_write_test"]} },
 
 
   "delete-via-load": { nodes: [
