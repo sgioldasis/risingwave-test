@@ -725,7 +725,7 @@ def _next_label(prefix):
     return f"{prefix}_{int(time.time() * 1000)}{next(_LABEL_SEQ)}"
 
 
-def _stream_load(table, label, payload, columns_header):
+def _stream_load(table, label, payload, columns_header, extra_headers=""):
     """POST a JSON batch to the FE's HTTP endpoint.
 
     The curl runs INSIDE the superset container: the FE requires the
@@ -737,6 +737,7 @@ def _stream_load(table, label, payload, columns_header):
         "-H 'Expect: 100-continue' "
         f"-H 'label: {label}' "
         f"-H 'columns: {columns_header}' "
+        f"{extra_headers}"
         "-H 'format: json' "
         "-H 'strip_outer_array: true' "
         "-T - "
@@ -785,13 +786,77 @@ def _action_stream_load(_body):
     receipt1 = _stream_load("stream_load_demo", label, batch, header)
     # Exactly-once proof: the identical POST + label is rejected server-side.
     receipt2 = _stream_load("stream_load_demo", label, batch, header)
+    # THE REJECTION LEDGER (SR 4.2's rejected-record capture): the third
+    # load carries one UNRECOVERABLE row (missing the NOT NULL label) among
+    # good ones — with a non-zero max_filter_ratio the load SUCCEEDS while
+    # the bad row is FILTERED, and with enable_rejected_record_sync on the
+    # CN + log_rejected_record_num=-1, SR keeps the rejected row in
+    # _statistics_.rejected_records. NOTE the capture flushes lazily (seen
+    # live: the row surfaced seconds-to-tens-of-seconds later) — the page's
+    # ledger table may lag one refresh behind this action.
+    rej_label = label + "-rej"
+    rej_rows = [{"label": rej_label, "item_id": f"SKU-{i:03d}",
+                 "qty": random.randint(1, 15),
+                 "price": round(random.uniform(0.5, 300), 2)}
+                for i in range(1, 5)]
+    rej_rows.append({"item_id": f"SKU-{n_items + 1:03d}",
+                     "qty": random.randint(1, 15),
+                     "price": round(random.uniform(0.5, 300), 2)})
+    receipt3 = _stream_load(
+        "stream_load_demo", rej_label, json.dumps(rej_rows), header,
+        extra_headers=("-H 'max_filter_ratio: 0.2' "
+                       "-H 'log_rejected_record_num: -1' "))
+    # FLEXIBLE PARTIAL UPDATE (SR 4.2's new loading mode): the fourth load
+    # re-sends ONE existing key with a single column changed. The payload's
+    # label column points at the main batch's key; the LOAD's own label
+    # header must be fresh — a reused label is rejected as Already Exists.
+    # partial_update_mode=flexible_row merges the supplied columns into the
+    # stored row WITHOUT reading it first (the older row mode reads+rewrites
+    # the whole row); untouched columns (price, loaded_at) survive. Requires
+    # enable_flexible_partial_update on the FE AND the CN (persisted in
+    # starrocks/fe-entrypoint.sh + cn-entrypoint.sh).
+    pu_qty = random.randint(16, 40)
+    pu_rows = [{"label": label, "item_id": rows[0]["item_id"],
+                "qty": pu_qty}]
+    receipt4 = _stream_load(
+        "stream_load_demo", label + "-pu", json.dumps(pu_rows),
+        "label, item_id, qty",
+        extra_headers=("-H 'partial_update_mode: flexible_row' "
+                       "-H 'partial_update: true' "))
     # no row payload: the page's own "latest landed rows" table refreshes
     # after the action — two near-identical tables read as a bug (user review)
     return {"columns": [], "rows": [],
             "meta": {"label": label, "receipt_first": receipt1,
-                     "receipt_retry": receipt2,
+                     "receipt_retry": receipt2, "receipt_reject": receipt3,
+                     "receipt_partial": receipt4,
+                     "rej_label": rej_label,
+                     "pu_key": f"{label} / {rows[0]['item_id']}",
+                     "pu_qty": pu_qty,
                      "summary": f"{n_items} rows landed under "
-                                f"{label}; the table below is the live state"}}
+                                f"{label}; the third load carried one bad row "
+                                f"({rej_label}) for the rejection ledger; the "
+                                f"fourth re-sent {rows[0]['item_id']} with "
+                                f"only qty={pu_qty} — price and loaded_at "
+                                "kept their first-write values"}}
+
+
+def _build_load_rejections():
+    """The rejection ledger (SR 4.2, demo addition 2026-12-25): the rows
+    SR FILTERED during loads, kept in the _statistics_ system table with
+    the raw record and the reason. Capture requires
+    enable_rejected_record_sync=true on the CN (persisted in
+    starrocks/cn-entrypoint.sh) and a non-zero max_filter_ratio +
+    log_rejected_record_num on the load. The sync is LAZY — a freshly
+    rejected row can surface a beat later, on the next refresh."""
+    return _demo_table_rows(
+        "rejected_records",
+        "SELECT load_label, load_type, error_message, raw_record, created_at "
+        "FROM _statistics_.rejected_records "
+        "WHERE target_database = 'sr_local_db' "
+        "AND target_table = 'stream_load_demo' "
+        "ORDER BY created_at DESC LIMIT 10",
+        "Empty until an action click fires the malformed load — and the "
+        "capture syncs lazily, so the newest row may need one more ↻.")
 
 
 def _action_delete_via_load(_body):
@@ -985,12 +1050,29 @@ def _action_rewrite_explain(body):
             "meta": out}
 
 
+def _action_explain_refresh(body):
+    """EXPLAIN REFRESH (SR 4.2): the plan the refresh job WOULD run,
+    without running it. For the unified MV that means the PCT partition
+    selection and the predicates pushed into the Iceberg scan — visible
+    before committing to a 13-117s rebuild. EXPLAIN REFRESH returns the
+    whole plan as ONE row with embedded newlines, so this joins rows and
+    hands the full text to the UI (it renders pre-wrapped)."""
+    mv = (body or {}).get("mv")
+    if mv not in REFRESHABLE_MVS:
+        raise ValueError(f"mv must be one of {list(REFRESHABLE_MVS)}")
+    plan = _query(f"EXPLAIN REFRESH MATERIALIZED VIEW sr_local_db.{mv}")
+    plan_text = "\n".join(str(r[0]) for r in plan["rows"])
+    return {"columns": [], "rows": [],
+            "meta": {"mv": mv, "plan_head": plan_text}}
+
+
 ACTIONS = {
     "stream-load": _action_stream_load,
     "delete-via-load": _action_delete_via_load,
     "seed-history": _action_seed_history,
     "refresh-mv": _action_refresh_mv,
     "rewrite-explain": _action_rewrite_explain,
+    "explain-refresh": _action_explain_refresh,
 }
 
 ENDPOINTS = {
@@ -1010,6 +1092,7 @@ ENDPOINTS = {
     "unique-key": (15, _build_unique_key),
     "workload-groups": (30, _build_workload_groups),
     "demo/stream-load-rows": (10, _build_stream_load_rows),
+    "demo/load-rejections": (10, _build_load_rejections),
     "demo/delete-rows": (10, _build_delete_rows),
     "demo/delete-history": (5, _build_delete_history),
 }

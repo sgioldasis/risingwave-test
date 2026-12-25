@@ -105,8 +105,14 @@ class TestSqlShapes:
     def test_federated_sql_mentions_both_catalogs(self):
         # The page-1 statement is a view, so the federation lives in the
         # view itself; what the test pins is that the REWRITE statement —
-        # the one place the UI runs raw cross-catalog SQL — names both.
-        assert "databricks_uc." in server.SQL_REWRITE_ROLLUP
+        # the one place the UI runs raw cross-catalog SQL — names the lake
+        # side. The catalog itself follows the deployment's lake_read_catalog
+        # flip (.env, resolved at server import — a full-suite run imports
+        # orchestration.definitions first, which loads .env, so hardcoding
+        # the databricks_uc default failed whenever the demo ran on the
+        # share): either KNOWN lake face counts, garbage does not.
+        assert ("databricks_uc." in server.SQL_REWRITE_ROLLUP
+                or "databricks_share." in server.SQL_REWRITE_ROLLUP)
         assert "funnel_summary_historical" in server.SQL_REWRITE_ROLLUP
 
     def test_distincts_uses_sketch_functions(self, fake_sr):
@@ -236,6 +242,29 @@ class TestActionSafety:
         with pytest.raises(ValueError, match="query must be one of"):
             server._action_rewrite_explain({"query": "everything"})
 
+    def test_explain_refresh_rejects_unlisted_mv(self):
+        with pytest.raises(ValueError, match="mv must be one of"):
+            server._action_explain_refresh({"mv": "mv_wallet_type_rollup"})
+
+    def test_explain_refresh_returns_the_plan(self, monkeypatch):
+        # EXPLAIN REFRESH returns the whole plan as ONE row with embedded
+        # newlines — the action must join rows, not cap by row count
+        plans = []
+
+        def fake_query(sql, rewrite_off=False, read_timeout=None):
+            plans.append(sql)
+            return {"columns": ["Explain String"], "took_ms": 1,
+                    "rows": [("PLAN FRAGMENT 0\n OUTPUT EXPRS:x\n"
+                              "RefreshMode: PCT",)]}
+
+        monkeypatch.setattr(server, "_query", fake_query)
+        out = server._action_explain_refresh(
+            {"mv": "mv_unified_funnel_summary"})
+        assert plans == ["EXPLAIN REFRESH MATERIALIZED VIEW "
+                         "sr_local_db.mv_unified_funnel_summary"]
+        assert "RefreshMode: PCT" in out["meta"]["plan_head"]
+        assert out["meta"]["mv"] == "mv_unified_funnel_summary"
+
     def test_refresh_mv_allowlist_contents(self):
         # only the two long-rebuild MVs the pages offer buttons for
         assert set(server.REFRESHABLE_MVS) == {
@@ -251,18 +280,56 @@ class TestActionSafety:
     def test_stream_load_action_reposts_the_same_label(self, monkeypatch):
         loads = []
         monkeypatch.setattr(server, "_stream_load",
-                            lambda *a: loads.append(a) or {"Status": "Success"})
+                            lambda *a, **k: loads.append((a, k))
+                            or {"Status": "Success"})
         queries = []
         monkeypatch.setattr(server, "_query",
                             lambda sql, **k: queries.append(sql)
                             or {"columns": ["label"], "rows": []})
-        server._action_stream_load({})
-        assert len(loads) == 2
+        out = server._action_stream_load({})
+        assert len(loads) == 4
         # identical label + payload both times — that's the exactly-once demo
-        assert loads[0][1] == loads[1][1]
-        header = loads[0][3]
+        assert loads[0][0][1] == loads[1][0][1]
+        header = loads[0][0][3]
         assert "loaded_at=now()" in header
-        assert "stream_load_demo" == loads[0][0]
+        assert "stream_load_demo" == loads[0][0][0]
+        # the THIRD load is the rejection-ledger demo (SR 4.2): one row
+        # missing the NOT NULL label among good ones, non-zero
+        # max_filter_ratio, log_rejected_record_num=-1
+        a3, k3 = loads[2]
+        assert a3[1].endswith("-rej")
+        batch = json.loads(a3[2])
+        assert len(batch) == 5
+        assert sum(1 for r in batch if "label" not in r) == 1
+        assert "max_filter_ratio: 0.2" in k3["extra_headers"]
+        assert "log_rejected_record_num: -1" in k3["extra_headers"]
+        # the FOURTH load is the flexible partial update (SR 4.2): a fresh
+        # LOAD label (a reused one is rejected as Already Exists), an
+        # explicit columns list with the keys, both mode headers, and the
+        # payload's label column pointing at the main batch's key
+        a4, k4 = loads[3]
+        assert a4[1] == loads[0][0][1] + "-pu"
+        assert a4[3] == "label, item_id, qty"
+        assert "partial_update_mode: flexible_row" in k4["extra_headers"]
+        assert "partial_update: true" in k4["extra_headers"]
+        pu_batch = json.loads(a4[2])
+        assert len(pu_batch) == 1
+        first = json.loads(loads[0][0][2])[0]
+        assert pu_batch[0]["label"] == first["label"]
+        assert pu_batch[0]["item_id"] == first["item_id"]
+        assert "price" not in pu_batch[0] and "loaded_at" not in pu_batch[0]
+        assert out["meta"]["receipt_partial"] == {"Status": "Success"}
+
+    def test_load_rejections_reads_the_ledger(self, fake_sr):
+        set_result(fake_sr, "rejected_records", ["load_label"], [])
+        server._build_load_rejections()
+        import inspect
+        src = inspect.getsource(server._build_load_rejections)
+        assert "_statistics_.rejected_records" in src
+        assert "stream_load_demo" in src
+        assert "ORDER BY created_at DESC" in src
+        # the lazily-syncing capture is called out so the page can say so
+        assert "LAZY" in src or "lazy" in src
 
     def test_delete_action_never_truncates(self, monkeypatch):
         monkeypatch.setattr(server, "_stream_load",

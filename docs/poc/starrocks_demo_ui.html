@@ -296,13 +296,15 @@ const FEATURE_ORDER = [
    blurb:[
      "Not every source speaks SQL. StarRocks ingests over plain HTTP: a microservice or a nightly file drop POSTs a JSON array to the FE's /_stream_load endpoint — no database driver, no DB credentials in the client, no SQL session. A columns header can even compute values in flight (loaded_at=now()). Press the button: each click lands a fresh randomized batch, and the table below is the live state.",
      "The label IS the exactly-once contract: the FE records it per transaction, so a client that lost its response can retry blindly — the identical POST is rejected with 'Label Already Exists' instead of double-loading.",
+     "And SR 4.2's rejection ledger: each click's THIRD load carries one unrecoverable row (a missing NOT NULL label) among good ones — with a non-zero max_filter_ratio the load still SUCCEEDS while the bad row is filtered, and SR keeps it in _statistics_.rejected_records with the raw record and the reason. Data quality you can read, not a silent drop.",
+     "And the fourth load is SR 4.2's flexible partial update: it re-sends ONE existing key with a single column (qty) — partial_update_mode=flexible_row merges the supplied columns into the stored row WITHOUT reading it first, so price and loaded_at keep their first-write values. Watch the re-sent SKU in the table below: new qty, everything else untouched.",
      "The button runs the curl INSIDE the superset container: the FE requires the Expect: 100-continue handshake, which hangs through Docker's host port-forward."],
-   vs:{with:"Ingestion clients need zero database machinery — and the engine guarantees exactly-once per label, so retries are always safe.",
-       without:"Every ingestion client holds DB credentials and implements its own idempotency (dedup tables, transaction guards) to survive retries."},
-   sql:"-- THE TABLE MODEL: PRIMARY KEY (label, item_id) — each (batch, item) is\n-- one row: a re-landed key REPLACES instead of duplicating. The batch\n-- label is the first line of defense — a replayed POST is rejected at\n-- the FE and never even reaches the table\nCREATE TABLE stream_load_demo (label VARCHAR(64), item_id VARCHAR(32),\n  qty INT, price DECIMAL(38,9), loaded_at DATETIME)\nPRIMARY KEY (label, item_id) DISTRIBUTED BY HASH(item_id)\n\n-- THE INGESTION: plain HTTP — the client needs no database driver,\n-- no SQL session, no DB credentials. A microservice or a nightly file\n-- drop POSTs a JSON array straight at the FE; the columns header even\n-- COMPUTES values in flight (loaded_at=now() stamps arrival engine-side).\n-- THE EXACTLY-ONCE PROOF: the FE records every label per transaction —\n-- a client that lost its response can retry BLINDLY; the identical POST\n-- is rejected with \"Label Already Exists\" instead of double-loading.\n-- Press the button: the page fires a batch, then re-POSTs the same\n-- label so you can read the rejection live.\n\nPOST /api/sr_local_db/stream_load_demo/_stream_load\n  -H 'Expect: 100-continue'      -- the FE requires this handshake\n  -H 'label: <idempotent-label>' -- the exactly-once contract\n  -H 'columns: label, item_id, qty, price, loaded_at=now()'\n\n-- THE READ: the \"Latest landed rows\" table:\nSELECT label, item_id, qty, price, loaded_at\nFROM sr_local_db.stream_load_demo ORDER BY loaded_at DESC, item_id LIMIT 10",
+   vs:{with:"Ingestion clients need zero database machinery — the engine guarantees exactly-once per label, and even the rows it refuses are kept, explained, and queryable.",
+       without:"Every ingestion client holds DB credentials and implements its own idempotency — and rejected rows vanish into a client-side log nobody audits."},
+   sql:"-- THE TABLE MODEL: PRIMARY KEY (label, item_id) — each (batch, item) is\n-- one row: a re-landed key REPLACES instead of duplicating. The batch\n-- label is the first line of defense — a replayed POST is rejected at\n-- the FE and never even reaches the table\nCREATE TABLE stream_load_demo (label VARCHAR(64), item_id VARCHAR(32),\n  qty INT, price DECIMAL(38,9), loaded_at DATETIME)\nPRIMARY KEY (label, item_id) DISTRIBUTED BY HASH(item_id)\n\n-- THE INGESTION: plain HTTP — the client needs no database driver,\n-- no SQL session, no DB credentials. A microservice or a nightly file\n-- drop POSTs a JSON array straight at the FE; the columns header even\n-- COMPUTES values in flight (loaded_at=now() stamps arrival engine-side).\n-- THE EXACTLY-ONCE PROOF: the FE records every label per transaction —\n-- a client that lost its response can retry BLINDLY; the identical POST\n-- is rejected with \"Label Already Exists\" instead of double-loading.\n-- Press the button: the page fires a batch, then re-POSTs the same\n-- label so you can read the rejection live.\n\nPOST /api/sr_local_db/stream_load_demo/_stream_load\n  -H 'Expect: 100-continue'      -- the FE requires this handshake\n  -H 'label: <idempotent-label>' -- the exactly-once contract\n  -H 'columns: label, item_id, qty, price, loaded_at=now()'\n\n-- THE REJECTION LEDGER (SR 4.2): the CN keeps every FILTERED row when\n-- enable_rejected_record_sync = true (set in cn.conf) and the load opts\n-- in with a non-zero max_filter_ratio + log_rejected_record_num. Each\n-- click's third load carries one unrecoverable row (a missing NOT NULL\n-- label) among good ones — the load SUCCEEDS, the bad row is kept:\nPOST /api/sr_local_db/stream_load_demo/_stream_load\n  -H 'label: <label>-rej'\n  -H 'max_filter_ratio: 0.2'\n  -H 'log_rejected_record_num: -1'\n\n-- FLEXIBLE PARTIAL UPDATE (SR 4.2): the fourth load re-sends ONE existing\n-- key with ONLY the changed column. The mode merges supplied columns into\n-- the stored row without reading it first (the older row mode reads+rewrites\n-- the whole row) — untouched columns keep their values. Three headers make\n-- it work: an explicit columns list INCLUDING the keys, partial_update,\n-- and the new mode. NOTE the LOAD's label must be fresh (a reused label is\n-- rejected as Already Exists); the ROW's label column points at the\n-- existing key. Requires enable_flexible_partial_update = true on the FE\n-- (fe.conf) AND the CN (cn.conf) — persisted in starrocks/*-entrypoint.sh.\nPOST /api/sr_local_db/stream_load_demo/_stream_load\n  -H 'label: <label>-pu'          -- fresh LOAD label (dedup contract)\n  -H 'columns: label, item_id, qty'\n  -H 'partial_update_mode: flexible_row'\n  -H 'partial_update: true'\n[{\"label\":\"<main-label>\", \"item_id\":\"SKU-001\", \"qty\":23}]\n-- the re-sent SKU keeps its original price + loaded_at; only qty moved\n\n-- THE LEDGER: what SR kept when it said no — the raw record and why.\n-- NOTE the sync is LAZY: a freshly rejected row can surface a beat later.\nSELECT load_label, load_type, error_message, raw_record, created_at\nFROM _statistics_.rejected_records\nWHERE target_database = 'sr_local_db' AND target_table = 'stream_load_demo'\nORDER BY created_at DESC LIMIT 10",
    poll:0,
    actions:[{kind:"stream-load", label:"Stream Load a batch",
-             cap:"Landed rows + the exactly-once receipt (retrying the same label returns 'Label Already Exists')"}]},
+             cap:"Landed rows + the exactly-once receipt + the rejection-ledger load (its bad row may surface a beat later) + a flexible partial update (4.2)"}]},
   {id:"delete-via-load", title:"Delete-via-load — CDC corrections as data",
    superset:null,
    doc:"https://docs.starrocks.io/docs/loading/Load_to_Primary_Key_tables/",
@@ -436,13 +438,16 @@ const FEATURE_ORDER = [
    blurb:[
      "Dashboards die with their data platform — unless the serving layer holds its own checkpoint. This page shows StarRocks' answer: an asynchronous materialized view, a query whose RESULT the engine stores physically and refreshes on demand (REFRESH MANUAL here). It is built over the lake's Iceberg table, so the history lands INSIDE StarRocks' own storage; the serving view then UNIONs that stored copy with a direct query-time window covering everything newer than the copy's freshest window.",
      "The cutoff `window_start > MAX(mv.window_start)` is what prevents double-counting: the stored MV owns history, the direct branch owns only the tail. No object in this query touches RisingWave at all — the snapshot branch reads the lake's Iceberg table through the catalog, the tail branch reads the Routine-Load tables StarRocks ingests from Kafka itself. Stop RisingWave, or any other service, and this page still serves — once the RW-dependent setup pass that creates these views has run once (which is why this page sits behind the gate above). An SR-only start — RisingWave never launched — is the one state it can't serve from yet: ⏯️ resume RisingWave builds the views, and from then on RW can stop freely.",
-     "Refresh is manual on purpose: the full rebuild takes 13-117s (it re-reads the Iceberg table), so it's a Dagster-warmed artifact, not a per-query cost. Refresh it yourself with the button — expect it to take up to two minutes."],
+     "Refresh is manual on purpose: the full rebuild takes 13-117s (it re-reads the Iceberg table), so it's a Dagster-warmed artifact, not a per-query cost. Refresh it yourself with the button — expect it to take up to two minutes — and with EXPLAIN REFRESH (SR 4.2) you can see the plan that job would run — which partitions PCT (partition change tracking) selects, which predicates it pushes into the Iceberg scan — before you commit."],
    vs:{with:"The engine STORES the MV's result and refreshes it as a controlled 13-117s job — history survives any upstream outage, and nothing in the query path depends on another live system.", without:"Without a stored checkpoint, every dashboard load re-reads the lake's history — or you hand-build snapshotting into Postgres and re-point the dashboard."},
-   sql:"-- THE CHECKPOINT: a MANUAL-refresh MV — its result is physically STORED\n-- in StarRocks' own storage, refreshed as a controlled job (13-117s: it\n-- re-reads the Iceberg table — a Dagster-warmed artifact, not a per-query\n-- cost)\nCREATE MATERIALIZED VIEW mv_unified_funnel_summary REFRESH MANUAL AS\nWITH cold_deduplicated AS (\n  SELECT window_start, MAX(window_end) AS window_end, country,\n         MAX(viewers) AS viewers, MAX(carters) AS carters,\n         MAX(purchasers) AS purchasers\n  FROM databricks_uc.sr_poc_vented_test2.funnel_summary_historical\n  WHERE window_start < DATE_SUB(CURRENT_TIMESTAMP(), INTERVAL 3 MINUTE)\n  GROUP BY window_start, country\n)\nSELECT window_start, window_end, country, viewers, carters, purchasers,\n  ROUND(CAST(carters AS DOUBLE) / NULLIF(viewers, 0), 2) AS view_to_cart_rate,\n  ROUND(CAST(purchasers AS DOUBLE) / NULLIF(carters, 0), 2) AS cart_to_buy_rate\nFROM cold_deduplicated\nUNION ALL\nSELECT window_start, window_end, country, viewers, carters, purchasers,\n       view_to_cart_rate, cart_to_buy_rate\nFROM sr_local_db.hot_funnel_summary\nWHERE window_start >= DATE_SUB(CURRENT_TIMESTAMP(), INTERVAL 3 MINUTE)\n\n-- THE SERVING VIEW: stored history UNION the live tail. The cutoff\n-- window_start > MAX(mv.window_start) prevents double-counting: the\n-- stored MV owns history; the direct branch owns only the tail.\n-- RW-free by construction: no object in this view touches RisingWave —\n-- stop it and this page serves unchanged\nSELECT DATE(window_start) AS day, SUM(viewers) AS viewers,\n  SUM(carters) AS carters, SUM(purchasers) AS purchasers\nFROM sr_local_db.dashboard_funnel_serving_cached_direct\nGROUP BY day ORDER BY day DESC LIMIT 30\n\n-- THE KPI CHIPS above the chart, verbatim — where the two branches meet:\nSELECT MAX(window_start) FROM sr_local_db.mv_unified_funnel_summary\n\nSELECT MAX(window_start) FROM sr_local_db.funnel_summary_direct\n\n-- (the \"MV last refresh\" chips read the MV's state row from\n-- information_schema.materialized_views)",
+   sql:"-- THE CHECKPOINT: a MANUAL-refresh MV — its result is physically STORED\n-- in StarRocks' own storage, refreshed as a controlled job (13-117s: it\n-- re-reads the Iceberg table — a Dagster-warmed artifact, not a per-query\n-- cost)\nCREATE MATERIALIZED VIEW mv_unified_funnel_summary REFRESH MANUAL AS\nWITH cold_deduplicated AS (\n  SELECT window_start, MAX(window_end) AS window_end, country,\n         MAX(viewers) AS viewers, MAX(carters) AS carters,\n         MAX(purchasers) AS purchasers\n  FROM databricks_uc.sr_poc_vented_test2.funnel_summary_historical\n  WHERE window_start < DATE_SUB(CURRENT_TIMESTAMP(), INTERVAL 3 MINUTE)\n  GROUP BY window_start, country\n)\nSELECT window_start, window_end, country, viewers, carters, purchasers,\n  ROUND(CAST(carters AS DOUBLE) / NULLIF(viewers, 0), 2) AS view_to_cart_rate,\n  ROUND(CAST(purchasers AS DOUBLE) / NULLIF(carters, 0), 2) AS cart_to_buy_rate\nFROM cold_deduplicated\nUNION ALL\nSELECT window_start, window_end, country, viewers, carters, purchasers,\n       view_to_cart_rate, cart_to_buy_rate\nFROM sr_local_db.hot_funnel_summary\nWHERE window_start >= DATE_SUB(CURRENT_TIMESTAMP(), INTERVAL 3 MINUTE)\n\n-- THE SERVING VIEW: stored history UNION the live tail. The cutoff\n-- window_start > MAX(mv.window_start) prevents double-counting: the\n-- stored MV owns history; the direct branch owns only the tail.\n-- RW-free by construction: no object in this view touches RisingWave —\n-- stop it and this page serves unchanged\nSELECT DATE(window_start) AS day, SUM(viewers) AS viewers,\n  SUM(carters) AS carters, SUM(purchasers) AS purchasers\nFROM sr_local_db.dashboard_funnel_serving_cached_direct\nGROUP BY day ORDER BY day DESC LIMIT 30\n\n-- THE KPI CHIPS above the chart, verbatim — where the two branches meet:\nSELECT MAX(window_start) FROM sr_local_db.mv_unified_funnel_summary\n\nSELECT MAX(window_start) FROM sr_local_db.funnel_summary_direct\n\n-- (the \"MV last refresh\" chips read the MV's state row from\n-- information_schema.materialized_views)\n\n-- EXPLAIN REFRESH (SR 4.2): the plan the refresh job WOULD run — which\n-- partitions PCT selects, which predicates it pushes into the Iceberg\n-- scan, the RefreshMode at the foot of the plan — without waiting\n-- 13-117s. Try it on an up-to-date MV too: the plan says what changed.\nEXPLAIN REFRESH MATERIALIZED VIEW sr_local_db.mv_unified_funnel_summary",
    poll:30,
    actions:[{kind:"refresh-mv", mv:"mv_unified_funnel_summary",
              label:"Force-refresh the unified MV",
-             cap:"REFRESH … WITH SYNC MODE — can take 13-117s"}]},
+             cap:"REFRESH … WITH SYNC MODE — can take 13-117s"},
+            {kind:"explain-refresh", mv:"mv_unified_funnel_summary",
+             label:"Explain the refresh plan",
+             cap:"EXPLAIN REFRESH (4.2) — what the 13-117s job would read, without running it"}]},
 ];
 FEATURE_ORDER[0].superset = null;
 // renderers resolve their own entry BY ID — reordering the array can
@@ -883,11 +888,12 @@ RENDERERS[""] = function(gen){
 };
 
 const BUSY_MESSAGES = {
-  "stream-load": "POSTing the batch inside the superset container, then re-POSTing the same label — a couple of seconds of silence is normal…",
+  "stream-load": "POSTing the batch inside the superset container — then the same-label retry, the malformed load and the flexible partial update — a few seconds of silence is normal…",
   "delete-via-load": "POSTing three loads (upsert, correction, tombstone)…",
   "seed-history": "Producing ~1.7k synthetic events to Redpanda…",
   "refresh-mv": "REFRESH … WITH SYNC MODE running — the unified MV can take 13-117s…",
   "rewrite-explain": "Running EXPLAIN on both sessions…",
+  "explain-refresh": "Planning the refresh — EXPLAIN touches no data…",
 };
 
 function renderActionResult(container, r, kind){
@@ -903,10 +909,12 @@ function renderActionResult(container, r, kind){
     container.appendChild(d);
   });
   if (r.meta.receipt_first) {
-    ["receipt_first", "receipt_retry"].forEach((k, i) => {
+    ["receipt_first", "receipt_retry", "receipt_partial"].forEach((k, i) => {
       const rc = r.meta[k];
+      if (!rc) return;
       const d = el("div", "receipt");
-      d.innerHTML = `<b>${i === 0 ? "first POST" : "same label again"}</b> → Status: <b>${rc.Status || "?"}</b>` +
+      d.innerHTML = `<b>${["first POST", "same label again",
+                           "flexible partial update"][i]}</b> → Status: <b>${rc.Status || "?"}</b>` +
         (rc.NumberLoadedRows !== undefined ? ` | rows: ${rc.NumberLoadedRows}` : "") +
         (rc.Message && rc.Status !== "Success" ? ` | ${String(rc.Message).slice(0, 120)}` : "");
       container.appendChild(d);
@@ -936,6 +944,13 @@ function renderActionResult(container, r, kind){
       d.innerHTML = `<b>${label}</b> — ${r.meta[side].elapsed_ms} ms<br><code style="font-size:11px;white-space:pre-wrap">${(r.meta[side].plan_head || "").replace(/</g, "&lt;")}</code>`;
       container.appendChild(d);
     });
+  }
+  // explain-refresh (SR 4.2): the plan arrives as one pre-wrapped block —
+  // the PCT tail (RefreshMode, pushed predicates) is the payoff, so no cap
+  if (r.meta && r.meta.plan_head && !r.meta.on) {
+    const d = el("div", "receipt");
+    d.innerHTML = `<b>refresh plan — ${r.meta.mv || ""}</b> (EXPLAIN REFRESH)<br><code style="font-size:11px;white-space:pre-wrap">${(r.meta.plan_head || "").replace(/</g, "&lt;")}</code>`;
+    container.appendChild(d);
   }
 }
 
@@ -1424,6 +1439,7 @@ RENDERERS["stream-load"] = function(gen){
   blurbCard(stage, FE("stream-load").blurb, FE("stream-load").vs);
   const actWrap = el("div"); stage.appendChild(actWrap);
   const tbl = el("div"); stage.appendChild(tbl);
+  const rej = el("div"); stage.appendChild(rej);
   sqlDetails(stage, FE("stream-load").sql);
   let lastLabel = null;
   const refreshRows = (attempts = 3, force = false) =>
@@ -1440,6 +1456,13 @@ RENDERERS["stream-load"] = function(gen){
         !p.rows.some(r => r[0] === lastLabel)) {
       setTimeout(() => refreshRows(attempts - 1), 1200);
     }
+  });
+  // the rejection ledger (SR 4.2): what SR KEPT when it said no — the raw
+  // record and the reason, queryable like any table
+  get("/api/demo/load-rejections").then(p => {
+    if (gen !== routeGen) return;
+    rej.innerHTML = "";
+    tableCard(rej, "The rejection ledger — what SR kept when it said no", p, 10);
   });
   refreshRows();
   paintActionRow(actWrap, FE("stream-load").actions.map(
@@ -1672,8 +1695,10 @@ const LINEAGE = {
   "stream-load": { nodes: [
       {id:"sl_post", label:"Stream Load — HTTP POST /_stream_load", type:"X", match:["/_stream_load"], sub:"curl INSIDE the superset container (the Expect: 100-continue handshake hangs through Docker's host port-forward); the label makes it exactly-once", ly:0},
       {id:"stream_load_demo", label:"stream_load_demo", type:"T", sub:"target table — re-POSTing the identical label returns Label Already Exists", ly:1},
-    ], edges: [["sl_post","stream_load_demo"]],
-    surfaces: {"Latest landed rows":"stream_load_demo"} },
+      {id:"rejected_records", label:"_statistics_.rejected_records", type:"T", sub:"SR 4.2's ledger: every FILTERED row kept with its raw record and the reason (lazy sync)", ly:2},
+    ], edges: [["sl_post","stream_load_demo"], ["sl_post","rejected_records","filtered rows"]],
+    surfaces: {"Latest landed rows":"stream_load_demo",
+      "The rejection ledger — what SR kept when it said no":"rejected_records"} },
 
   "delete-via-load": { nodes: [
       {id:"dl_post", label:"Stream Load POSTs with __op", type:"X", match:["__op"], sub:"__op=0 upserts/corrects, __op=1 tombstones — CDC rides in the rows, no SQL session", ly:0},

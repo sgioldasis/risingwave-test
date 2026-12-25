@@ -22,7 +22,7 @@ refetch (the header shows whether a payload came from the server's TTL cache).
 | 1 | Ingest-maintained aggregates | Real-time Kafka ingestion (Routine Load — the consumer the database runs) + AGGREGATE KEY maintained at ingest vs query-time windows — same math, opposite cost profile, 5s Routine Load floor | funnel-dashboard |
 | 2 | Upsert semantics (PRIMARY KEY vs DUPLICATE KEY) | PRIMARY KEY turns events into current state: same topic, two SR table models (DUPLICATE log keeps every event; PK collapses re-sent keys); partial-update status writer; both writers pure StarRocks | wallet-upsert-demo |
 | 3 | UNIQUE KEY + SUBMIT TASK | The third table model, right after PK/DUPLICATE: whole-row REPLACE upserts on a 1-minute schedule, vs its AGGREGATE twin | starrocks-serving-features |
-| 4 | Stream Load (HTTP ingestion) | Plain-HTTP POST with an idempotent label — exactly-once by construction; each click lands a fresh randomized batch | — |
+| 4 | Stream Load (HTTP ingestion) | Plain-HTTP POST with an idempotent label — exactly-once by construction; each click lands a fresh randomized batch + one malformed row that SR filters and KEEPS in `_statistics_.rejected_records` (SR 4.2's rejection ledger; the capture syncs lazily — one ↻ if the newest row lags) + one flexible partial update (SR 4.2: one key, one column — `partial_update_mode=flexible_row` merges without reading the row, so price/loaded_at keep their first-write values) | — |
 | 5 | Delete-via-load (CDC as data) | Upserts, `__op=0` corrections and `__op=1` tombstones ride in the rows — no SQL session; the destroyed row renders as a struck-through ghost + ledger | — |
 | 6 | Synchronous rollup MV | Engine-maintained aggregation with NO REFRESH statement; COUNT(*) is rejected in sync MVs | wallet-upsert-demo |
 | 7 | Query rewrite (rollup) | Identical SQL, two sessions; ON trails OFF by 0-2 min (1-min ASYNC tick + 20-46s force rebuild) — the design, not a bug | query-rewrite-demo |
@@ -49,9 +49,14 @@ The two ingestion demo pages (4, 5) carry the live actions:
 
 - **Stream Load a batch** — HTTP POST straight to the FE's `/_stream_load`
   (run inside the `superset` container: the FE's `Expect: 100-continue`
-  handshake hangs through Docker's host port-forward). The landed rows carry
-  a server-computed `loaded_at=now()`; retrying the identical label returns
-  `Label Already Exists` — the exactly-once receipt.
+  handshake hangs through Docker's host port-forward). One click fires four
+  loads: a fresh randomized batch (server-computed `loaded_at=now()`); the
+  identical re-POST that returns `Label Already Exists` — the exactly-once
+  receipt; a malformed load whose rejected row lands in the ledger; and a
+  **flexible partial update** (SR 4.2) re-sending one key with only `qty` —
+  the row's price and `loaded_at` keep their first-write values. Requires
+  `enable_flexible_partial_update = true` on the FE and CN (persisted in
+  `starrocks/fe-entrypoint.sh` + `cn-entrypoint.sh`).
 - **Fire a CDC tombstone** — upserts 3 rows, corrects one (`__op=0`, whole-row
   replace), tombstones another (`__op=1`, the row vanishes). `__op` is
   reversed from intuition: 0 upserts, 1 deletes. Never TRUNCATEs; the CLI
@@ -60,7 +65,10 @@ The two ingestion demo pages (4, 5) carry the live actions:
 Pages 16 and 7 also expose **REFRESH MATERIALIZED VIEW … WITH SYNC MODE**
 (allowlisted to two MVs; the unified MV takes 13-117s — the button disables
 and reports elapsed) and **EXPLAIN both sessions** (shows `MaterializedView:`
-substitution ON vs the raw `IcebergScanNode` OFF).
+substitution ON vs the raw `IcebergScanNode` OFF). Page 16 pairs the refresh
+button with **EXPLAIN REFRESH** (SR 4.2): the plan the 13-117s job *would*
+run — the PCT partition selection, the predicates pushed into the Iceberg
+scan, the `RefreshMode` footer — returned before you commit to running it.
 
 ## Lineage — the 🧬 on every chart/table
 
@@ -126,7 +134,7 @@ the block, it renders).
 
 - `scripts/starrocks_demo_ui_server.py` — stdlib HTTP server (no framework):
   HTML + vendored JS, `/api/*` JSON via pymysql (env overrides
-  `STARROCKS_HOST/PORT/USER`), TTL caches (successes only), four allowlisted
+  `STARROCKS_HOST/PORT/USER`), TTL caches (successes only), six allowlisted
   actions.
 - `docs/poc/starrocks_demo_ui.html` — the whole SPA (hash router, 17 views,
   ECharts builders, SQL coloring passes). Dependencies vendored to
