@@ -137,6 +137,12 @@ the block, it renders).
 
 ## Files
 
+- `starrocks/apply_sr_ai_demo.sh` — idempotent applier called by the demo
+  start script after the setup job, so a from-scratch start (wiped volumes)
+  recreates the SR AI twin (UDF + verdict table/view + the 10s task) and the
+  lake-write demo table automatically. Nothing is manually applied anymore;
+  the sentinel backfill stays manual-only (it exists solely for mid-stream
+  adoption, and a fresh stack needs none).
 - `scripts/starrocks_demo_ui_server.py` — stdlib HTTP server (no framework):
   HTML + vendored JS, `/api/*` JSON via pymysql (env overrides
   `STARROCKS_HOST/PORT/USER`), TTL caches (successes only), six allowlisted

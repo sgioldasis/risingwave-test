@@ -467,6 +467,27 @@ else
 fi
 fi
 
+# === SR AI twin + lake-write demo objects (apply_sr_ai_demo.sh) ===
+# Runs on BOTH paths — the SR twin is SR-native. Idempotent (check-first
+# guards: UDF via SHOW FUNCTIONS, task via the registry, tables via
+# IF NOT EXISTS / SHOW TABLES), so re-clicks are no-ops. Needs
+# purchases_direct (the setup job above created it); a fresh stack needs
+# NO sentinel backfill — the task scores purchases live from birth.
+# Non-fatal: a failure costs pages 14-15 and the dashboard's SR toggle
+# (they degrade with messages), never the rest of the demo.
+log "=== Creating the SR AI twin + lake-write demo objects ==="
+for i in 1 2 3; do
+    bash starrocks/apply_sr_ai_demo.sh && break
+    echo "   attempt $i failed — retrying in 5s" >&2
+    sleep 5
+done
+if docker exec starrocks-cn mysql --connect-timeout 5 -h starrocks -P9030 -uroot sr_local_db -N \
+    -e "SELECT COUNT(*) FROM sr_purchase_risk" >/dev/null 2>&1; then
+    log "✅ SR AI twin live (demo UI pages 14-15; dashboard AI Risk tab → 🪨 StarRocks — task)."
+else
+    echo "⚠️  SR AI twin not verified — pages 14-15 will show errors" >&2
+fi
+
 log "=== Starting producers (background, logs in /tmp) ==="
 if [ -n "$PRODUCER_RUNNING" ]; then
     log "✅ Funnel producer already running (pid $(echo "$PRODUCER_RUNNING" | head -1))."
