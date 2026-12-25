@@ -279,6 +279,14 @@ def _classify_error(exc):
                                     or "name or service not known" in lowered):
         return ("Databricks UC catalog unreachable — is the VPN on? The "
                 "Databricks-cold branch of this view needs it.")
+    if ("python exception" in lowered or "flight_server.py" in lowered
+            or "pyworker" in lowered):
+        # the SR Python UDF worker surfaced an in-UDF failure — in practice
+        # the adapter (:8011) the UDF calls was unreachable (seen live when
+        # the adapter's supervisor was stopped)
+        return ("The Python UDF failed inside the CN's worker — almost always "
+                "the System One adapter (:8011) it calls being down. Start it "
+                "with bin/4_run_ai_adapter.sh and retry.")
     if ("unknown table" in lowered or "unknown view" in lowered
             or "5502" in lowered):
         # seen live 2026-12-20: pages visited during the post-restart window,
@@ -1066,6 +1074,108 @@ def _action_explain_refresh(body):
             "meta": {"mv": mv, "plan_head": plan_text}}
 
 
+# The typed question set — byte-identical to RisingWave's ai_risk questions
+# (sql/ai_decide_demo.sql) and to the SUBMIT TASK's constant in
+# sql/ai_risk_sr_demo.sql: one contract, two engines.
+SR_AI_QUESTIONS = (
+    '{"high_risk": {"type": "noul", "instructions": "Does this purchase look '
+    'like bot or fraud activity? Consider whether the amount is unusual (very '
+    'high or suspiciously round like 99.00/100.00) for an e-commerce funnel '
+    'event."}, "team": {"type": "choice", "instructions": "Which team should '
+    'review this purchase?", "options": ["payments", "fraud", "none"]}, '
+    '"urgency": {"type": "score", "instructions": "How urgently should this '
+    'purchase be reviewed?", "levels": ["routine", "today", "immediate"]}}'
+)
+
+
+def _action_udf_probe(_body):
+    """Call the ai_risk Python UDF directly — the Python-UDF page's live
+    proof. Pure mechanism probe: a fixed synthetic state, NO writes, the
+    raw verdict JSON plus the worker round-trip time. This is the same
+    function the next page's task drives; here it runs bare so the page
+    can show the UDF contract (state + questions -> schema-valid answers)
+    and its latency."""
+    t0 = time.monotonic()
+    out = _query(
+        "SELECT sr_local_db.ai_risk("
+        "CAST(json_object('user_id', 1, 'amount', 999.0, "
+        "'minute_of_day', 30) AS STRING), "
+        f"'{SR_AI_QUESTIONS}')")
+    elapsed = int((time.monotonic() - t0) * 1000)
+    verdict = str(out["rows"][0][0]) if out["rows"] else ""
+    return {"columns": [], "rows": [],
+            "meta": {"verdict": verdict, "elapsed_ms": elapsed,
+                     "summary": f"ai_risk answered in {elapsed} ms — the CN "
+                                "spawned its Python worker, the worker called "
+                                "the adapter, the adapter called the gateway "
+                                "and the schema-valid answers came back as a "
+                                "queryable value"}}
+
+
+def _action_adjudicate_now(_body):
+    """What the SUBMIT TASK does, once, on demand: the newest purchase the
+    verdict table has not seen goes through ai_risk NOW and lands in
+    sr_purchase_risk_raw (the PK table upserts, so a re-run re-scores the
+    same key in place). If every purchase is already adjudicated, the
+    newest one is re-scored for the demo."""
+    unseen = _query(
+        "SELECT p.user_id, p.event_time, p.amount "
+        "FROM sr_local_db.purchases_direct p "
+        "LEFT JOIN sr_local_db.sr_purchase_risk_raw r "
+        "       ON p.user_id = r.user_id AND p.event_time = r.event_time "
+        "WHERE r.user_id IS NULL ORDER BY p.event_time DESC LIMIT 1")
+    if unseen["rows"]:
+        uid, ets, amt = unseen["rows"][0]
+        reused = False
+    else:
+        newest = _query("SELECT user_id, event_time, amount "
+                        "FROM sr_local_db.purchases_direct "
+                        "ORDER BY event_time DESC LIMIT 1")
+        uid, ets, amt = newest["rows"][0]
+        reused = True
+    # _query renders DATETIME as 'YYYY-MM-DD HH:MM:SS.f' (space-separated
+    # isoformat) — already a valid SQL literal, and the minute-of-day
+    # context the RW state carries parses straight out of it
+    ets_sql = ets
+    minute_of_day = int(ets[11:13]) * 60 + int(ets[14:16])
+    t0 = time.monotonic()
+    _query(
+        "INSERT INTO sr_local_db.sr_purchase_risk_raw "
+        f"SELECT {int(uid)}, '{ets_sql}', {float(amt)}, "
+        "sr_local_db.ai_risk("
+        f"json_object('user_id', {int(uid)}, 'amount', {float(amt)}, "
+        f"'minute_of_day', {minute_of_day}), "
+        f"'{SR_AI_QUESTIONS}'), now()")
+    elapsed = int((time.monotonic() - t0) * 1000)
+    read = _query(
+        "SELECT user_id, amount, team, high_risk, urgency, decided_at "
+        f"FROM sr_local_db.sr_purchase_risk "
+        f"WHERE user_id = {int(uid)} AND event_time = '{ets_sql}'")
+    return {"columns": read["columns"], "rows": read["rows"],
+            "meta": {"elapsed_ms": elapsed, "reused": reused,
+                     "verdict": _query(
+                         "SELECT verdict FROM sr_local_db.sr_purchase_risk_raw "
+                         f"WHERE user_id = {int(uid)} "
+                         f"AND event_time = '{ets_sql}'")["rows"][0][0],
+                     "summary": (f"purchase #{uid} (${float(amt):.2f}) "
+                                 f"adjudicated in {elapsed} ms"
+                                 + (" — every purchase was already scored, "
+                                    "so the newest one was re-scored in place"
+                                    " (the PK table upserts)"
+                                    if reused else ""))}}
+
+
+def _build_ai_verdicts():
+    """The SR AI twin's verdict stream (sql/ai_risk_sr_demo.sql): every
+    purchase the SUBMIT TASK has scored, with the verdict unpacked into the
+    same three columns the dashboard's RW tab renders. The view excludes
+    the sentinel backfill rows, so this is adjudicated purchases only."""
+    return _query(
+        "SELECT user_id, amount, team, high_risk, urgency, event_time, "
+        "decided_at FROM sr_local_db.sr_purchase_risk "
+        "ORDER BY event_time DESC LIMIT 200")
+
+
 ACTIONS = {
     "stream-load": _action_stream_load,
     "delete-via-load": _action_delete_via_load,
@@ -1073,11 +1183,14 @@ ACTIONS = {
     "refresh-mv": _action_refresh_mv,
     "rewrite-explain": _action_rewrite_explain,
     "explain-refresh": _action_explain_refresh,
+    "udf-probe": _action_udf_probe,
+    "adjudicate-now": _action_adjudicate_now,
 }
 
 ENDPOINTS = {
     "health": (15, _build_health),
     "overview": (15, _build_overview),
+    "ai/verdicts": (10, _build_ai_verdicts),
     "funnel/serving": (60, _build_funnel_serving),
     "funnel/cached-vs-live": (60, _build_cached_vs_live),
     "funnel/agg-vs-direct": (30, _build_agg_vs_direct),

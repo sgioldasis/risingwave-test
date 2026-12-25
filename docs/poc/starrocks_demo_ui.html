@@ -180,6 +180,7 @@ button.act .cap{display:block;font-size:11px;color:var(--muted);font-weight:400}
 .sql .obj-C {color:#ffd43b;background:rgba(255,212,59,.32)}   /* EXTERNAL CATALOG — gold chip (freed when TABLE moved to blue) */
 .sql .obj-G {color:#ffd43b;background:rgba(255,212,59,.32)}   /* RESOURCE GROUP — gold chip */
 .sql .obj-K {color:#d2a8ff;background:rgba(210,168,255,.30)}   /* SINK (RisingWave) — purple chip */
+.sql .obj-F {color:#7ee787;background:rgba(126,231,135,.28)}   /* PYTHON UDF — green chip (functions; distinct from string-green by the chip background) */
 .sql span.topicval .hljs-string, .sql .hljs-string .topicval {color:#ff6b6b}
 .sql .rwsql {display:block;background:rgba(139,92,246,.08);
   box-shadow:inset 3px 0 0 #a78bfa;padding-left:8px;margin-left:-8px}
@@ -414,6 +415,33 @@ const FEATURE_ORDER = [
    vs:{with:"Engine-level resource isolation: BI can't starve MV refresh, refresh can't starve BI.", without:"Shared compute — one heavy dashboard query degrades ingestion and every other dashboard."},
    sql:"-- THE ISOLATION: compute partitioned by who is asking. A CLASSIFIER\n-- pins every superset_demo login to this group (cpu_weight 80,\n-- concurrency limit 10); background MV refreshes run in their own group\n-- (default_mv_wg) — neither can starve the other.\n-- Snapshot bridge: resource_group_snapshot (SR 4.1.7 has no\n-- information_schema table for resource groups)\nCREATE RESOURCE GROUP rg_superset_demo\nTO (user='superset_demo') WITH (cpu_weight=80);\n\n-- THE READS: the chart (the snapshot bridge) and the live table, verbatim:\nSELECT group_name, cpu_weight, mem_limit, updated_at\nFROM sr_local_db.resource_group_snapshot ORDER BY group_name\n\nSHOW RESOURCE GROUPS ALL",
    poll:30},
+  {id:"python-udfs", title:"Python UDFs — user code inside the engine",
+   superset:null,
+   doc:"https://docs.starrocks.io/docs/sql-reference/sql-functions/Python_UDF/",
+   sub:"The engine runs YOUR Python — per row, like any other function",
+   blurb:[
+     "StarRocks runs your own Python as a first-class SQL function: ai_risk is CREATE FUNCTION … type = 'Python' with the source inline between $$ markers. From then on any query calls it like a builtin — the planner ships each row's arguments to a Python worker the CN spawns for you, and the return value lands back as a queryable column.",
+     "The worker is the machinery worth knowing: each CN pipeline driver gets its own Python process (python_worker_max_per_driver), reached over Arrow Flight; the interpreter comes from python_envs — a FULL prefix the CN VALIDATES AT STARTUP. The validator wants bin/python3 (missing it = a clean exit that reads as a silent docker crash loop); the worker sets PYTHONHOME to the env, so a venv dies with 'No module named encodings'; and pyarrow + grpcio belong in dist-packages — Ubuntu's site.py ignores site-packages in a custom prefix. This demo bakes all of it into a derived CN image (starrocks/cn-Dockerfile).",
+     "Why a UDF instead of SR 4.2's native ai_complete? The native AI path is gated by a two-layer SSRF guard — the FE vetoes private-IP endpoints at plan time, the CN re-checks the resolved IP at call time — and our LLM gateway is internal-only by design. A UDF is user code: the engine doesn't vet where YOU connect, exactly like RisingWave's embedded UDFs. The next page's LLM adjudication runs on exactly this escape hatch."],
+   vs:{with:"Custom logic runs where the data lives: the engine parallelizes calls across its own workers, and the function is callable from any SQL surface — MVs, INSERT…SELECT, plain SELECT.",
+       without:"Row-level logic leaves the database: app-side post-processing on every read, or a Java UDF toolchain (jar packaging, Maven, classpaths) for what fifteen lines of inline Python express."},
+   sql:"-- THE FUNCTION: source inline, symbol = the def name, file = 'inline'.\n-- Params must be POSITIONAL STRING (bare VARCHAR fails validation; a named\n-- param like (state VARCHAR) makes the parser end the statement after the\n-- signature). This is the REAL UDF the next page adjudicates with — the\n-- same /v1/systemone contract RisingWave's ai_risk speaks.\nCREATE FUNCTION ai_risk(STRING, STRING) RETURNS STRING\ntype = 'Python' symbol = 'ai_risk' file = 'inline'\nAS $$\nimport json, urllib.request\ndef ai_risk(state, questions):\n    body = json.dumps({\"state\": json.loads(state),\n                       \"model\": \"glm-5.3-flash\",\n                       \"questions\": json.loads(questions)}).encode()\n    req = urllib.request.Request(\n        \"http://host.docker.internal:8011/v1/systemone\", body,\n        {\"content-type\": \"application/json\",\n         \"authorization\": \"Bearer demo-dummy-key\"})\n    with urllib.request.urlopen(req, timeout=60) as resp:\n        return json.dumps(json.load(resp)[\"answers\"])\n$$;\n\n-- THE PREREQS (all learned live, all baked into starrocks/cn-Dockerfile):\n--   enable_udf = true            (fe.conf — runtime-immutable, FE restart)\n--   python_envs = /opt/pyenv     (cn.conf — the CN validates AT STARTUP:\n--     bin/python3 must exist or the CN exits cleanly = silent crash loop;\n--     the worker sets PYTHONHOME to the env, so a VENV dies with 'No\n--     module named encodings'; pyarrow + grpcio go in dist-packages —\n--     Ubuntu's site.py ignores site-packages in a custom prefix)\n-- The worker: one Python process per pipeline driver\n-- (python_worker_max_per_driver, default 3), reached over Arrow Flight.\n\n-- THE PROBE (the button below, verbatim): a fixed synthetic state, no\n-- writes — the raw schema-valid answers come back as a queryable value.\n-- The CAST matters in a bare SELECT: json_object returns JSON and the\n-- function takes STRING (the INSERT path coerces implicitly; a bare\n-- SELECT does not).\nSELECT sr_local_db.ai_risk(\n  CAST(json_object('user_id', 1, 'amount', 999.0,\n                   'minute_of_day', 30) AS STRING),\n  '{\"high_risk\": {\"type\": \"noul\", \"instructions\": \"Does this purchase look like bot or fraud activity? …\"}, \"team\": {\"type\": \"choice\", …}, \"urgency\": {\"type\": \"score\", …}}')",
+   poll:0,
+   actions:[{kind:"udf-probe", label:"Call the UDF now",
+             cap:"SELECT sr_local_db.ai_risk(…) — fixed synthetic state, no writes; the verdict JSON + the worker round-trip time"}]},
+  {id:"llm-adjudication", title:"LLM adjudication — the RW pipeline's SR twin",
+   superset:null,
+   sub:"Every purchase scored by an LLM — batch-scheduled, engine-orchestrated",
+   blurb:[
+     "The RisingWave pipeline adjudicates every purchase as it STREAMS (a materialized view calls the ai_risk UDF per event). This page is the same story running entirely in StarRocks: the identical adapter contract (the System One adapter on :8011 — the only token holder, forced schema-valid JSON) driven by the ai_risk UDF from the previous page.",
+     "The scheduler differs by design: a sr_purchase_risk_adjudicate task — SUBMIT TASK … SCHEDULE EVERY (INTERVAL 10 SECOND) AS INSERT … — scores purchases the verdict table has never seen (a LEFT-JOIN anti-join) into sr_purchase_risk_raw, a PRIMARY KEY table so a replayed key upserts instead of duplicating. The engine runs the schedule: no cron, no orchestrator. Ten seconds is SR's floor (5s is rejected: 'schedule interval is too small').",
+     "The read is a view, sr_purchase_risk, unpacking the verdict JSON into the same three typed columns the RW tab renders — fraud probability, reviewing team, urgency — with NULL for any question the model refused. The modern dashboard's AI Risk tab has a toggle between the two engines: both score the same stream and agree."],
+   vs:{with:"LLM-in-the-database without the streaming engine: a scheduled INSERT is the whole orchestrator, verdicts are rows in a table you can query, join and alert on, and the UDF calls parallelize across the CN's Python workers (~8 calls/s observed).",
+       without:"A scoring service outside the database: its own queue, its own state, its own retry logic — and scores the dashboard can't join against the events."},
+   sql:"-- THE VERDICT STORE: PRIMARY KEY (user_id, event_time) — the task's\n-- INSERT upserts, so replays never duplicate\nCREATE TABLE sr_local_db.sr_purchase_risk_raw (\n    user_id BIGINT, event_time DATETIME, amount DECIMAL(38, 9),\n    verdict STRING, decided_at DATETIME\n) PRIMARY KEY (user_id, event_time) DISTRIBUTED BY HASH(user_id);\n\n-- THE TASK: the engine owns the schedule. EVERY (INTERVAL 10 SECOND) —\n-- SR's minimum (5s: \"schedule interval is too small\"). The anti-join\n-- (LEFT JOIN … WHERE r.user_id IS NULL) scores only unseen keys; the\n-- UDF call fans out across the CN's Python workers. NOTE the AS before\n-- the statement — without it the parser rejects the body.\nSUBMIT TASK sr_purchase_risk_adjudicate\nSCHEDULE EVERY (INTERVAL 10 SECOND) AS\nINSERT INTO sr_local_db.sr_purchase_risk_raw\nSELECT p.user_id, p.event_time, p.amount,\n       ai_risk(\n           json_object('user_id', p.user_id, 'amount', p.amount,\n                       'minute_of_day', minute(p.event_time)),\n           '{\"high_risk\": {\"type\": \"noul\", …}, \"team\": {\"type\": \"choice\", …}, \"urgency\": {\"type\": \"score\", …}}'),\n       now()\nFROM sr_local_db.purchases_direct p\nLEFT JOIN sr_local_db.sr_purchase_risk_raw r\n       ON p.user_id = r.user_id AND p.event_time = r.event_time\nWHERE r.user_id IS NULL\n\n-- THE READ: verdict JSON unpacked — RW's verdict->'high_risk'->>'probability'\n-- becomes get_json_double. NULL = the model refused that question.\nCREATE OR REPLACE VIEW sr_local_db.sr_purchase_risk AS\nSELECT user_id, event_time, amount,\n       get_json_double(verdict, '$.high_risk.probability') AS high_risk,\n       get_json_string(verdict, '$.team.choice')           AS team,\n       get_json_double(verdict, '$.urgency.score')         AS urgency,\n       decided_at\nFROM sr_local_db.sr_purchase_risk_raw\nWHERE verdict != '{\"skipped\": true}'\n\n-- EVERY CHART + TABLE ON THIS PAGE reads that one view, newest first:\nSELECT user_id, amount, team, high_risk, urgency, event_time, decided_at\nFROM sr_local_db.sr_purchase_risk\nORDER BY event_time DESC LIMIT 200\n\n-- (the UDF's CREATE lives on the previous page; the full setup —\n-- sentinel backfill for pre-existing purchases, the race warning — is\n-- sql/ai_risk_sr_demo.sql)",
+   poll:10,
+   actions:[{kind:"adjudicate-now", label:"Adjudicate the next purchase now",
+             cap:"The newest unseen purchase → ai_risk → sr_purchase_risk_raw — exactly the INSERT the task runs, once, with timing"}]},
   {id:"rw-required", title:"The following pages need RisingWave",
    sub:"Section gate — everything before this page runs entirely inside StarRocks",
    blurb:[
@@ -683,18 +711,18 @@ function markRW(html){
 // by object type. Markers are inserted at source level (they survive
 // hljs as plain text) and swapped for spans after the other passes.
 function wrapCreateNames(sql){
-  return sql.replace(/\b(CREATE\s+(?:MATERIALIZED\s+VIEW|ROUTINE\s+LOAD|EXTERNAL\s+CATALOG|RESOURCE\s+GROUP|TABLE|SINK))\s+([A-Za-z_][\w.]*)/g,
+  return sql.replace(/\b(CREATE\s+(?:MATERIALIZED\s+VIEW|ROUTINE\s+LOAD|EXTERNAL\s+CATALOG|RESOURCE\s+GROUP|TABLE|SINK|FUNCTION))\s+([A-Za-z_][\w.]*)/g,
     (m, kw, name) => {
       const code = /VIEW/.test(kw) ? "V" : /LOAD/.test(kw) ? "L"
                  : /CATALOG/.test(kw) ? "C" : /GROUP/.test(kw) ? "G"
-                 : /SINK/.test(kw) ? "K" : "T";
+                 : /SINK/.test(kw) ? "K" : /FUNCTION/.test(kw) ? "F" : "T";
       return kw + " \u27e6" + code + ":" + name + "\u27e7";
     });
 }
 function markCreate(html){
   // Z markers are Kafka TOPIC mentions in prose/comments — they share the
   // red .topicval treatment instead of an object chip
-  return html.replace(/[\u27e6\u27e8]([TVLCGKZ]):([^\u27e6\u27e7\u27e8\u27e9]*)[\u27e7\u27e9]/g,
+  return html.replace(/[\u27e6\u27e8]([TVLCGKFZ]):([^\u27e6\u27e7\u27e8\u27e9]*)[\u27e7\u27e9]/g,
     (m, code, name) => code === "Z"
       ? '<span class="topicval">' + name + "</span>"
       : '<span class="obj obj-' + code + '">' + name + "</span>");
@@ -723,6 +751,7 @@ function globalObjRegistry(){
     country_scores: "T", resource_group_snapshot: "T",
     funnel_summary_historical: "T", databricks_uc: "C",
     lakekeeper_local: "C", databricks_share: "C",
+    sr_purchase_risk_raw: "T", sr_purchase_risk: "V", ai_risk: "F",
   };
   for (const [n, c] of Object.entries(stack)) if (!reg.has(n)) reg.set(n, c);
   _OBJ_REG = reg;
@@ -737,7 +766,7 @@ function globalObjRegistry(){
 // `wallet_transactions` from matching inside `wallet_transactions_log`.
 function markObjUses(html, reg){
   if (!reg.size) return html;
-  return html.split(/(\u27e6[TVLCGKZ]:[^\u27e7]*\u27e7)/).map(part =>
+  return html.split(/(\u27e6[TVLCGKFZ]:[^\u27e7]*\u27e7)/).map(part =>
     part.charAt(0) === "\u27e6" ? part
       : [...reg.entries()].reduce((acc, [name, code]) => {
           const i = name.lastIndexOf(".");
@@ -786,7 +815,7 @@ function colorSQL(sql){
   const reg = globalObjRegistry();
   const hl = s => window.hljs
     ? markCreate(markObjUses(markTopics(markSR(hljs.highlight(s, {language: "sql"}).value)), reg))
-    : marked.replace(/\u27e6[TVLCGKZ]:/g, "").replace(/\u27e7/g, "")
+    : marked.replace(/\u27e6[TVLCGKFZ]:/g, "").replace(/\u27e7/g, "")
             .replace(/&/g, "&amp;").replace(/</g, "&lt;");
   const parts = marked.split("\n-- @RW\n");
   let html = hl(parts[0]);
@@ -894,6 +923,8 @@ const BUSY_MESSAGES = {
   "refresh-mv": "REFRESH … WITH SYNC MODE running — the unified MV can take 13-117s…",
   "rewrite-explain": "Running EXPLAIN on both sessions…",
   "explain-refresh": "Planning the refresh — EXPLAIN touches no data…",
+  "udf-probe": "Calling ai_risk — the CN's Python worker → adapter → gateway, one round trip…",
+  "adjudicate-now": "Scoring the newest unseen purchase through the UDF…",
 };
 
 function renderActionResult(container, r, kind){
@@ -950,6 +981,15 @@ function renderActionResult(container, r, kind){
   if (r.meta && r.meta.plan_head && !r.meta.on) {
     const d = el("div", "receipt");
     d.innerHTML = `<b>refresh plan — ${r.meta.mv || ""}</b> (EXPLAIN REFRESH)<br><code style="font-size:11px;white-space:pre-wrap">${(r.meta.plan_head || "").replace(/</g, "&lt;")}</code>`;
+    container.appendChild(d);
+  }
+  // the Python UDF pages: the raw verdict JSON, pretty-printed — the
+  // schema-valid answers ARE the lesson (typed questions -> typed answers)
+  if (r.meta && r.meta.verdict && !r.meta.plan_head) {
+    let pretty = r.meta.verdict;
+    try { pretty = JSON.stringify(JSON.parse(r.meta.verdict), null, 2); } catch (_) {}
+    const d = el("div", "receipt");
+    d.innerHTML = `<b>verdict</b>${r.meta.elapsed_ms != null ? ` — ${r.meta.elapsed_ms} ms` : ""}<br><code style="font-size:11px;white-space:pre-wrap">${String(pretty).replace(/</g, "&lt;")}</code>`;
     container.appendChild(d);
   }
 }
@@ -1551,6 +1591,97 @@ RENDERERS["workload-groups"] = function(gen){
   });
 };
 
+RENDERERS["python-udfs"] = function(gen){
+  stage.innerHTML = "";
+  blurbCard(stage, FE("python-udfs").blurb, FE("python-udfs").vs);
+  const actWrap = el("div"); stage.appendChild(actWrap);
+  const div = chartCard(stage, "The probe verdict — the model's answer, unpacked", true);
+  sqlDetails(stage, FE("python-udfs").sql);
+  // the chart fills from the action result (the probe's SELECT is the SQL
+  // block's last statement); before the first click it explains that
+  mount(div, {
+    xAxis: Object.assign(baseChart().xAxis, {type: "category",
+      data: ["press 'Call the UDF now'"]}),
+    yAxis: Object.assign(baseChart().yAxis, {type: "value", max: 1}),
+    series: [{name: "high_risk", type: "bar", data: [0], barMaxWidth: 40}],
+  });
+  paintActionRow(actWrap, FE("python-udfs").actions.map(
+    a => ({...a, after: (r) => {
+      if (!r.meta || !r.meta.verdict) return;
+      let v = null;
+      try { v = JSON.parse(r.meta.verdict); } catch (_) { return; }
+      const prob = v.high_risk && v.high_risk.probability;
+      const probs = v.team && v.team.probabilities;
+      if (prob == null || !probs) return;
+      mount(div, {
+        xAxis: Object.assign(baseChart().xAxis, {type: "category",
+          data: ["high_risk", "payments", "fraud", "none"]}),
+        yAxis: Object.assign(baseChart().yAxis, {type: "value", max: 1}),
+        series: [
+          {name: "high_risk", type: "bar",
+           data: [prob], barMaxWidth: 40, itemStyle: {color: C.amber}},
+          {name: "team probability", type: "bar",
+           data: [null, probs.payments, probs.fraud, probs.none],
+           barMaxWidth: 40, itemStyle: {color: "#7ee787"}},
+       ],
+      });
+    }})));
+};
+
+RENDERERS["llm-adjudication"] = function(gen){
+  stage.innerHTML = "";
+  blurbCard(stage, FE("llm-adjudication").blurb, FE("llm-adjudication").vs);
+  const chips = el("div"); stage.appendChild(chips);
+  const div = chartCard(stage, "Risk distribution — scored purchases by band", true);
+  const div2 = chartCard(stage, "Routing — which team the model chose", true);
+  const tbl = el("div"); stage.appendChild(tbl);
+  const actWrap = el("div"); stage.appendChild(actWrap);
+  sqlDetails(stage, FE("llm-adjudication").sql);
+  get("/api/ai/verdicts").then(p => {
+    if (gen !== routeGen) return;
+    if (chartError(div, p)) return;
+    const rows = p.rows.map(r => ({user_id: r[0], amount: r[1], team: r[2],
+                                   high_risk: r[3], urgency: r[4],
+                                   event_time: r[5], decided_at: r[6]}));
+    const scored = rows.filter(r => r.high_risk != null);
+    // risk histogram over ten 0.1-wide bands — the model's confidence shape
+    const bands = Array.from({length: 10}, (_, i) => 0);
+    scored.forEach(r => bands[Math.min(9, Math.floor(r.high_risk * 10))]++);
+    mount(div, {
+      xAxis: Object.assign(baseChart().xAxis, {type: "category",
+        data: bands.map((_, i) => (i / 10).toFixed(1))}),
+      yAxis: Object.assign(baseChart().yAxis, {type: "value"}),
+      series: [{name: "purchases", type: "bar", data: bands, barMaxWidth: 22,
+                itemStyle: {color: bands.map((_, i) =>
+                  i >= 5 ? "#ef4444" : i >= 3 ? C.amber : "#00cc96")}}],
+    });
+    // team routing — the closed-world choice the alerts join against
+    const counts = {};
+    scored.forEach(r => { const t = r.team || "null"; counts[t] = (counts[t] || 0) + 1; });
+    const order = ["payments", "fraud", "none", "null"].filter(t => counts[t]);
+    mount(div2, {
+      xAxis: Object.assign(baseChart().xAxis, {type: "category", data: order}),
+      yAxis: Object.assign(baseChart().yAxis, {type: "value"}),
+      series: [{name: "purchases", type: "bar", data: order.map(t => counts[t]),
+                barMaxWidth: 30,
+                itemStyle: {color: order.map(t =>
+                  t === "fraud" ? "#ef4444" : t === "payments" ? C.amber : C.dim)}}],
+    });
+    chips.innerHTML = "";
+    kpi(chips, [
+      ["Scored purchases", scored.length],
+      ["Flagged (≥0.5)", scored.filter(r => r.high_risk >= 0.5).length],
+      ["Avg risk", scored.length
+        ? (scored.reduce((s, r) => s + r.high_risk, 0) / scored.length).toFixed(2)
+        : "—"],
+      ["Newest scored", scored.length
+        ? String(scored[0].decided_at || "").slice(11, 19) : "—"],
+    ]);
+    tableCard(tbl, "Latest verdicts (newest first)", p, 12);
+  });
+  paintActionRow(actWrap, FE("llm-adjudication").actions);
+};
+
 RENDERERS["rw-required"] = function(gen){
   stage.innerHTML = "";
   blurbCard(stage, FE("rw-required").blurb);
@@ -1601,6 +1732,7 @@ const LIN_TYPES = {
   G:{c:"#ffd43b", n:"resource group"},   K:{c:"#d2a8ff", n:"RW sink"},
   R:{c:"#d2a8ff", n:"RisingWave object"},Z:{c:"#ff9f43", n:"kafka topic"},
   X:{c:"#56d4dd", n:"task / query-time step"},
+  F:{c:"#7ee787", n:"Python UDF"},
 };
 
 /* shared backbones — the funnel direct path and the wallet path, reused
@@ -1699,6 +1831,30 @@ const LINEAGE = {
     ], edges: [["sl_post","stream_load_demo"], ["sl_post","rejected_records","filtered rows"]],
     surfaces: {"Latest landed rows":"stream_load_demo",
       "The rejection ledger — what SR kept when it said no":"rejected_records"} },
+
+  "llm-adjudication": { nodes: [
+      {id:"purchases", label:"purchases", type:"Z", sub:"kafka topic — scripts/producer.py (~4 purchases/min at tps 1: funnel ratios)", ly:0},
+      {id:"purchases_direct", label:"purchases_direct", type:"T", sub:"DUPLICATE KEY shell — the Routine Load lands every event", ly:1},
+      {id:"sr_purchase_risk_adjudicate", label:"sr_purchase_risk_adjudicate", type:"X", sub:"SUBMIT TASK every 10s (SR's floor) — anti-join on unseen keys, INSERT through the UDF", ly:2},
+      {id:"ai_risk", label:"ai_risk", type:"F", sub:"type='Python' UDF — same /v1/systemone adapter contract as RW's ai_risk; runs on the CN's Python worker", ly:3},
+      {id:"sr_purchase_risk_raw", label:"sr_purchase_risk_raw", type:"T", sub:"PRIMARY KEY verdict store — replays upsert, never duplicate", ly:4},
+      {id:"sr_purchase_risk", label:"sr_purchase_risk", type:"V", sub:"view — verdict JSON unpacked to high_risk/team/urgency; sentinel backfill rows excluded", ly:5},
+    ], edges: [
+      ["purchases","purchases_direct"],
+      ["purchases_direct","sr_purchase_risk_adjudicate"],
+      ["sr_purchase_risk_adjudicate","ai_risk"],
+      ["ai_risk","sr_purchase_risk_raw"],
+      ["sr_purchase_risk_raw","sr_purchase_risk"],
+    ],
+    surfaces: {
+      "Risk distribution — scored purchases by band":"sr_purchase_risk",
+      "Routing — which team the model chose":"sr_purchase_risk",
+      "Latest verdicts (newest first)":"sr_purchase_risk"},
+    readMatch: {
+      "Risk distribution — scored purchases by band": ["sr_purchase_risk"],
+      "Routing — which team the model chose": ["sr_purchase_risk"],
+      "Latest verdicts (newest first)": ["sr_purchase_risk"]} },
+
 
   "delete-via-load": { nodes: [
       {id:"dl_post", label:"Stream Load POSTs with __op", type:"X", match:["__op"], sub:"__op=0 upserts/corrects, __op=1 tombstones — CDC rides in the rows, no SQL session", ly:0},

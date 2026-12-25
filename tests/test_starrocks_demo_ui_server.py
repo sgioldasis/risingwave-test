@@ -246,6 +246,81 @@ class TestActionSafety:
         with pytest.raises(ValueError, match="mv must be one of"):
             server._action_explain_refresh({"mv": "mv_wallet_type_rollup"})
 
+    def test_udf_probe_calls_the_qualified_udf_without_writes(self, monkeypatch):
+        # the server connection has NO default database, so the db-scoped
+        # function must be schema-qualified; the probe is read-only (a bare
+        # SELECT with a fixed synthetic state, no INSERT anywhere)
+        queries = []
+        monkeypatch.setattr(server, "_query",
+                            lambda sql, **k: queries.append(sql)
+                            or {"columns": ["verdict"],
+                                "rows": [('{"high_risk": {"probability": 0.5}}',)]})
+        out = server._action_udf_probe({})
+        assert len(queries) == 1
+        sql = queries[0]
+        assert sql.startswith("SELECT sr_local_db.ai_risk(")
+        assert "INSERT" not in sql.upper()
+        assert "999.0" in sql and server.SR_AI_QUESTIONS in sql
+        assert out["meta"]["verdict"].startswith('{"high_risk"')
+        assert isinstance(out["meta"]["elapsed_ms"], int)
+
+    def test_adjudicate_now_mirrors_the_task_insert(self, monkeypatch):
+        # two _query rounds: the anti-join pick, then the INSERT + the
+        # unpacked read-back (three total) — the INSERT is the task's own
+        # statement shape with the qualified UDF
+        calls = []
+
+        def fake_query(sql, **k):
+            calls.append(sql)
+            if "LEFT JOIN" in sql and "IS NULL" in sql:
+                return {"columns": ["user_id", "event_time", "amount"],
+                        "rows": [(42, "2026-12-25 08:00:00.123456", 55.5)]}
+            if sql.startswith("INSERT"):
+                return {"columns": [], "rows": []}
+            return {"columns": ["user_id", "amount", "team", "high_risk",
+                                "urgency", "decided_at"],
+                    "rows": [(42, 55.5, "none", 0.1, 0.0,
+                              "2026-12-25 08:00:05")]}
+
+        monkeypatch.setattr(server, "_query", fake_query)
+        out = server._action_adjudicate_now({})
+        insert = calls[1]
+        assert insert.startswith("INSERT INTO sr_local_db.sr_purchase_risk_raw")
+        assert "sr_local_db.ai_risk(" in insert
+        assert "json_object('user_id', 42" in insert
+        # the anti-join key arrives as a space-separated DATETIME literal
+        assert "'2026-12-25 08:00:00.123456'" in insert
+        # minute_of_day derived from the event_time string (08:00 -> 480)
+        assert "'minute_of_day', 480" in insert
+        assert out["meta"]["reused"] is False
+        assert "adjudicated in" in out["meta"]["summary"]
+
+    def test_adjudicate_now_falls_back_to_rescoring(self, monkeypatch):
+        # every purchase already scored -> the newest is re-scored in place
+        def fake_query(sql, **k):
+            if "IS NULL" in sql:
+                return {"columns": [], "rows": []}
+            if sql.startswith("INSERT"):
+                return {"columns": [], "rows": []}
+            if sql.startswith("SELECT user_id, event_time, amount"):
+                return {"columns": ["user_id", "event_time", "amount"],
+                        "rows": [(7, "2026-12-25 08:00:00.000000", 10.0)]}
+            return {"columns": ["user_id"], "rows": [(7,)]}
+
+        monkeypatch.setattr(server, "_query", fake_query)
+        out = server._action_adjudicate_now({})
+        assert out["meta"]["reused"] is True
+        assert "re-scored in place" in out["meta"]["summary"]
+
+    def test_ai_questions_match_the_rw_contract(self):
+        # the whole point: ONE adapter contract across both engines — the
+        # same three typed questions, byte-for-byte the RW demo's set
+        q = json.loads(server.SR_AI_QUESTIONS)
+        assert set(q) == {"high_risk", "team", "urgency"}
+        assert q["high_risk"]["type"] == "noul"
+        assert q["team"]["options"] == ["payments", "fraud", "none"]
+        assert q["urgency"]["levels"] == ["routine", "today", "immediate"]
+
     def test_explain_refresh_returns_the_plan(self, monkeypatch):
         # EXPLAIN REFRESH returns the whole plan as ONE row with embedded
         # newlines — the action must join rows, not cap by row count
@@ -517,6 +592,15 @@ class TestErrorClassification:
         assert "StarRocks" in msg
         assert "3_run_starrocks_superset_demo.sh" in msg
 
+    def test_udf_failure_names_the_adapter(self):
+        # the UDF's in-worker traceback (a gateway/adapter outage) must not
+        # read as a generic SQL error — seen live when the adapter was down
+        msg = server._classify_error(Exception(
+            "(1064, 'Invalid: Expecting value... Detail: Python exception: "
+            "Traceback ... flight_server.py ... urlopen ...')"))
+        assert "adapter" in msg and ":8011" in msg
+        assert "4_run_ai_adapter.sh" in msg
+
     def test_unknown_table_names_the_setup_rebuild(self):
         # seen live: pages visited during the post-restart window while the
         # Dagster setup job rebuilds the SR objects (2026-12-20)
@@ -535,6 +619,15 @@ class TestErrorClassification:
         out = server._build_stream_load_rows()
         assert "appears once you press" in out["error"]
         assert out["rows"] == []
+
+    def test_ai_verdicts_reads_the_view(self, fake_sr):
+        import inspect
+        set_result(fake_sr, "sr_purchase_risk", ["user_id"], [(1,)])
+        server._build_ai_verdicts()
+        src = inspect.getsource(server._build_ai_verdicts)
+        assert "sr_local_db.sr_purchase_risk" in src
+        assert "ORDER BY event_time DESC" in src
+        assert "LIMIT 200" in src
 
 
 class TestSeedHistory:
