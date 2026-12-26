@@ -431,12 +431,12 @@ const FEATURE_ORDER = [
    vs:{with:"Engine-level resource isolation: BI can't starve MV refresh, refresh can't starve BI.", without:"Shared compute — one heavy dashboard query degrades ingestion and every other dashboard."},
    sql:"-- THE ISOLATION: compute partitioned by who is asking. A CLASSIFIER\n-- pins every superset_demo login to this group (cpu_weight 80,\n-- concurrency limit 10); background MV refreshes run in their own group\n-- (default_mv_wg) — neither can starve the other.\n-- Snapshot bridge: resource_group_snapshot (SR 4.1.7 has no\n-- information_schema table for resource groups)\nCREATE RESOURCE GROUP rg_superset_demo\nTO (user='superset_demo') WITH (cpu_weight=80);\n\n-- THE READS: the chart (the snapshot bridge) and the live table, verbatim:\nSELECT group_name, cpu_weight, mem_limit, updated_at\nFROM sr_local_db.resource_group_snapshot ORDER BY group_name\n\nSHOW RESOURCE GROUPS ALL",
    poll:30},
-  {id:"python-udfs", title:"Python UDFs — user code inside the engine",
+  {id:"python-udfs", title:"Python UDFs — user code (and AI) inside the engine",
    superset:null,
    doc:"https://docs.starrocks.io/docs/sql-reference/sql-functions/Python_UDF/",
-   sub:"The engine runs YOUR Python — per row, like any other function",
+   sub:"The engine runs YOUR Python per row, like any other function — including an LLM call",
    blurb:[
-     "StarRocks runs your own Python as a first-class SQL function: ai_risk is CREATE FUNCTION … type = 'Python' with the source inline between $$ markers. From then on any query calls it like a builtin — the planner ships each row's arguments to a Python worker the CN spawns for you, and the return value lands back as a queryable column.",
+     "StarRocks runs your own Python as a first-class SQL function: ai_risk is CREATE FUNCTION … type = 'Python' with the source inline between $$ markers. From then on any query calls it like a builtin — the planner ships each row's arguments to a Python worker the CN spawns for you, and the return value lands back as a queryable column. And because the function is plain user code, the row can call an LLM: ai_risk IS an in-database AI call — this page's machinery (workers, envs, the SSRF contrast below) is exactly what in-engine AI runs on, and the next page builds the full adjudication pipeline on it.",
      "The worker is the machinery worth knowing: each CN pipeline driver gets its own Python process (python_worker_max_per_driver), reached over Arrow Flight; the interpreter comes from python_envs — a FULL prefix the CN VALIDATES AT STARTUP. The validator wants bin/python3 (missing it = a clean exit that reads as a silent docker crash loop); the worker sets PYTHONHOME to the env, so a venv dies with 'No module named encodings'; and pyarrow + grpcio belong in dist-packages — Ubuntu's site.py ignores site-packages in a custom prefix. This demo bakes all of it into a derived CN image (starrocks/cn-Dockerfile).",
      "Why a UDF instead of SR 4.2's native ai_complete? The native AI path is gated by a two-layer SSRF guard — the FE vetoes private-IP endpoints at plan time, the CN re-checks the resolved IP at call time — and our LLM gateway is internal-only by design. A UDF is user code: the engine doesn't vet where YOU connect, exactly like RisingWave's embedded UDFs. The next page's LLM adjudication runs on exactly this escape hatch."],
    vs:{with:"Custom logic runs where the data lives: the engine parallelizes calls across its own workers, and the function is callable from any SQL surface — MVs, INSERT…SELECT, plain SELECT.",
@@ -2396,45 +2396,154 @@ RENDERERS["python-udfs"] = function(gen){
   const actWrap = el("div"); stage.appendChild(actWrap);
   const div = chartCard(stage, "The probe verdict — the model's answer, unpacked", true);
   sqlDetails(stage, FE("python-udfs").sql);
-  // the chart fills from the action result (the probe's SELECT is the SQL
-  // block's last statement); before the first click it idles at zero.
-  // A gauge, not bars: the verdict is ONE instrument reading — the dial's
-  // colored band carries the ≥0.5 flag threshold
-  const verdictGauge = (prob, caption) => mount(div, {
-    tooltip: {show: false},
-    series: [{type: "gauge", min: 0, max: 1, startAngle: 210, endAngle: -30,
-      radius: "92%", center: ["50%", "60%"],
-      progress: {show: true, width: 14, roundCap: true,
-        itemStyle: {color: prob >= 0.5 ? "#ef4444" : C.amber}},
-      axisLine: {lineStyle: {width: 14,
-        color: [[0.5, "rgba(127,181,168,.5)"], [0.75, "rgba(239,159,39,.55)"],
-                [1, "rgba(224,108,95,.55)"]]}},
-      pointer: {length: "60%", width: 4,
-        itemStyle: {color: prob >= 0.5 ? "#ef4444" : C.amber}},
-      anchor: {show: true, size: 8, showAbove: true,
-        itemStyle: {color: prob >= 0.5 ? "#ef4444" : C.amber}},
-      axisTick: {distance: -22, length: 5, lineStyle: {color: "#5f5e5a", width: 1}},
-      splitLine: {distance: -24, length: 10, lineStyle: {color: "#5f5e5a", width: 1.5}},
-      axisLabel: {distance: -34, color: C.muted, fontSize: 9,
-        formatter: v => v.toFixed(1)},
-      detail: {valueAnimation: true, offsetCenter: [0, "44%"],
-        formatter: v => (v * 100).toFixed(0) + "%",
-        color: prob >= 0.5 ? "#ef4444" : C.text, fontSize: 28, fontWeight: 700},
-      title: {offsetCenter: [0, "76%"], formatter: caption,
-        color: C.muted, fontSize: 11},
-      data: [{value: prob}]}],
-  });
-  verdictGauge(0, "press 'Call the UDF now'");
+  // ONE PANEL PER QUESTION: the response carries a probability (high_risk),
+  // a choice with its 3-way distribution (team), and a score with its own
+  // distribution (urgency) — the old single gauge drew only the probability
+  // (user catch: "does the chart depict all the information from the llm
+  // response?"). Each panel takes the form its data is: gauge / donut / bars.
+  // The chart fills from the action result (the probe's SELECT is the SQL
+  // block's last statement); before the first click it idles at zero
+  const idle = "press 'Call the UDF now'";
+  // the urgency question's ordered levels (this page's SQL block — "How
+  // urgently should this purchase be reviewed?"): the score is a position
+  // on THIS scale, not a probability — bare "score 0/1/2" said nothing
+  // (user catch: "what is score 0, 1, 2?")
+  const URGENCY_LEVELS = ["routine", "today", "immediate"];
+  const levelTick = i => URGENCY_LEVELS[i] ? `${URGENCY_LEVELS[i]} (${i})` : `score ${i}`;
+  const panelTitle = (text, left) => ({text, left, top: "90%", textAlign: "center",
+    textStyle: {color: C.muted, fontSize: 11, fontWeight: 600}});
+  const renderVerdict = d => {
+    const tp = d.team && d.team.probabilities;
+    const up = d.urgency && Array.isArray(d.urgency.probabilities)
+      ? d.urgency.probabilities : null;
+    // the score is a POSITION on the ordered levels — name the level(s) it
+    // sits at/between (user catch: "what does score 0 mean?")
+    const urgencyLevelText = s => {
+      if (s == null) return "";
+      const lo = Math.floor(s), hi = Math.ceil(s);
+      if (lo === hi || !URGENCY_LEVELS[hi]) return ` (${URGENCY_LEVELS[lo] ?? "?"})`;
+      return ` (between ${URGENCY_LEVELS[lo]} and ${URGENCY_LEVELS[hi]})`;
+    };
+    const teamData = tp ? Object.entries(tp).map(([n, v], i) => ({
+      name: n, value: v,
+      itemStyle: {color: n === d.team.choice ? C.amber
+        : [C.teal, C.purple, "#6a9ed6", "#e07a5f"][i % 4]},
+      selected: n === d.team.choice,
+    })) : [{name: "—", value: 1, itemStyle: {color: "rgba(255,255,255,.05)"},
+            label: {show: false}}];
+    mount(div, {
+      title: [
+        panelTitle(d.prob == null ? idle :
+          `high_risk · ${d.ms != null ? d.ms + " ms round trip" : ""}`, "17%"),
+        panelTitle(d.team ? `team: ${d.team.choice || "?"} · confidence ${d.team.confidence}` : idle, "50%"),
+        // "the model's score" parallels the team's "the model's choice" —
+        // a numeric judgment, not a categorical pick; centered on the bars
+        // grid's visual center (82%). TWO lines: the level named under the
+        // score, and the confidence explicitly about THAT score — a bare
+        // "confidence 0.5" under a 60% bar read as the same number twice
+        // (user catch: "why is confidence 0.5 while in the chart it is 60%?")
+        ...(d.urgency ? [
+          {text: `urgency — the model's score: ${d.urgency.score}${urgencyLevelText(d.urgency.score)}`,
+           left: "82%", top: "88%", textAlign: "center",
+           textStyle: {color: C.muted, fontSize: 11, fontWeight: 600}},
+          {text: `confidence in that score: ${d.urgency.confidence}`,
+           left: "82%", top: "94%", textAlign: "center",
+           textStyle: {color: C.muted, fontSize: 10}},
+        ] : [panelTitle(idle, "82%")]),
+      ],
+      tooltip: Object.assign(baseChart().tooltip, {trigger: "item", confine: true}),
+      // the slices carry NO labels — inside labels overflow onto the dark
+      // card at narrow widths, outside labels collide (both seen); the
+      // legend carries name + the model's own percentage instead, the hole
+      // keeps the choice, the tooltip the exact values
+      legend: Object.assign({}, baseChart().legend, {
+        formatter: name => tp && tp[name] != null
+          ? `${name} · ${(tp[name] * 100).toFixed(0)}%` : name,
+      }),
+      series: [
+        // high_risk: the instrument reading — the dial's colored band carries
+        // the ≥0.5 flag threshold
+        {type: "gauge", min: 0, max: 1, startAngle: 210, endAngle: -30,
+         radius: "80%", center: ["17%", "58%"],
+         progress: {show: true, width: 12, roundCap: true,
+           itemStyle: {color: d.prob >= 0.5 ? "#ef4444" : C.amber}},
+         axisLine: {lineStyle: {width: 12,
+           color: [[0.5, "rgba(127,181,168,.5)"], [0.75, "rgba(239,159,39,.55)"],
+                   [1, "rgba(224,108,95,.55)"]]}},
+         pointer: {length: "58%", width: 4,
+           itemStyle: {color: d.prob >= 0.5 ? "#ef4444" : C.amber}},
+         anchor: {show: true, size: 7, showAbove: true,
+           itemStyle: {color: d.prob >= 0.5 ? "#ef4444" : C.amber}},
+         axisTick: {distance: -18, length: 4, lineStyle: {color: "#5f5e5a", width: 1}},
+         splitLine: {distance: -20, length: 8, lineStyle: {color: "#5f5e5a", width: 1.5}},
+         axisLabel: {distance: -28, color: C.muted, fontSize: 9,
+           formatter: v => v.toFixed(1)},
+         detail: {valueAnimation: true, offsetCenter: [0, "42%"],
+           formatter: v => (v * 100).toFixed(0) + "%",
+           color: d.prob >= 0.5 ? "#ef4444" : C.text, fontSize: 24, fontWeight: 700},
+         data: [{value: d.prob == null ? 0 : d.prob}]},
+        // team: the choice as the amber slice, exploded; the other
+        // candidates in distinct hues. No slice labels (see legend note)
+        {type: "pie", radius: ["42%", "62%"], center: ["50%", "54%"],
+         selectedMode: "single", selectedOffset: 8,
+         label: {show: false}, labelLine: {show: false},
+         tooltip: {formatter: q => `<b>${q.name}</b>: ${(q.value * 100).toFixed(0)}%` +
+           (d.team && q.name === d.team.choice ? `<br><span style="color:${C.amber}">the model's choice</span>` : "")},
+         data: teamData},
+        // urgency: probability per score bucket, labeled %; every maximal
+        // bucket lights amber — the model's score can be fractional (0.5
+        // seen live), so highlighting bucket === score would highlight
+        // nothing, and a tie (0.4/0.4 seen live) must light BOTH
+        {type: "bar", barMaxWidth: 30,
+         itemStyle: {color: C.teal, borderRadius: [4, 4, 0, 0]},
+         label: {show: true, position: "top", color: C.text, fontSize: 10,
+           formatter: p => (p.value * 100).toFixed(0) + "%"},
+         tooltip: {formatter: q => `urgency ${q.name}: <b>${(q.value * 100).toFixed(0)}%</b>` +
+           (up && q.value === Math.max(...up) ? `<br><span style="color:${C.amber}">the most probable level</span>` : "") +
+           `<br><span style="color:#9a978d">the model's probability for each urgency level (routine → today → immediate)</span>`},
+         // non-max buckets go NEUTRAL gray, not teal — the card's legend maps
+         // teal/amber to the team's candidates, and reusing those hues here
+         // made the legend read as the bars' key too (user ask: "can the
+         // legend say today (1) also?" — one legend can't key two
+         // encodings; the ticks name the levels, the amber marks the salient
+         // bucket in both panels). Idle zeros stay gray
+         data: up ? up.map(v => ({value: v,
+           itemStyle: {color: v > 0 && v === Math.max(...up) ? C.amber : C.dim}})) : [0, 0, 0]},
+      ],
+      // urgency bars need their own cartesian system inside the shared
+      // option; left 68% opens the gap to the donut, bottom 66 lifts the
+      // plot so the ticks clear the decision caption
+      grid: {left: "68%", right: "4%", top: 40, bottom: 66},
+      xAxis: Object.assign(baseChart().xAxis, {type: "category",
+        axisLabel: {color: C.muted, fontSize: 10, interval: 0},
+        data: up ? up.map((_, i) => levelTick(i))
+                 : URGENCY_LEVELS.map((_, i) => levelTick(i))}),
+      yAxis: Object.assign(baseChart().yAxis, {type: "value", max: 1,
+        axisLabel: {color: C.muted, fontSize: 10,
+          formatter: v => (v * 100) + "%"}}),
+      // the choice + sublabel center on the PIE (left:"center" = the chart's
+      // horizontal center; the pie is back at 50% now that the outside
+      // labels that bled right are gone) and paint ABOVE the slices (z).
+      // A sublabel grounds the bare word (user catch: "why only fraud in
+      // the center?")
+      graphic: d.team ? [
+        {type: "text", left: "center", top: "47%", z: 100,
+         style: {text: d.team.choice || "?", fill: C.text, fontSize: 15,
+                 fontWeight: 700, textAlign: "center"}},
+        {type: "text", left: "center", top: "55%", z: 100,
+         style: {text: "the model's choice", fill: C.muted, fontSize: 9,
+                 textAlign: "center"}},
+      ] : [],
+    });
+  };
+  renderVerdict({});
   paintActionRow(actWrap, FE("python-udfs").actions.map(
     a => ({...a, after: (r) => {
       if (!r.meta || !r.meta.verdict) return;
       let v = null;
       try { v = JSON.parse(r.meta.verdict); } catch (_) { return; }
-      const prob = v.high_risk && v.high_risk.probability;
-      if (prob == null) return;
-      const ms = r.meta.elapsed_ms;
-      verdictGauge(prob,
-        `high_risk probability — ${v.team ? "team: " + (v.team.choice || "?") + (ms != null ? " · " + ms + " ms" : "") : ""}`);
+      renderVerdict({prob: v.high_risk && v.high_risk.probability,
+                     ms: r.meta.elapsed_ms, team: v.team, urgency: v.urgency});
     }})));
 };
 
