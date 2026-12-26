@@ -1465,3 +1465,27 @@ boot recreates the database without touching volume-preserving starts.
   MV, so its box collapses onto zero for history while today's dot trails the live events —
   bitmap's 'error' column is really an MV-freshness column, and the tooltip says so. The overlap chart went the same way: the calibration scatter (dots vs a y=x diagonal, machine-float axis labels, three dots crammed in a corner) became per-day THETA-vs-exact rows where a ringed dot means the sketch nailed it and the row's deviation % is the printed verdict — green under 1%, amber over, in the row AND the tooltip. Three honesty rules came out of it: a drawing decision must never be worded as a data claim ('the two coincide' over 412-vs-413 became '421 vs 422.6 — too close to draw separately'); a color idiom borrowed from another page needs its key printed on the page (the ringed-dot glyph got a caption — which then needed reserved grid space to not sit on the axis labels); and a tooltip lists only what the hovered slot holds. The polish round that followed tightened the same chart four more ways, each a small rule: the key's glyphs are drawn as real shapes (a one-color text glyph cannot show an amber core in a teal ring); the tooltip's markers are hand-built to match the chart's marks (a custom series has one color, so both bullets inherited amber); an axis max of data-max x 1.15 (e.g. 511) draws the last splitLine (500) and the axis end as two lines a hair apart — round headroom to a clean step; and the verdict threshold in the tooltip mirrors the one in the rows. One more catch closed the set: the verdict labels sat in a fixed right-edge column, impossible to associate with their rows' dots — the label follows its dot now, clamped before the edge. The meta-rule across all of them: proximity IS the association — a label that isn't next to its mark needs a reason, or it needs to move.
 - Page 10's chart went through three forms and settled on the one the data is. The hour-mean heatmap averaged away the derived columns' variation; the two-series candlestick was busier than the data and hid a real bug — candlestick values carry a category-index prefix internally, so a naive destructure read the index as a rate ('open 700.0%'). The final form: two per-minute lines over the raw 60 windows, scaled axis, end labels. Two formatting rules came out of the follow-ups: a chart whose axis speaks percentages must format EVERYTHING that quotes it (tooltip lines, crosshair tags, end labels), and the crosshair tag's formatter param is {value, axisDimension} — the plausible axisDim key doesn't exist, and returning undefined silently falls back to the raw float, which only a live probe of the formatter's actual arguments revealed.
+- The ASOF page's two charts each went through an honesty round. The risk chart's second
+  series, 'attach points', was an effectScatter plotting the day-avg line's OWN values again —
+  decoration with a pulse, and the first user question ('what is attached points?') exposed it:
+  a series that carries no data of its own will be caught, because there is nothing to explain.
+  The rebuild plots the real thing — the server publishes the country_scores version rows
+  alongside the aggregate (GROUP BY ts, risk_score dedupes the six per-country copies; the demo
+  republishes hourly), the staircase is drawn step:'end' at that true cadence (the day-avg line
+  had flattened 26 real changes into 2 steps), purple dots mark the landings, and each step is
+  colored by the level it holds through a hidden visualMap on the y-value — a second read of what
+  y already says, not a new variable. Three follow-up rules: an encoding with no printed key is
+  invisible to everyone but its author (the legend icon became the ramp itself — a mini
+  dark-teal→amber gradient — and the label reads 'color = level held'); a tooltip that uses
+  jargon must ground it in the same breath ('score version' became 'risk score 0.1975 — one
+  country_scores publication'); and dense date-time ticks gave way to one tinted markArea band
+  per day with hour-only ticks below (the tour's existing 'today' slot idiom, reused). The map
+  caught the other failure mode of honesty: the seeded risks are nearly identical
+  (~0.13-0.18), so a risk choropleth rendered every country the same shade — color moved to
+  what actually differs (views), risk reads as each country's 3-line label, and when a linear
+  0-max scale then let the 4x leader compress everyone else into one dark teal, the fills went
+  rank-stepped (a piecewise visualMap, one ramp step per distinct count — the exact values are
+  printed on the labels, so the fill's job is telling the countries apart). Layout lessons that
+  stuck: a map legend parked at left:'center' lands ON the geography (the empty Atlantic corner
+  is the key's home), and a map bottom-aligned at layoutCenter 55% clips the edge region's
+  3-line label — Cyprus cleared the card at 48%.
