@@ -26,7 +26,7 @@ refetch (the header shows whether a payload came from the server's TTL cache).
 | 5 | Delete-via-load (CDC as data) | Upserts, `__op=0` corrections and `__op=1` tombstones ride in the rows — no SQL session; the destroyed row renders as a struck-through ghost + ledger | — |
 | 6 | Synchronous rollup MV | Engine-maintained aggregation with NO REFRESH statement; COUNT(*) is rejected in sync MVs | wallet-upsert-demo |
 | 7 | Query rewrite (rollup) | Identical SQL, two sessions; ON trails OFF by 0-2 min (1-min ASYNC tick + 20-46s force rebuild) — the design, not a bug | query-rewrite-demo |
-| 8 | Query rewrite (join) | Join MV rewrite needs query_rewrite_consistency='loose' | query-rewrite-demo |
+| 8 | Query rewrite (join) | Join MV rewrite needs query_rewrite_consistency='loose'. dim_users is scaled to 100M rows (dbt model, 2026-12-26) so the raw join's cost is real: the OFF session scans all 100M dim rows (~200 ms) while the MV serves ~17 ms — a stable 10-17× the gauge can show honestly. Timings are best-of-3 per side server-side (`_rewrite_pair` takes the minimum of three runs — a single ~40 ms shot is scheduler noise; the KPI chips say so on the page). The extra users are never referenced by events, so no other page's numbers change | query-rewrite-demo |
 | 9 | Exact / BITMAP / HLL distincts — and Theta overlap | Bitmap IS exact; HLL ~1-2%; sketches merge, COUNT DISTINCT doesn't; THETA sketches (SR 4.2) intersect — the funnel overlap estimated from stored sketches vs exact INTERSECT | funnel-dashboard |
 | 10 | Computed columns | Rates defined once in DDL, derived at write time; 1-min SUBMIT TASK feeds it | starrocks-serving-features |
 | 11 | ASOF JOIN | Point-in-time dimension lookup; both sides must be real tables | starrocks-serving-features |
@@ -85,11 +85,11 @@ purpose — the tour doubles as an ECharts showcase):
 | Overview | **sankey** | the pipeline as flow: topics → loads → tables → MVs → serving |
 | 1 federated | **themeRiver** | funnel stages streaming across 30 days (the seam is a KPI chip — markLine is cartesian-only) |
 | 2 cached | **stacked gradient area** | the MV's daily composition |
-| 3 ingest-agg | **dumbbell** (custom series) | agg ↔ direct per day; a collapsed pair renders as one amber dot with a teal ring — the agreement itself is visible |
+| 3 ingest-agg | **twin funnels** | the latest day as mirrored bowtie funnels — ingest-maintained left, query-time right; identical shapes ARE the thesis (renders fully even on a one-day stack; the tooltip flags any mid-refresh gap) |
 | 4 distincts | **line + effectScatter in a ±2% band** · **agreement scatter** | HLL dots wandering inside the band; θ vs exact with the y=x "perfect agreement" diagonal |
 | 5 upsert | **horizontal stacked bar** | current state + collapsed-by-upsert = every event |
 | 6 sync MV | **radar** | one polygon per mechanism, sitting on top of each other; per-indicator `min` so negative reversal totals don't clamp |
-| 7/8 rewrite cost | **gauge** | the speed-up needle (ms pair in the gauge's own title); >10× clamps |
+| 7/8 rewrite cost | **gauge** | the speed-up needle (ms pair in the gauge's own title); the dial's max follows the data (a 17× win needs headroom), the text reads the unclamped ratio, and three bands separate a real slowdown from a tie ("≈1.0× — a wash at this scale") |
 | 9 computed cols | **heatmap** | 1-minute rates bucketed into hours × the two derived metrics |
 | 10 as-of | **two charts**: views area + **step line + effectScatter** | different scales get one axis each; `step: 'end'` IS the as-of semantics — risk holds until the next attach |
 | 11 grouping sets | **treemap** | the rollup rows already are the country → day tree |

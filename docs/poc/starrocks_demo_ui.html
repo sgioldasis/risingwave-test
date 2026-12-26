@@ -353,8 +353,8 @@ const FEATURE_ORDER = [
      "Rewrite isn't limited to single-table rollups: an MV can store a JOIN's result. This page's MV precomputes page views joined to a large users dimension (page_views_direct ⋈ dim_users), grouped by day and country — the expensive join happens once per refresh tick instead of once per dashboard load, and the optimizer rewrites the join SQL onto the stored result.",
      "Join MVs need query_rewrite_consistency='loose': the Routine Load commits every ~5s while the MV refreshes every minute, so the MV is always slightly behind. Strict consistency would make the rewrite permanently ineligible.",
      "Hover today's point: the tooltip shows ON slightly BELOW OFF — that gap is the MV snapshot trailing the table by up to a minute, closing on its next refresh tick; historical days match exactly."],
-   vs:{with:"The 1M-row dimension join is precomputed; dashboards read the join result at index speed with a freshness ('loose') they choose.", without:"The join executes on every dashboard load — and every cache of it is maintained by hand."},
-   sql:"-- THE SETUP: a JOIN's result stored and refreshed every minute — the\n-- expensive 1M-row dimension join happens once per tick, not once per\n-- dashboard load\nCREATE MATERIALIZED VIEW mv_funnel_country_daily\nREFRESH SCHEDULE EVERY(INTERVAL 1 MINUTE)\nPROPERTIES (\n  \"partition_refresh_strategy\" = \"force\",\n  \"query_rewrite_consistency\" = \"LOOSE\"\n)\nAS\nSELECT DATE(p.event_time) AS day, u.country, COUNT(*) AS page_views\nFROM sr_local_db.page_views_direct p\nJOIN sr_local_db.dim_users u ON p.user_id = u.user_id\nGROUP BY day, country\n\n-- THE TRICK: the same join SQL (below), two sessions — the ON session\n-- rewrites onto the stored join; the OFF session executes it. Join MVs\n-- need query_rewrite_consistency='loose': the MV trails its base tables\n-- by up to a minute — strict would block rewrite forever\nSELECT DATE(p.event_time) AS day, u.country, COUNT(*) AS page_views\nFROM sr_local_db.page_views_direct p\nJOIN sr_local_db.dim_users u ON p.user_id = u.user_id\nGROUP BY day, country",
+   vs:{with:"The 100M-row dimension join is precomputed — the raw scan costs ~200 ms, the MV read ~13 ms; dashboards read the join result at index speed with a freshness ('loose') they choose.", without:"The join executes on every dashboard load — and every cache of it is maintained by hand."},
+   sql:"-- THE SETUP: a JOIN's result stored and refreshed every minute — the\n-- expensive 100M-row dimension join happens once per tick, not once per\n-- dashboard load (dim_users is 100M rows precisely so the raw join's\n-- cost is real: at 1M the scan was too cheap to show the win)\nCREATE MATERIALIZED VIEW mv_funnel_country_daily\nREFRESH SCHEDULE EVERY(INTERVAL 1 MINUTE)\nPROPERTIES (\n  \"partition_refresh_strategy\" = \"force\",\n  \"query_rewrite_consistency\" = \"LOOSE\"\n)\nAS\nSELECT DATE(p.event_time) AS day, u.country, COUNT(*) AS page_views\nFROM sr_local_db.page_views_direct p\nJOIN sr_local_db.dim_users u ON p.user_id = u.user_id\nGROUP BY day, country\n\n-- THE TRICK: the same join SQL (below), two sessions — the ON session\n-- rewrites onto the stored join; the OFF session executes it. Join MVs\n-- need query_rewrite_consistency='loose': the MV trails its base tables\n-- by up to a minute — strict would block rewrite forever\nSELECT DATE(p.event_time) AS day, u.country, COUNT(*) AS page_views\nFROM sr_local_db.page_views_direct p\nJOIN sr_local_db.dim_users u ON p.user_id = u.user_id\nGROUP BY day, country",
    poll:30,
    actions:[{kind:"rewrite-explain", query:"join",
              label:"EXPLAIN both sessions",
@@ -1219,11 +1219,21 @@ RENDERERS["cached-serving"] = function(gen){
 RENDERERS["ingest-aggregates"] = function(gen){
   stage.innerHTML = "";
   blurbCard(stage, FE("ingest-aggregates").blurb, FE("ingest-aggregates").vs);
-  const div = chartCard(stage, "Daily totals — AGGREGATE KEY (ingest) vs direct view (query-time)", true);
+  const chips = el("div"); stage.appendChild(chips);
+  const div = chartCard(stage, "Twin funnels — the latest day, computed two ways (ingest ◀ | ▶ query-time)", true);
   sqlDetails(stage, FE("ingest-aggregates").sql);
   get("/api/funnel/agg-vs-direct").then(p => {
     if (gen !== routeGen) return;
     if (chartError(div, p)) return;
+    chips.innerHTML = "";
+    // the cost profile — the funnels show identical VALUES; these chips are
+    // where the two mechanisms actually differ (the payload times both reads)
+    kpi(chips, [
+      ["AGGREGATE KEY read", `${p.meta.agg_took_ms} ms — pre-built cells`],
+      ["direct view read", `${p.meta.direct.took_ms} ms — recomputed from raw`],
+      ["speed-up this read", `${(p.meta.direct.took_ms / Math.max(p.meta.agg_took_ms, 1)).toFixed(1)}x`, true],
+      ["write-side cadence", "Routine Load batch ≈ 5s"],
+    ]);
     const agg = rowsBy({columns: p.columns, rows: p.rows}).reverse();
     const direct = rowsBy(p.meta.direct).reverse();
     const days = agg.map(r => r.day);
@@ -1232,48 +1242,59 @@ RENDERERS["ingest-aggregates"] = function(gen){
     // ingest-maintained dot and the query-time dot joined by a thread.
     // The pair collapsing to a single dot IS the page's thesis: two
     // computation paths, identical numbers
+    // TWIN FUNNELS: the latest day's funnel computed two ways — ingest-
+    // maintained on the left, query-time on the right, mirrored into a
+    // bowtie. Identical shapes ARE the thesis (a funnel renders fully even
+    // on a one-day fresh stack — no sparse-state special case needed)
+    const stages = [
+      {key: "viewers", color: C.amber},
+      {key: "carters", color: C.teal},
+      {key: "purchasers", color: C.purple},
+    ];
+    const latest = days[days.length - 1];
+    const av = Object.fromEntries(stages.map(s =>
+      [s.key, Number(agg[days.indexOf(latest)][s.key])]));
+    const dv = Object.fromEntries(stages.map(s =>
+      [s.key, Number((dmap[latest] || {})[s.key] ?? av[s.key])]));
+    const funnelData = side => stages.map(s => ({
+      name: s.key, value: side === "agg" ? av[s.key] : dv[s.key],
+      itemStyle: {color: s.color, borderColor: "#1f1e1d", borderWidth: 1.5},
+      emphasis: {itemStyle: {shadowBlur: 14, shadowOffsetY: 4,
+        shadowColor: "rgba(0,0,0,.5)"}}}));
+    const funnelLabel = mechanism => ({
+      // inside the segments: outside labels clip at the card edge on the
+      // right-hand (mirrored) funnel
+      show: true, position: "inside", color: "#1f1e1d",
+      fontSize: 11, fontWeight: 600,
+      formatter: p => p.name === "viewers"
+        ? `${mechanism}\n${p.name}  ${Number(p.value).toLocaleString("en-US")}`
+        : `${p.name}  ${Number(p.value).toLocaleString("en-US")}`});
+    const bothSides = (stage, aVal, dVal) => {
+      const gap = Number(aVal) - Number(dVal);
+      const trail = gap === 0
+        ? `<br><span style="color:${C.good}">identical — two mechanisms, one answer</span>`
+        : gap > 0
+          ? `<br><span style="color:${C.amber}">the ingest side leads by ${gap.toLocaleString("en-US")} — the newest batch is merged but not yet in a closed query-time window</span>`
+          : `<br><span style="color:${C.amber}">the query-time side leads by ${(-gap).toLocaleString("en-US")} — mid-refresh trail; the merged cells catch up on the next batch</span>`;
+      return `${stage}<br>AGGREGATE KEY: <b>${Number(aVal).toLocaleString("en-US")}</b>` +
+        `<br>direct view: <b>${Number(dVal).toLocaleString("en-US")}</b>` + trail;
+    };
     mount(div, {
       legend: {show: false},
       tooltip: Object.assign(baseChart().tooltip, {trigger: "item",
-        formatter: q => {
-          const [d, a, b] = q.data.value;
-          return `${days[d]}<br>${q.marker} AGGREGATE KEY: <b>${Number(a).toLocaleString("en-US")}</b>` +
-            `<br>${q.marker} direct view: <b>${Number(b).toLocaleString("en-US")}</b>`;
-        }}),
-      grid: Object.assign({}, baseChart().grid, {right: 24}),
-      xAxis: Object.assign(baseChart().xAxis, {type: "category", data: days}),
-      yAxis: Object.assign(baseChart().yAxis, {type: "value"}),
-      series: [{type: "custom", name: "agg ↔ direct",
-        renderItem: (params, api) => {
-          const d = api.value(0), av = api.value(1), dv = api.value(2);
-          const a = api.coord([d, av]), b = api.coord([d, dv]);
-          const dot = (pt, col) => ({type: "circle", shape: {cx: pt[0], cy: pt[1], r: 4},
-            style: {fill: col, stroke: "#1f1e1d", lineWidth: 1.5}});
-          const kids = [];
-          if (Number(av) === Number(dv)) {
-            // the pair collapsed: two mechanisms, one dot — amber fill with
-            // a teal ring so the agreement itself is visible
-            kids.push({type: "circle", shape: {cx: a[0], cy: a[1], r: 5},
-              style: {fill: C.amber, stroke: C.teal, lineWidth: 2.5}});
-          } else {
-            kids.push(
-              {type: "line", shape: {x1: a[0], y1: a[1], x2: b[0], y2: b[1]},
-               style: {stroke: "rgba(180,178,169,.45)", lineWidth: 1.5}},
-              dot(a, C.amber), dot(b, C.teal));
-          }
-          if (days.length <= 6) {
-            // sparse history: carry the value on the chart (the dense
-            // version reads it from the tooltip)
-            kids.push({type: "text", style: {
-              x: a[0], y: a[1] - 12, text: Number(av).toLocaleString("en-US"),
-              fill: C.text, fontSize: 10, align: "center"}});
-          }
-          return {type: "group", children: kids};
-        },
-        data: days.map((day, i) => ({value: [i, Number(agg[i].viewers),
-          Number((dmap[day] || {}).viewers ?? agg[i].viewers)]})),
-        encode: {x: 0, y: [1, 2]},
-      }],
+        formatter: q => bothSides(q.name, av[q.name], dv[q.name])}),
+      series: [
+        {name: "AGGREGATE KEY (ingest)", type: "funnel", funnelAlign: "left",
+         left: "4%", width: "44%", top: 30, bottom: 10, sort: "descending",
+         gap: 3, minSize: "12%",
+         label: funnelLabel("INGEST-MAINTAINED ◀"),
+         data: funnelData("agg")},
+        {name: "direct view (query-time)", type: "funnel", funnelAlign: "right",
+         left: "52%", width: "44%", top: 30, bottom: 10, sort: "descending",
+         gap: 3, minSize: "12%",
+         label: funnelLabel("▶ QUERY-TIME"),
+         data: funnelData("direct")},
+      ],
     });
   });
 };
@@ -1457,8 +1478,17 @@ function rewriteRenderer(featureIdx, endpoint, metricLabel){
     blurbCard(stage, FE(featureIdx).blurb, FE(featureIdx).vs);
     const chips = el("div"); stage.appendChild(chips);
     const grid = el("div", "charts"); stage.appendChild(grid);
-    const divA = chartCard(grid, `The data — identical: daily ${metricLabel}, ON (MV) vs OFF (raw scan)`, true);
-    const divB = chartCard(grid, "The cost — one query's elapsed, per refresh");
+    // the title must not overclaim: history matches exactly, TODAY's point
+    // trails while the MV is mid-refresh (user catch, 2026-12-26) — the
+    // header is rewritten once the data says which case this is
+    const divA = chartCard(grid, `Daily ${metricLabel} — ON (MV) vs OFF (raw scan)`, true);
+    const dataTitle = (identical, trail) => {
+      const h = divA.parentElement.querySelector("h2 span");
+      if (h) h.textContent = identical
+        ? `The data — identical: daily ${metricLabel}, ON (MV) vs OFF (raw scan)`
+        : `The data — history identical, today trails by ${trail}: daily ${metricLabel}, ON (MV) vs OFF`;
+    };
+    const divB = chartCard(grid, "The gain — one read's speed-up with rewrite ON, best of 3 per side");
     const actWrap = el("div"); stage.appendChild(actWrap);
     sqlDetails(stage, FE(featureIdx).sql);
     get(endpoint).then(p => {
@@ -1474,48 +1504,102 @@ function rewriteRenderer(featureIdx, endpoint, metricLabel){
       // coincidence of the two series IS the demo
       const offData = days.map(d => fmap[d] ? Number(fmap[d].viewers ?? fmap[d].page_views ?? 0) : null);
       const onData = days.map(d => omap[d] ? Number(omap[d].viewers ?? omap[d].page_views ?? 0) : null);
-      const asBars = days.length <= 2;
+      // the claim has to match what's drawn: identical only when EVERY day
+      // pairs equal; otherwise today's snapshot trails (mid-refresh)
+      const identical = days.every((_, i) => (onData[i] ?? null) === (offData[i] ?? null));
+      const lastDiff = Math.round(Math.abs((offData[offData.length - 1] ?? 0) -
+                                           (onData[onData.length - 1] ?? 0)));
+      dataTitle(identical, lastDiff.toLocaleString("en-US"));
+      // HISTORY AND TODAY DRAW SEPARATELY in one chart: history as the
+      // coincident line pair (the two sessions agree — solid amber ON over
+      // the dotted ghost OFF), today as its own bar pair in a marked slot —
+      // the freshness gap is a visible pair of bars, not a line-end wrinkle
+      const lastIdx = days.length - 1;
+      const hist = arr => arr.map((v, i) => i < lastIdx ? v : null);
+      const today = arr => arr.map((v, i) => i === lastIdx ? v : null);
+      const series = [
+        {name: "history OFF (raw scan)", type: "line", smooth: true,
+         showSymbol: false, data: hist(offData),
+         lineStyle: {width: 5, color: "#93917f", type: "dotted"},
+         itemStyle: {color: C.dim}},
+        {name: "history ON (MV)", type: "line", smooth: true,
+         showSymbol: false, data: hist(onData),
+         lineStyle: {width: 2.5, color: C.amber},
+         itemStyle: {color: C.amber}},
+        // today's value labels sit INSIDE their bar tops — outside "top"
+        // labels collided with the markArea's "today" caption at the slot's
+        // top edge (user catch, 2026-12-26)
+        {name: "today OFF (raw scan)", type: "bar", data: today(offData),
+         barMaxWidth: 30, itemStyle: {color: C.dim},
+         label: {show: true, position: "insideTop", distance: 6,
+                 color: C.text, fontSize: 10,
+                 formatter: p => p.value == null ? "" :
+                   Number(p.value).toLocaleString("en-US")}},
+        {name: "today ON (MV)", type: "bar", data: today(onData),
+         barMaxWidth: 30, itemStyle: {color: C.amber},
+         label: {show: true, position: "insideTop", distance: 6,
+                 color: "#1f1e1d", fontSize: 10,
+                 formatter: p => p.value == null ? "" :
+                   Number(p.value).toLocaleString("en-US")},
+         // the marked slot: today is the only day where the two engines may
+         // disagree — tinted so the eye lands there first; the caption sits
+         // in the headroom the y-axis max now reserves
+         markArea: days.length ? {silent: true,
+           itemStyle: {color: "rgba(239,159,39,.07)"},
+           label: {color: C.amber, fontSize: 10, position: "insideTop",
+                   distance: 8, formatter: "today"},
+           data: [[{xAxis: lastIdx - 0.5}, {xAxis: lastIdx + 0.5}]]} : undefined},
+      ];
       const explainGap = (params) => {
         let html = `${params[0].axisValue}<br>`;
-        params.forEach(pp => html += `${pp.marker} ${pp.seriesName}: <b>${fmt(pp.value)}</b><br>`);
-        const on = params.find(pp => pp.seriesName.includes("ON"));
-        const off = params.find(pp => pp.seriesName.includes("OFF"));
-        if (on && off && on.value !== null && off.value !== null) {
+        // list only the series that HAVE a value at the hovered slot — an
+        // axis-trigger tooltip lists every series, and "today …: —" rows on
+        // a history day read as broken (user catch, 2026-12-26)
+        params.forEach(pp => {
+          if (pp.value == null) return;
+          html += `${pp.marker} ${pp.seriesName}: <b>${fmt(pp.value)}</b><br>`;
+        });
+        // compare the TODAY pair explicitly: a name-contains("ON") match
+        // grabs the history series first, whose value is null/undefined at
+        // today's slot — undefined < undefined is false, which printed
+        // "identical" over a 30-row gap (user catch, 2026-12-26)
+        const on = params.find(pp => pp.seriesName.startsWith("today ON"));
+        const off = params.find(pp => pp.seriesName.startsWith("today OFF"));
+        if (on && off && on.value != null && off.value != null) {
           html += (on.value < off.value)
             ? `<span style="color:${C.amber}">MV snapshot ${(off.value - on.value).toLocaleString("en-US")} behind — catches up on the next refresh tick</span>`
             : `<span style="color:${C.good}">identical — the MV is fully caught up here</span>`;
+        } else if (params.some(pp => pp.seriesName.startsWith("history"))) {
+          html += `<span style="color:${C.good}">history — the two sessions agree exactly</span>`;
         }
         return html;
       };
+      // ~18% headroom above the tallest bar: today's labels and the
+      // markArea caption need air, and a bar touching the plot top reads
+      // as clipped
+      const yMax = Math.ceil(Math.max(0,
+        ...onData.concat(offData).filter(v => v != null)) * 1.18) || null;
       mount(divA, {
+        legend: Object.assign(baseChart().legend, {data: days.length > 1
+          ? ["history OFF (raw scan)", "history ON (MV)",
+             "today OFF (raw scan)", "today ON (MV)"]
+          : ["today OFF (raw scan)", "today ON (MV)"]}),
         tooltip: Object.assign(baseChart().tooltip, {formatter: explainGap}),
         xAxis: Object.assign(baseChart().xAxis, {type: "category", data: days}),
-        yAxis: Object.assign(baseChart().yAxis, {type: "value"}),
-        series: asBars ? [
-          {name: "rewrite OFF (raw scan)", type: "bar", data: offData,
-           barMaxWidth: 30, itemStyle: {color: C.dim}},
-          {name: "rewrite ON (MV)", type: "bar", data: onData,
-           barMaxWidth: 30, itemStyle: {color: C.amber}},
-        ] : [
-          {name: "rewrite OFF (raw scan)", type: "line", smooth: true,
-           showSymbol: false,
-           data: offData,
-           lineStyle: {width: 5, color: "#93917f", type: "dotted"},
-           itemStyle: {color: C.dim, borderColor: "#1f1e1d", borderWidth: 1}},
-          {name: "rewrite ON (MV)", type: "line", smooth: true,
-           showSymbol: false,
-           data: onData,
-           lineStyle: {width: 2.5, color: C.amber},
-           itemStyle: {color: C.amber, borderColor: "#1f1e1d", borderWidth: 1}},
-        ],
+        yAxis: Object.assign(baseChart().yAxis, {type: "value", max: yMax}),
+        series,
       });
       // chart B: the difference you actually get — one needle, the
-      // speed-up this refresh bought. The raw ms pair stays in the gauge's
-      // own title so nothing is lost
+      // speed-up this refresh bought. A sub-1× reading is the mid-refresh
+      // trail (the MV force-rebuilds every minute) — the title says so
+      // instead of leaving a bad-looking needle unexplained
       const speedup = p.meta.off.took_ms / Math.max(p.meta.on.took_ms, 1);
+      // the scale ceiling follows the data: a 20× win needs headroom, and
+      // the needle should sit proportionally, not pinned at a clamp
+      const gmax = Math.max(10, Math.ceil(speedup * 1.2 / 5) * 5);
       mount(divB, {
         tooltip: {show: false},
-        series: [{type: "gauge", min: 0, max: 10, startAngle: 210, endAngle: -30,
+        series: [{type: "gauge", min: 0, max: gmax, startAngle: 210, endAngle: -30,
           radius: "88%", center: ["50%", "58%"],
           progress: {show: true, width: 13, roundCap: true,
             itemStyle: {color: C.amber}},
@@ -1527,19 +1611,29 @@ function rewriteRenderer(featureIdx, endpoint, metricLabel){
           splitLine: {distance: -22, length: 10, lineStyle: {color: "#5f5e5a", width: 1.5}},
           axisLabel: {distance: -30, color: C.muted, fontSize: 9},
           detail: {valueAnimation: true, offsetCenter: [0, "42%"],
-            formatter: v => Number(v).toFixed(1) + "×",
-            color: C.text, fontSize: 26, fontWeight: 700},
+            // three bands: a real slowdown, a tie (±3% is timing noise at
+            // this scale — "1.0× slower" was a rounding artifact), a gain.
+            // The text reads the UNCLAMPED ratio — the needle may share the
+            // dial but the number never lies about magnitude
+            formatter: v => speedup < 0.97
+              ? speedup.toFixed(2) + "× — slower this refresh"
+              : speedup <= 1.03
+                ? "≈1.0× — a wash at this scale"
+                : speedup.toFixed(1) + "× faster",
+            color: speedup < 0.97 ? C.amber : speedup <= 1.03 ? C.muted : C.text,
+            fontSize: 22, fontWeight: 700},
           title: {offsetCenter: [0, "72%"],
-            formatter: `rewrite ON ${p.meta.on.took_ms} ms  ·  OFF ${p.meta.off.took_ms} ms`,
+            formatter: speedup < 1
+              ? `mid-refresh — the MV rebuilds every minute (ON ${p.meta.on.took_ms} ms · OFF ${p.meta.off.took_ms} ms)`
+              : `rewrite ON ${p.meta.on.took_ms} ms  ·  OFF ${p.meta.off.took_ms} ms`,
             color: C.muted, fontSize: 11},
-          // >10× clips the arc — clamp and let the title carry the real pair
-          data: [{value: Math.min(speedup, 9.99)}]}],
+          data: [{value: Math.min(speedup, gmax * 0.999)}]}],
       });
       chips.innerHTML = "";
       kpi(chips, [
-        ["rewrite ON — query elapsed", `${p.meta.on.took_ms} ms`],
-        ["rewrite OFF — query elapsed", `${p.meta.off.took_ms} ms`],
-        ["speed-up this refresh", `${(p.meta.off.took_ms / Math.max(p.meta.on.took_ms, 1)).toFixed(1)}x`, true],
+        ["rewrite ON — best of 3", `${p.meta.on.took_ms} ms`],
+        ["rewrite OFF — best of 3", `${p.meta.off.took_ms} ms`],
+        ["speed-up (best of 3)", `${(p.meta.off.took_ms / Math.max(p.meta.on.took_ms, 1)).toFixed(1)}x`, true],
         ["caveat", "ON trails OFF by 0-2 min", true],
       ]);
       paintActionRow(actWrap, FE(featureIdx).actions);

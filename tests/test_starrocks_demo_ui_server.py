@@ -217,7 +217,9 @@ class TestRewriteOffSession:
                    ["day", "country", "viewers"], [])
         server._rewrite_pair(server.SQL_REWRITE_ROLLUP)
         offs = [c["rewrite_off"] for c in fake_sr.connects]
-        assert offs == [False, True]
+        # best-of-3 per side (a single ~40ms shot is scheduler noise) —
+        # three connects per session, and the min took_ms wins
+        assert offs == [False, False, False, True, True, True]
 
     def test_default_session_has_no_init_command(self, fake_sr):
         set_result(fake_sr, "SELECT 1", [("x",)], [(1,)])

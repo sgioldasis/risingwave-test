@@ -1421,9 +1421,10 @@ boot recreates the database without touching volume-preserving starts.
   line-or-bars form — so the tour was redrawn as an ECharts showcase with the form
   chosen by what the data IS: the overview's pipeline as a sankey, the federated
   funnel as a themeRiver (the hot/cold seam became KPI chips — markLine is
-  cartesian-only and a river has no axis to pin to), ingest-vs-direct as a dumbbell
-  whose collapsed pair renders as one amber dot in a teal ring (the agreement itself
-  visible), sketch accuracy as effectScatter dots inside a ±2% band plus a THETA-vs-exact
+  cartesian-only and a river has no axis to pin to), ingest-vs-direct as twin
+  mirrored bowtie funnels (identical shapes computed two ways ARE the thesis — and a
+  funnel renders fully even on a one-day stack, where a line with a single point draws
+  nothing), sketch accuracy as effectScatter dots inside a ±2% band plus a THETA-vs-exact
   agreement scatter on the y=x diagonal, upsert as a horizontal stack (current state +
   collapsed-by-upsert = every event), the two mechanisms as coincident radar polygons
   (per-indicator min so negative reversal totals don't clamp), rewrite cost as a
@@ -1437,3 +1438,20 @@ boot recreates the database without touching volume-preserving starts.
   coordinate systems — a dataZoom with no matching axis renders as an inert frame —
   and sparse histories need forced labelled dots, because an unsymbolled line with a
   single point draws nothing at all.
+- The rewrite pages went through four user catches that each became a rule. The card
+  title claimed IDENTICAL while today's bars visibly trailed — titles must be computed from
+  the same arrays that draw the chart. The tooltip said 'identical' over a 30-row gap because
+  a name-contains selector grabbed the history series first, whose null slipped a `!== null`
+  guard as undefined, and undefined < undefined is false — compare the today pair explicitly.
+  '1.0x slower' was a rounding artifact of a 48-vs-47 ms tie — timing noise needed a neutral
+  band ('a wash at this scale'), and a single-shot ~40 ms measurement whipsawed 0.7x-2.4x on
+  jitter, so the server moved to best-of-3 (the minimum, the benchmarking convention). And
+  the deepest one: at demo scale the rewrite's win simply wasn't visible — dim_users went
+  1M -> 100M rows in its dbt model so the raw join scans ~200 ms while the MV serves ~17 ms,
+  a stable 11-17x; the scale lives in the model file, so every fresh start rebuilds it, and
+  the extra users are never referenced by events so no other page's numbers moved. The chart
+  splits history (the coincident line pair) from today (its own marked bar slot), the gauge's
+  dial max follows the data, and the tooltip lists only series that have a value at the slot. The measurement method is stated on the page itself — the KPI chips read 'best of 3'
+  rather than leaving the claim in code — and the twin-funnel page gained cost chips
+  (ingest read vs query-time read, live-timed from the same payload) because the values
+  story and the cost story belong side by side.

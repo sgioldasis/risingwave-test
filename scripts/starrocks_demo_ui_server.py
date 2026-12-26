@@ -553,10 +553,19 @@ def _build_wallet_sync_mv():
 
 
 def _rewrite_pair(sql):
-    """Run the same chart SQL on both sessions; report elapsed per side."""
-    on = _query(sql)
-    off = _query(sql, rewrite_off=True)
-    return {"on": on, "off": off}
+    """Run the same chart SQL on both sessions; report elapsed per side.
+
+    Best-of-3 per side: a single shot at demo scale (~30-50 ms, nearly all
+    planning overhead) is mostly scheduler noise, and the whipsawing
+    speed-up gauge was measuring jitter, not the engine (user catches,
+    2026-12-26). The minimum is the benchmarking convention — closest to
+    the true cost; the MV's real win shows against expensive reads (the
+    6M-row rollup), not this page's tiny join.
+    """
+    def best(rewrite_off):
+        runs = [_query(sql, rewrite_off=rewrite_off) for _ in range(3)]
+        return min(runs, key=lambda r: r["took_ms"])
+    return {"on": best(False), "off": best(True)}
 
 
 def _daily_totals(result):
