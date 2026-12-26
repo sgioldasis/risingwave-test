@@ -90,7 +90,7 @@ purpose — the tour doubles as an ECharts showcase):
 | 5 upsert | **horizontal stacked bar** | current state + collapsed-by-upsert = every event |
 | 6 sync MV | **radar** | one polygon per mechanism, sitting on top of each other; per-indicator `min` so negative reversal totals don't clamp |
 | 7/8 rewrite cost | **gauge** | the speed-up needle (ms pair in the gauge's own title); the dial's max follows the data (a 17× win needs headroom), the text reads the unclamped ratio, and three bands separate a real slowdown from a tie ("≈1.0× — a wash at this scale") |
-| 9 computed cols | **heatmap** | 1-minute rates bucketed into hours × the two derived metrics |
+| 9 computed cols | **per-minute lines** (two series, scaled axis, end labels) | third form tried: the hour-mean heatmap averaged away the derived columns' variation; two interleaved candle series were busier than the data (and candlestick values carry a category-index prefix that broke the tooltip). The raw 1-minute windows as two lines — clarity over variety |
 | 10 as-of | **two charts**: views area + **step line + effectScatter** | different scales get one axis each; `step: 'end'` IS the as-of semantics — risk holds until the next attach |
 | 11 grouping sets | **treemap** | the rollup rows already are the country → day tree |
 | 12 unique-key | **polar bar** | radial twin comparison; explicit radiusAxis floor for negative totals |

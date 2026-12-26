@@ -606,9 +606,15 @@ function mount(el, option){
   });
   if (option.animationDuration === undefined) option.animationDuration = 620;
   if (lineSeries.length && allSeries.every(s => s.type === "line")) {
+    // merge (not replace) the chart's own axisPointer config — a chart
+    // with a %-formatted y-axis needs its crosshair tag formatted too
+    // (the raw "0.662" read against a % axis, user catch 2026-12-26)
+    const ap = Object.assign({type: "cross", crossStyle: {color: "#55524c"}},
+      (option.tooltip || {}).axisPointer || {});
+    ap.label = Object.assign({backgroundColor: "#3a3835", color: C.text},
+      ap.label || {});
     option.tooltip = Object.assign({}, baseChart().tooltip, option.tooltip,
-      {axisPointer: {type: "cross", crossStyle: {color: "#55524c"},
-                     label: {backgroundColor: "#3a3835", color: C.text}}});
+      {axisPointer: ap});
   }
   // long histories get an interactive range slider — the demo moment:
   // scrub time while the MV refreshes underneath. Cartesian-only: a
@@ -1769,7 +1775,7 @@ RENDERERS["rewrite-join"] = rewriteRenderer("rewrite-join", "/api/rewrite/join",
 RENDERERS["computed-columns"] = function(gen){
   stage.innerHTML = "";
   blurbCard(stage, FE("computed-columns").blurb, FE("computed-columns").vs);
-  const div = chartCard(stage, "Conversion rates per 1-minute window (derived columns)");
+  const div = chartCard(stage, "Derived conversion rates — per 1-minute window", true);
   const tbl = el("div"); stage.appendChild(tbl);
   sqlDetails(stage, FE("computed-columns").sql);
   get("/api/computed-columns").then(p => {
@@ -1787,42 +1793,51 @@ RENDERERS["computed-columns"] = function(gen){
       return;
     }
     const rows = rowsBy(p).reverse();
-    // heatmap: 1-minute windows bucketed into hours — two rows (the derived
-    // rates) × one column per hour, cell color = the mean rate. Where the
-    // minute lines were noisy, the grid shows the day's shape at a glance
-    const hours = [...new Set(rows.map(r => String(r.window_start).slice(0, 13)))]
-      .sort()
-      .map(h => h.slice(11) + ":00");
-    const hmap = {};
-    rows.forEach(r => {
-      const h = String(r.window_start).slice(0, 13);
-      (hmap[h] = hmap[h] || {v2c: [], c2b: []});
-      hmap[h].v2c.push(Number(r.view_to_cart_rate));
-      hmap[h].c2b.push(Number(r.cart_to_buy_rate));
-    });
-    const mean = a => a.reduce((s, x) => s + x, 0) / a.length;
-    const metrics = ["view→cart", "cart→buy"];
-    const cells = [];
-    Object.keys(hmap).sort().forEach((h, xi) => {
-      cells.push([xi, 0, Number(mean(hmap[h].v2c).toFixed(3))]);
-      cells.push([xi, 1, Number(mean(hmap[h].c2b).toFixed(3))]);
-    });
+    // per-minute lines — the third form this chart tried. The hour-mean
+    // heatmap averaged away the derived columns' variation; two interleaved
+    // candle series were busier than the data deserved (and the candlestick
+    // tooltip's value array carries a category-index prefix — "open 700%"
+    // was the index, not a rate). The raw 1-minute windows as two lines on
+    // a scaled axis: clarity over variety (user catch, 2026-12-26)
+    const allRates = rows.flatMap(r => [Number(r.view_to_cart_rate), Number(r.cart_to_buy_rate)]);
+    const yMin = Math.max(0, Math.floor((Math.min(...allRates) - 0.06) * 20) / 20);
+    const yMax = Math.min(1, Math.ceil((Math.max(...allRates) + 0.06) * 20) / 20);
     mount(div, {
-      grid: Object.assign({}, baseChart().grid, {top: 48, bottom: 44}),
-      tooltip: Object.assign(baseChart().tooltip, {trigger: "item",
-        formatter: q => `${metrics[q.value[1]]} @ ${hours[q.value[0]]}: <b>${(q.value[2] * 100).toFixed(1)}%</b>`}),
-      xAxis: Object.assign(baseChart().xAxis, {type: "category", data: hours}),
-      yAxis: Object.assign(baseChart().yAxis, {type: "category", data: metrics,
-        axisLabel: {color: C.muted, fontSize: 11}}),
-      visualMap: {min: 0, max: 1, orient: "horizontal", left: "center", top: 0,
-        itemWidth: 12, itemHeight: 60, calculable: true, precision: 2,
-        textStyle: {color: C.muted, fontSize: 10},
-        inRange: {color: ["#3a4a46", C.teal, C.amber, "#e06c5f"]}},
-      series: [{type: "heatmap", data: cells,
-        label: {show: cells.length <= 16, color: C.text, fontSize: 10,
-                formatter: q => (q.value[2] * 100).toFixed(0) + "%"},
-        itemStyle: {borderColor: "#1f1e1d", borderWidth: 2, borderRadius: 3},
-        emphasis: {itemStyle: {shadowBlur: 12, shadowColor: "rgba(0,0,0,.5)"}}}],
+      grid: Object.assign({}, baseChart().grid, {right: 60}),
+      // the shared crosshair tooltip prints raw decimals (0.27) — the
+      // derived rates are percentages, so format each line (user catch)
+      tooltip: Object.assign(baseChart().tooltip, {
+        formatter: q => {
+          let html = `${q[0].axisValue}<br>`;
+          q.forEach(pp => {
+            if (pp.value == null) return;
+            html += `${pp.marker} ${pp.seriesName}: <b>${(pp.value * 100).toFixed(1)}%</b><br>`;
+          });
+          return html;
+        },
+        // the formatter's param is {value, axisDimension} — axisDim (the
+        // axis-component key) doesn't exist here, and returning undefined
+        // fell back to the raw float (probed live)
+        axisPointer: {label: {formatter: p => p.axisDimension === "y"
+          ? (p.value * 100).toFixed(0) + "%" : p.value}}}),
+      xAxis: Object.assign(baseChart().xAxis, {type: "category",
+        data: rows.map(r => String(r.window_start).slice(11, 16)),
+        axisLabel: {color: C.muted, fontSize: 10,
+                    interval: Math.max(0, Math.ceil(rows.length / 10) - 1)}}),
+      yAxis: Object.assign(baseChart().yAxis, {type: "value", min: yMin, max: yMax,
+        axisLabel: {color: C.muted, fontSize: 10, formatter: v => (v * 100).toFixed(0) + "%"}}),
+      series: [
+        {name: "view→cart", type: "line", showSymbol: false,
+         data: rows.map(r => Number(r.view_to_cart_rate)),
+         lineStyle: {width: 2, color: C.amber}, itemStyle: {color: C.amber},
+         endLabel: {show: true, distance: 6, color: C.amber, fontSize: 10,
+                    formatter: q => (q.value * 100).toFixed(0) + "%"}},
+        {name: "cart→buy", type: "line", showSymbol: false,
+         data: rows.map(r => Number(r.cart_to_buy_rate)),
+         lineStyle: {width: 2, color: C.teal}, itemStyle: {color: C.teal},
+         endLabel: {show: true, distance: 6, color: C.teal, fontSize: 10,
+                    formatter: q => (q.value * 100).toFixed(0) + "%"}},
+      ],
     });
     tableCard(tbl, "Latest windows (newest first)", p, 15);
   });
