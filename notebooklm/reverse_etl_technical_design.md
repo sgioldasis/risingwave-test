@@ -1521,3 +1521,25 @@ boot recreates the database without touching volume-preserving starts.
   table dropped the nine columns the demo never sets (big-query quarantine limits at 0,
   exclusive CPU null) for the five that carry the story — a column of nulls and zeroes is not
   honesty, it is noise the reader pays for.
+- The Python-UDF page got reframed as what it always demoed: user code AND in-engine AI
+  ('user code (and AI) inside the engine') — the probe's verdict IS a model answer, and page 15
+  builds the pipeline on it. Its verdict chart then went through the deepest honesty round of
+  the tour: the single gauge depicted ONE field of a ten-field response, so the card became one
+  panel per question, each in the form its data is — probability as a gauge (band = the >=0.5
+  flag), categorical choice as a donut (choice exploded amber, hole names it), ordered score as
+  bars over the question's NAMED levels (routine (0) / today (1) / immediate (2) — the score is
+  a position on that scale, not a probability). Four rules fell out of the live responses. LLM
+  outputs are sloppy: the level probabilities don't sum to 1 (80+60+20 seen live), so
+  percent-of-total labels lie — show the model's own numbers; and scores are fractional (0.5),
+  so highlight the ARGMAX bucket, never bucket === score, and a tie (0.4/0.4) must light BOTH.
+  Label placement has no universal win: outside labels collided with the neighboring panel and
+  caption, inside labels overflowed onto the dark card at narrow widths — the values moved into
+  the legend ('payments · 30%'), the hole kept the choice (painted z-above the slices, centered
+  on the PIE — left:"center" centers on the chart, and a left-percent anchors the text's LEFT
+  edge), and a sublabel grounds the bare word ('the model's choice'). Confidence and the level
+  distribution are two separate model outputs — a bare 'confidence 0.5' under a 60% bar read as
+  the same number twice, so the caption splits: the score with the level it sits at/between
+  ('0.5 (between routine and today)'), then 'confidence in that score: 0.5'. And two small
+  ones: '647 ms' beside 'high_risk' read as a second risk score — say 'ms round trip'; and one
+  legend cannot key two encodings — the urgency bars dropped the team's teal for neutral gray,
+  leaving amber to mean 'the salient answer' in both panels.
