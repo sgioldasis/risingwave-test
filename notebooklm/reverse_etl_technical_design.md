@@ -1455,3 +1455,12 @@ boot recreates the database without touching volume-preserving starts.
   rather than leaving the claim in code — and the twin-funnel page gained cost chips
   (ingest read vs query-time read, live-timed from the same payload) because the values
   story and the cost story belong side by side.
+- Page 9's first chart became the tour's boxplot debut after two rounds of user catches. The
+  original overlaid value lines were literally invisible — three engines agreeing within ~0.1%
+  stack into one series — so accuracy moved to the only scale where it exists: ERROR vs exact,
+  HLL dots wandering inside the ±2% tolerance band. A per-day error scatter then gave way to the
+  distribution form (boxplot per engine, day-dots overlaid; two single-item boxplot series lay
+  their boxes side by side in the FIRST category band, so one series carries both). The chart
+  also surfaced a subtlety worth its own tooltip: bitmap's per-day numbers come from the 1-minute
+  MV, so its box collapses onto zero for history while today's dot trails the live events —
+  bitmap's 'error' column is really an MV-freshness column, and the tooltip says so.
