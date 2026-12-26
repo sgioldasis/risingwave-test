@@ -387,11 +387,11 @@ const FEATURE_ORDER = [
    doc:"https://docs.starrocks.io/docs/sql-reference/sql-statements/table_bucket_part_index/SELECT/SELECT_JOIN/",
    sub:"Attach the version of a dimension that was true at event time",
    blurb:[
-     "Slowly-changing dimensions — a risk score per country that changes weekly — create a classic hard problem: which version was true WHEN the event happened? StarRocks ships the answer as a join primitive: ASOF JOIN attaches, to each event, the single latest dimension row whose effective window contained the event time (country_scores carries the score; e.event_time >= c.ts).",
+     "Slowly-changing dimensions — a risk score per country that keeps changing — create a classic hard problem: which version was true WHEN the event happened? StarRocks ships the answer as a join primitive: ASOF JOIN attaches, to each event, the single latest dimension row whose effective window contained the event time (country_scores carries the score; e.event_time >= c.ts).",
      "A regular join would multiply events across every historical score; ASOF picks the single latest match at-or-before the event — the point-in-time semantics SCD2 joins need three CTEs to fake.",
      "Both sides must be real tables (a subquery right side is rejected), and the temporal condition accepts BIGINT / DATE / DATETIME only."],
    vs:{with:"Point-in-time lookup is a JOIN primitive — one statement, engine-optimized.", without:"Lateral joins / window-function gymnastics per query, or app-side matching."},
-   sql:"-- THE PROBLEM: a risk score per country changes over time — which\n-- version was true WHEN the event happened?\n-- THE MECHANISM: ASOF JOIN — attach the latest dimension row whose\n-- effective window contained the event (point-in-time lookup as a JOIN):\n-- the temporal condition e.event_time >= c.ts picks the latest score\n-- at-or-before the event. A regular join would multiply events across\n-- every historical score; ASOF picks exactly one — the SCD2 semantics\n-- three CTEs would fake. Gotchas: both sides must be real tables; the\n-- temporal key accepts BIGINT / DATE / DATETIME only\nSELECT DATE(e.event_time) AS day, e.country, COUNT(*) AS page_views,\n  round(AVG(c.risk_score), 4) AS avg_risk_score,\n  round(MAX(c.risk_score), 4) AS max_risk_score\nFROM (SELECT p.event_time, u.country FROM sr_local_db.page_views_direct p\n  JOIN sr_local_db.dim_users u ON p.user_id = u.user_id) e\nASOF JOIN sr_local_db.country_scores c\n  ON e.country = c.country AND e.event_time >= c.ts\nGROUP BY DATE(e.event_time), e.country",
+   sql:"-- THE PROBLEM: a risk score per country changes over time — which\n-- version was true WHEN the event happened?\n-- THE MECHANISM: ASOF JOIN — attach the latest dimension row whose\n-- effective window contained the event (point-in-time lookup as a JOIN):\n-- the temporal condition e.event_time >= c.ts picks the latest score\n-- at-or-before the event. A regular join would multiply events across\n-- every historical score; ASOF picks exactly one — the SCD2 semantics\n-- three CTEs would fake. Gotchas: both sides must be real tables; the\n-- temporal key accepts BIGINT / DATE / DATETIME only\nSELECT DATE(e.event_time) AS day, e.country, COUNT(*) AS page_views,\n  round(AVG(c.risk_score), 4) AS avg_risk_score,\n  round(MAX(c.risk_score), 4) AS max_risk_score\nFROM (SELECT p.event_time, u.country FROM sr_local_db.page_views_direct p\n  JOIN sr_local_db.dim_users u ON p.user_id = u.user_id) e\nASOF JOIN sr_local_db.country_scores c\n  ON e.country = c.country AND e.event_time >= c.ts\nGROUP BY DATE(e.event_time), e.country\n\n-- THE VERSIONS FEED: what the ASOF picks from — each country_scores row is\n-- a published version that holds until the next ts lands (the demo\n-- republishes hourly; all six countries share each hour's score, so the\n-- GROUP BY dedupes the per-country copies). The risk chart's staircase and\n-- dots are these rows\nSELECT ts, round(risk_score, 4) AS risk_score\nFROM sr_local_db.country_scores\nGROUP BY ts, risk_score\nORDER BY ts",
    poll:30},
   {id:"grouping-sets", title:"GROUPING SETS (one scan, every granularity)",
    superset:"starrocks-serving-features",
@@ -1843,17 +1843,24 @@ RENDERERS["computed-columns"] = function(gen){
   });
 };
 
+let _europeGeoP = null;   // the map geometry: fetched once per session
+
 RENDERERS["asof-join"] = function(gen){
   stage.innerHTML = "";
   blurbCard(stage, FE("asof-join").blurb, FE("asof-join").vs);
   const grid = el("div", "charts"); stage.appendChild(grid);
   const divA = chartCard(grid, "Page views per day");
-  const divB = chartCard(grid, "Avg country risk attached — holds until the next AS OF attach");
+  const divB = chartCard(grid, "The attached risk — each version holds until the next lands");
+  // the asof result is day x country — the geographic form the data
+  // already has. Geometry vendored to docs/poc/js/europe_demo.json so the
+  // page stays offline-capable; fetched once per session
+  const divM = chartCard(stage, "Where the views come from — color = views, label = the risk attached", true);
   const tbl = el("div"); stage.appendChild(tbl);
   sqlDetails(stage, FE("asof-join").sql);
+  _europeGeoP = _europeGeoP || fetch("/js/europe_demo.json").then(r => r.json());
   get("/api/asof").then(p => {
     if (gen !== routeGen) return;
-    if (chartError(divA, p)) { divB.innerHTML = ""; return; }
+    if (chartError(divA, p)) { divB.innerHTML = ""; divM.innerHTML = ""; return; }
     const rows = rowsBy(p);
     const byDay = {};
     rows.forEach(r => {
@@ -1886,23 +1893,158 @@ RENDERERS["asof-join"] = function(gen){
           colorStops: [{offset: 0, color: C.amber + "38"}, {offset: 1, color: C.amber + "05"}]}}},
         sparseDot)],
     });
+    // THE ATTACH MECHANICS: each country_scores row is a published version
+    // that holds until the next lands (the demo republishes hourly), so the
+    // staircase is drawn at that true granularity — the old day-avg line
+    // flattened 26 real changes into 2 steps, and the old "attach points"
+    // series just re-plotted that line's own values, meaning nothing
+    // (user catch: "what is attach points?"). The purple dots are the REAL
+    // version rows, one per published (ts, score)
+    const versions = (p.versions || []).map(v => [v[0], Number(v[1])]);
+    // day-band edges: full-day spans, the last clamped to the newest version
+    // (+45min) so the axis doesn't stretch into empty future. UTC calendar
+    // math on the date part only — the strings ECharts parses stay wall-clock
+    const plus1 = d => { const t = new Date(d + "T00:00:00Z");
+      t.setUTCDate(t.getUTCDate() + 1); return t.toISOString().slice(0, 10); };
+    const padTs = (ts, mins) => { const t = new Date(ts.replace(" ", "T") + "Z");
+      t.setUTCMinutes(t.getUTCMinutes() + mins);
+      return t.toISOString().slice(0, 16).replace("T", " "); };
+    const bandEnd = i => i === days.length - 1
+      ? padTs(versions[versions.length - 1][0], 45) : plus1(days[i]) + " 00:00:00";
     mount(divB, {
       grid: Object.assign({}, baseChart().grid, {right: 24}),
-      xAxis: Object.assign(baseChart().xAxis, {type: "category", data: days}),
-      yAxis: Object.assign(baseChart().yAxis, {type: "value", max: 1}),
+      xAxis: Object.assign(baseChart().xAxis, {type: "time",
+        // hour-only ticks: the day bands carry the dates — full date+time on
+        // every tick was the unreadable bottom row (user ask: "bands for day
+        // changes")
+        min: versions.length ? days[0] + " 00:00:00" : undefined,
+        max: versions.length ? bandEnd(days.length - 1) : undefined,
+        axisLabel: {color: C.muted, fontSize: 10, formatter: "{HH}:{mm}"}}),
+      yAxis: Object.assign(baseChart().yAxis, {type: "value",
+        max: Math.max(0.35, Math.ceil(Math.max(0.1, ...versions.map(v => v[1]), 0.1) * 1.15 * 20) / 20)}),
+      tooltip: Object.assign(baseChart().tooltip, {
+        confine: true,
+        // the mechanics sentence is long — let it wrap instead of running
+        // off the card (nowrap is the tooltip default)
+        extraCssText: "white-space:normal;max-width:400px;",
+        formatter: q => {
+          const p = q.find(x => x.seriesName === "score versions") || q[0];
+          if (!p || !Array.isArray(p.value)) return "";
+          // ground the "version" term: one publication = one country_scores
+          // row (user catch: "what is a score version?")
+          return `<b>risk score ${p.value[1]}</b> — one country_scores publication<br>` +
+            `effective ${String(p.value[0]).slice(0, 16)} · every country carries the same value each hour<br>` +
+            `<span style="color:#9a978d">every page view from that moment attached this score until ` +
+            `the next publication landed — the ASOF JOIN picks the latest at-or-before the event</span>`;
+        }}),
+      // color follows the held level: each step's hue = its score on the
+      // map's dark-teal→amber ramp — a second read of what y already says,
+      // not a new meaning (user ask: more color variation)
+      visualMap: {show: false, dimension: 1, seriesIndex: [0],
+        min: Math.floor(Math.min(0.3, ...versions.map(v => v[1])) * 20) / 20,
+        max: Math.ceil(Math.max(0.3, ...versions.map(v => v[1])) * 20) / 20,
+        inRange: {color: ["#3a4a46", C.teal, C.amber]}},
+      legend: Object.assign({}, baseChart().legend, {data: [
+        // the line has no single color (visualMap ramp) — the legend icon IS
+        // the ramp (mini dark-teal→amber gradient) and the label says what
+        // it encodes, else the coloring is unkeyed (user catch: "what do the
+        // colors mean here?")
+        {name: "score versions", itemStyle: {color: {type: "linear", x: 0, y: 0, x2: 1, y2: 0,
+          colorStops: [{offset: 0, color: "#31403c"}, {offset: 1, color: C.amber}]}}},
+        {name: "a new version lands", itemStyle: {color: C.purple}}],
+        formatter: name => name === "score versions" ? "score versions · color = level held" : name}),
       series: [
-        // step 'end': the attached risk stays flat until the next attach —
-        // the staircase IS the as-of join's semantics
-        Object.assign({name: "avg risk (day avg)", type: "line", step: "end",
-         data: days.map(d => Number((byDay[d].risk / byDay[d].n).toFixed(4))),
-         lineStyle: {width: 2.5, color: C.teal}, itemStyle: {color: C.teal}},
-         sparseDot),
-        {name: "attach points", type: "effectScatter",
-         data: days.map(d => Number((byDay[d].risk / byDay[d].n).toFixed(4))),
-         symbolSize: sparse ? 9 : 7, itemStyle: {color: C.purple},
-         rippleEffect: {scale: 2.8, brushType: "stroke"},
-         tooltip: {show: false}},
+        // step 'end': the attached score stays flat until the next version
+        // lands — the staircase IS the as-of join's semantics, one step per
+        // published version; colored per-step by the held level (visualMap)
+        {name: "score versions", type: "line", step: "end", showSymbol: false,
+         data: versions, lineStyle: {width: 2.5},
+         area: false,
+         // one tinted band per day — the day structure the hour-only axis
+         // ticks no longer spell out
+         markArea: {silent: true, data: days.map((d, i) => [
+           {name: d, xAxis: d + " 00:00:00",
+            itemStyle: {color: i % 2 === 0 ? "rgba(255,255,255,.035)" : "rgba(255,255,255,0)"},
+            label: {show: true, position: "insideTop", distance: 4,
+                    color: C.muted, fontSize: 10, fontWeight: 600}},
+           {xAxis: bandEnd(i)},
+         ])}},
+        {name: "a new version lands", type: "scatter", data: versions,
+         symbolSize: 6, itemStyle: {color: C.purple}},
       ],
+    });
+    // THE MAP: choropleth color = the risk the ASOF JOIN attached (the
+    // page's subject); label = country code + views. Non-demo countries
+    // render as quiet context
+    const byCountry = {};
+    rows.forEach(r => {
+      const c = byCountry[r.country] = byCountry[r.country] ||
+        {views: 0, risk: 0, max: 0, n: 0};
+      c.views += Number(r.page_views);
+      c.risk += Number(r.avg_risk_score); c.n += 1;
+      c.max = Math.max(c.max, Number(r.max_risk_score));
+    });
+    const CODE_TO_NAME = {GR: "Greece", ES: "Spain", PT: "Portugal",
+      IT: "Italy", RO: "Romania", CY: "Cyprus"};
+    const mapData = Object.entries(byCountry).map(([code, c]) => ({
+      name: CODE_TO_NAME[code] || code,
+      value: [code, c.views, Number((c.risk / c.n).toFixed(3)), c.max],
+      // the label carries the risk as TEXT: the seeded risks are nearly
+      // identical across countries (~0.13-0.15), so a risk choropleth
+      // renders every country the same color and says nothing (user catch:
+      // "I don't understand the risk"). Color = views (which differ 4x);
+      // risk reads as a number
+      label: {show: true, color: C.text, fontSize: 10, fontWeight: 600,
+        formatter: `${code}\n${c.views.toLocaleString("en-US")} views\nrisk ${Number((c.risk / c.n).toFixed(2))}`},
+    }));
+    // Rank-stepped fills: the exact views are printed on every country, so
+    // the fill's job is telling the countries APART — GR's ~4x lead on a
+    // linear 0-max scale compressed everyone else into one dark teal (user
+    // ask: "more color variation in the map"). Each distinct view count gets
+    // its own step of the dark-teal→amber ramp; ties (PT/ES) share a step
+    const RAMP6 = ["#31403c", "#3a4a46", "#4e7a70", C.teal, "#e0b073", C.amber];
+    const vLevels = [...new Set(mapData.map(d => d.value[1]))].sort((a, b) => a - b);
+    const pieces = vLevels.map((v, i) => ({min: v, max: v,
+      color: RAMP6[Math.round(i * (RAMP6.length - 1) / Math.max(1, vLevels.length - 1))]}))
+      .reverse(); // display top→bottom: most-viewed (amber) first
+    _europeGeoP.then(geo => {
+      if (gen !== routeGen) return;
+      echarts.registerMap("asof-europe", geo);
+      mount(divM, {
+        tooltip: Object.assign(baseChart().tooltip, {trigger: "item",
+          formatter: q => {
+            if (!q.value || q.value.length < 4) return q.name;
+            return `<b>${q.name} (${q.value[0]})</b><br>` +
+              `${q.marker} page views: <b>${Number(q.value[1]).toLocaleString("en-US")}</b>` +
+              `<br>${q.marker} avg risk attached: <b>${q.value[2]}</b> · max: <b>${q.value[3]}</b>` +
+              `<br><span style="color:#9a978d">the risk score that was true at each event's time — ` +
+              `attached by the ASOF JOIN from country_scores</span>`;
+          }}),
+        visualMap: {type: "piecewise", dimension: 1, pieces,
+          // left edge = the empty Atlantic — center put the legend on top of
+          // Italy, colliding with its label (seen in the zoom screenshot)
+          left: 10, bottom: 10, showLabel: false,
+          itemWidth: 14, itemHeight: 10, itemGap: 5,
+          text: ["more views", "fewer"],
+          textStyle: {color: C.muted, fontSize: 10}},
+        series: [{type: "map", map: "asof-europe", roam: false,
+          // layoutCenter/Size fill the tall card — the default bbox-fit
+          // floated Europe small in its top-left corner. 55% center put the
+          // map's bottom edge (Cyprus) at ~98% of the chart and clipped its
+          // 3-line label; 48% lifts everything clear
+          layoutCenter: ["50%", "48%"], layoutSize: "120%",
+          data: mapData,
+          itemStyle: {areaColor: "rgba(255,255,255,.04)",
+                      borderColor: "rgba(255,255,255,.14)", borderWidth: 0.7},
+          emphasis: {label: {show: true, color: C.text},
+                     itemStyle: {areaColor: C.amber, shadowBlur: 12,
+                                 shadowColor: "rgba(0,0,0,.5)" }},
+        }],
+      });
+    }).catch(() => {
+      if (gen !== routeGen) return;
+      divM.innerHTML = "";
+      divM.appendChild(el("div", "err", "map geometry failed to load (docs/poc/js/europe_demo.json)"));
     });
     tableCard(tbl, "Day × country — the ASOF result", p, 40);
   });
@@ -2686,9 +2828,9 @@ const LINEAGE = {
     ]), edges: [["page_views","page_views_direct_load"], ["page_views_direct_load","page_views_direct"],
       ["page_views_direct","asof_query"], ["dim_users","asof_query"], ["country_scores","asof_query"]],
     surfaces: {
-      "Avg country risk attached to page views (per day)":"asof_query",
+      "The attached risk — each version holds until the next lands":"asof_query",
       "Day × country — the ASOF result":"asof_query"},
-    readMatch: {"Avg country risk attached to page views (per day)": ["country_scores"],
+    readMatch: {"The attached risk — each version holds until the next lands": ["country_scores"],
       "Day × country — the ASOF result": ["country_scores"]} },
 
   "grouping-sets": { nodes: _FB.nodes.filter(n => ["page_views","page_views_direct_load","page_views_direct"].includes(n.id)).concat([

@@ -184,6 +184,17 @@ SQL_ASOF = (
     "ON e.country = c.country AND e.event_time >= c.ts "
     "GROUP BY DATE(e.event_time), e.country"
 )
+# The versions the ASOF picks from: each country_scores row is a published
+# version that holds until the next ts lands (the demo republishes hourly;
+# all six countries share each hour's score, so GROUP BY dedupes the copies).
+# The risk chart plots these as the real attach points — the old series
+# re-plotted the day-avg line's own values, which meant nothing (user catch:
+# "what is attach points?")
+SQL_ASOF_VERSIONS = (
+    "SELECT ts, round(risk_score, 4) AS risk_score "
+    "FROM sr_local_db.country_scores "
+    "GROUP BY ts, risk_score ORDER BY ts"
+)
 SQL_GROUPING_SETS = (
     "SELECT COALESCE(u.country, '(all countries)') AS country, "
     "COALESCE(CAST(DATE(p.event_time) AS VARCHAR), '(all days)') AS day, "
@@ -620,7 +631,9 @@ def _build_computed_columns():
 def _build_asof():
     r = _query(SQL_ASOF)
     rows = sorted(r["rows"], key=lambda x: (x[0], x[1]))
+    v = _query(SQL_ASOF_VERSIONS)
     return {"columns": r["columns"], "rows": rows,
+            "versions": v["rows"], "versions_sql": SQL_ASOF_VERSIONS,
             "meta": {"sql": SQL_ASOF}}
 
 
@@ -1406,6 +1419,12 @@ class DemoUIHandler(BaseHTTPRequestHandler):
         elif path == "/js/echarts.min.js":
             self._send(200, "application/javascript",
                        (JS_DIR / "echarts.min.js").read_bytes())
+        elif path == "/js/europe_demo.json":
+            # vendored Europe GeoJSON (35 trimmed Natural Earth features) —
+            # the asof page's choropleth geometry, offline-capable like the
+            # rest of the page's vendored assets
+            return self._send(200, "application/json",
+                              (JS_DIR / "europe_demo.json").read_bytes())
         elif path == "/favicon.ico":
             self._send(200, "image/svg+xml", FAVICON.encode())
         elif path.startswith("/api/"):
