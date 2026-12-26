@@ -1489,3 +1489,15 @@ boot recreates the database without touching volume-preserving starts.
   stuck: a map legend parked at left:'center' lands ON the geography (the empty Atlantic corner
   is the key's home), and a map bottom-aligned at layoutCenter 55% clips the edge region's
   3-line label — Cyprus cleared the card at 48%.
+- The grouping-sets treemap rounded out the honesty set with two layout-grade catches. A leaf
+  label that doesn't fit its tile doesn't just look broken — it LIES: the full date clipped to
+  its first pixels read as a value ("2026-1…" showing as "20" next to real counts), so tiles
+  too small for the short "Dec 26" form drop the label entirely (treemap area is proportional
+  to value, so a value threshold tracks the pixels; the tooltip carries the tile). And the
+  5-color country palette silently cycled on the 6th country — Cyprus repeated Romania's amber
+  while two more countries landed on near-identical teals — a categorical palette must have one
+  hue per series, never cycled. User preference settled the formats: "Dec 26" on tiles, "26 Dec
+  2026" in tooltips, ISO in the data and the table. Flags next to country codes came free: the
+  emoji are computed from the ISO-2 code itself (regional-indicator codepoints, no lookup
+  table) and macOS renders them in canvas text, so treemap bands, tooltip paths and the asof
+  map's labels all carry them.
