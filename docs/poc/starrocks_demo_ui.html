@@ -232,6 +232,11 @@ const C = {text:"#f1efe8", muted:"#b4b2a9", line:"#5f5e5a", amber:"#ef9f27",
            teal:"#7fb5a8", purple:"#a48bb4", dim:"#6b6963", bad:"#e06c5f", good:"#7fb56a"};
 const PALETTE = [C.amber, C.teal, C.purple, C.dim];
 
+/* flag emoji for an ISO-2 country code (regional-indicator symbols, computed
+   — no lookup table); macOS renders these in canvas text */
+const flag = code => /^[A-Z]{2}$/.test(code || "")
+  ? [...code].map(ch => String.fromCodePoint(0x1F1E6 + ch.charCodeAt(0) - 65)).join("") : "";
+
 function baseChart(){
   return {
     color: PALETTE,
@@ -1995,7 +2000,7 @@ RENDERERS["asof-join"] = function(gen){
       // "I don't understand the risk"). Color = views (which differ 4x);
       // risk reads as a number
       label: {show: true, color: C.text, fontSize: 10, fontWeight: 600,
-        formatter: `${code}\n${c.views.toLocaleString("en-US")} views\nrisk ${Number((c.risk / c.n).toFixed(2))}`},
+        formatter: `${flag(code)} ${code}\n${c.views.toLocaleString("en-US")} views\nrisk ${Number((c.risk / c.n).toFixed(2))}`},
     }));
     // Rank-stepped fills: the exact views are printed on every country, so
     // the fill's job is telling the countries APART — GR's ~4x lead on a
@@ -2014,7 +2019,7 @@ RENDERERS["asof-join"] = function(gen){
         tooltip: Object.assign(baseChart().tooltip, {trigger: "item",
           formatter: q => {
             if (!q.value || q.value.length < 4) return q.name;
-            return `<b>${q.name} (${q.value[0]})</b><br>` +
+            return `<b>${q.name} (${flag(q.value[0])} ${q.value[0]})</b><br>` +
               `${q.marker} page views: <b>${Number(q.value[1]).toLocaleString("en-US")}</b>` +
               `<br>${q.marker} avg risk attached: <b>${q.value[2]}</b> · max: <b>${q.value[3]}</b>` +
               `<br><span style="color:#9a978d">the risk score that was true at each event's time — ` +
@@ -2064,7 +2069,17 @@ RENDERERS["grouping-sets"] = function(gen){
     // treemap: the GROUPING SETS result already IS a tree — country
     // rollups contain their days; the chart just draws the containment
     // the query produced (tile = a day, block = a country rollup)
-    const treeColors = [C.amber, C.teal, C.purple, "#e0b15f", "#6f9e8f"];
+    // one hue per country — the old 5-color list cycled on the 6th country,
+    // so Cyprus repeated Romania's amber while two more countries landed on
+    // near-identical teals (user catch: "can we have different colors per
+    // country?")
+    const treeColors = [C.amber, C.teal, C.purple, "#6a9ed6", "#e07a5f", "#a8c56b"];
+    const MON = ["Jan", "Feb", "Mar", "Apr", "May", "Jun",
+                 "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    // tooltips read "24 Dec 2026" (user preference) — the ISO names stay in
+    // the data and the table
+    const fmtDay = s => /^\d{4}-\d{2}-\d{2}$/.test(s)
+      ? `${Number(s.slice(8))} ${MON[Number(s.slice(5, 7)) - 1]} ${s.slice(0, 4)}` : s;
     const tree = countryTotals.map((r, i) => ({
       name: r.country,
       itemStyle: {color: treeColors[i % treeColors.length]},
@@ -2075,17 +2090,29 @@ RENDERERS["grouping-sets"] = function(gen){
     mount(div, {
       tooltip: Object.assign(baseChart().tooltip, {trigger: "item",
         formatter: q => q.treePathInfo
-          ? `${q.treePathInfo.map(t => t.name).filter(Boolean).join(" › ")}<br><b>${Number(q.value).toLocaleString("en-US")}</b> page views`
-          : q.name}),
+          ? `${q.treePathInfo.map(t => /^\d{4}-/.test(t.name) ? fmtDay(t.name) : `${flag(t.name)} ${t.name}`).filter(Boolean).join(" › ")}<br><b>${Number(q.value).toLocaleString("en-US")}</b> page views`
+          : `${flag(q.name)} ${fmtDay(q.name)}`}),
       series: [{type: "treemap", roam: false, nodeClick: "zoomToNode",
         width: "94%", height: "86%", top: 24, left: "3%",
         breadcrumb: {show: true, itemStyle: {color: "rgba(255,255,255,.06)"},
           textStyle: {color: C.muted, fontSize: 10}},
         itemStyle: {borderColor: "#1f1e1d", borderWidth: 2, gapWidth: 2},
         label: {color: "#1f1e1d", fontSize: 11, fontWeight: 600,
-          formatter: p => `${p.name}\n${Number(p.value).toLocaleString("en-US")}`},
+          // "Dec 26" in the tile (user preference): the full date ellipsized
+          // into '2026-1…' fragments that read as values in narrow tiles
+          // (user catch: "some dates are cutoff"); the tooltip + breadcrumb
+          // keep the full date. Tiles too small for even the short date drop
+          // the label — a clipped fragment reads worse than nothing (treemap
+          // area is proportional to value, so the threshold tracks the pixels)
+          formatter: p => {
+            if (Number(p.value) < 50) return "";
+            const d = p.name.length === 10
+              ? `${MON[Number(p.name.slice(5, 7)) - 1]} ${Number(p.name.slice(8))}` : p.name;
+            return `${d}\n${Number(p.value).toLocaleString("en-US")}`;
+          }},
         upperLabel: {show: true, height: 22, color: "#1f1e1d",
-          fontWeight: 700, fontSize: 12},
+          fontWeight: 700, fontSize: 12,
+          formatter: p => `${flag(p.name)} ${p.name}`},
         levels: [
           {itemStyle: {borderWidth: 0, gapWidth: 3},
            // level 0 is the implicit root — without this its label band
