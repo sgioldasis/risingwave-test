@@ -1416,32 +1416,72 @@ RENDERERS["approximate-distincts"] = function(gen){
     const ocols = p.meta.overlap && p.meta.overlap.columns || [];
     const i_day = ocols.indexOf("day"), i_th = ocols.indexOf("overlap_theta"), i_ex = ocols.indexOf("overlap_exact");
     const odays = ov.map(r => r[i_day]);
-    // agreement plot: THETA estimate vs the exact INTERSECT ground truth —
-    // a point ON the diagonal means the sketch nailed it; the diagonal
-    // comes from two pinned coords (markLine's value form only draws
-    // horizontal/vertical lines)
+    // one row per day: THETA dot vs exact dot, with the deviation % as the
+    // row's verdict. The old agreement scatter needed the reader to do
+    // math against a diagonal, its axes printed machine floats, and three
+    // of four dots crammed into a corner (user catch, 2026-12-26). Here a
+    // ringed dot means "the sketch nailed it" — the page-3 idiom
     const allOv = ov.flatMap(r => [Number(r[i_th]), Number(r[i_ex])]).filter(Number.isFinite);
-    const ovMax = Math.max(10, ...allOv) * 1.06;
+    const ovMax = Math.max(10, ...allOv) * 1.15;
     mount(tdiv, {
       legend: {show: false},
       tooltip: Object.assign(baseChart().tooltip, {trigger: "item",
-        formatter: q => `${q.data.name}<br>${q.marker} THETA: <b>${Number(q.data.value[0]).toLocaleString("en-US")}</b>` +
-          `<br>${q.marker} exact: <b>${Number(q.data.value[1]).toLocaleString("en-US")}</b>`}),
-      grid: Object.assign({}, baseChart().grid, {right: 24}),
-      xAxis: Object.assign(baseChart().xAxis, {type: "value", max: ovMax, min: 0,
-        name: "exact INTERSECT", nameTextStyle: {color: C.muted, fontSize: 10}}),
-      yAxis: Object.assign(baseChart().yAxis, {type: "value", max: ovMax,
-        name: "THETA (estimate)", nameTextStyle: {color: C.muted, fontSize: 10}}),
-      series: [{type: "scatter", symbolSize: 12,
-        itemStyle: {color: C.amber, borderColor: "#1f1e1d", borderWidth: 1.5},
-        emphasis: {focus: "series"},
-        // the pinned diagonal: everything on it is exact recovery
-        markLine: {silent: true, symbol: "none",
-          lineStyle: {color: C.teal, type: "dashed", width: 1.4},
-          label: {color: C.teal, fontSize: 10, formatter: "perfect agreement"},
-          data: [[{coord: [0, 0]}, {coord: [ovMax, ovMax]}]]},
-        data: ov.map(r => ({name: String(r[i_day]), value: [Number(r[i_ex]), Number(r[i_th])]})),
+        formatter: q => {
+          const [row, th, exv] = q.data.value;
+          const dev = exv ? ((th - exv) / exv) * 100 : 0;
+          const collapse = Math.abs(dev) < 0.5
+            ? `<br><span style="color:${C.muted}">${Number(exv).toLocaleString("en-US")} vs ${th.toFixed(1)} — ` +
+              `too close to draw separately: one ringed dot</span>` : "";
+          return `${odays[row]}<br>${q.marker} THETA estimate: <b>${th.toFixed(1)}</b>` +
+            `<br>${q.marker} exact INTERSECT: <b>${Number(exv).toLocaleString("en-US")}</b>` +
+            `<br><span style="color:${Math.abs(dev) < 1 ? C.good : C.amber}">estimation error: ` +
+            `<b>${(dev >= 0 ? "+" : "") + dev.toFixed(2)}%</b></span>${collapse}`;
+        }}),
+      grid: Object.assign({}, baseChart().grid, {right: 70, bottom: 34}),
+      xAxis: Object.assign(baseChart().xAxis, {type: "value", min: 0, max: ovMax,
+        axisLabel: {color: C.muted, fontSize: 10,
+                    formatter: v => Math.round(v).toLocaleString("en-US")}}),
+      yAxis: Object.assign(baseChart().yAxis, {type: "category", data: odays,
+        inverse: true, axisLabel: {color: C.muted, fontSize: 10}}),
+      series: [{type: "custom", name: "THETA vs exact",
+        renderItem: (params, api) => {
+          const row = api.value(0), th = api.value(1), exv = api.value(2);
+          const pT = api.coord([th, row]), pE = api.coord([exv, row]);
+          const dev = exv ? ((th - exv) / exv) * 100 : 0;
+          const kids = [];
+          if (Math.abs(dev) < 0.5) {
+            // collapsed pair: the estimate landed on the truth — one amber
+            // dot ringed teal, the agreement itself visible
+            kids.push({type: "circle", shape: {cx: pT[0], cy: pT[1], r: 6},
+              style: {fill: C.amber, stroke: C.teal, lineWidth: 2.5}});
+          } else {
+            kids.push(
+              {type: "line", shape: {x1: pE[0], y1: pE[1], x2: pT[0], y2: pT[1]},
+               style: {stroke: "rgba(180,178,169,.5)", lineWidth: 1.5}},
+              {type: "circle", shape: {cx: pE[0], cy: pE[1], r: 5},
+               style: {fill: "#1f1e1d", stroke: C.teal, lineWidth: 2}},
+              {type: "circle", shape: {cx: pT[0], cy: pT[1], r: 5},
+               style: {fill: C.amber, stroke: "#1f1e1d", lineWidth: 1.5}});
+          }
+          kids.push({type: "text", style: {
+            x: api.coord([ovMax * 0.985, row])[0], y: pT[1] + 4,
+            text: (dev >= 0 ? "+" : "") + dev.toFixed(1) + "%",
+            fill: Math.abs(dev) < 1 ? C.good : C.amber,
+            fontSize: 11, fontWeight: 600, align: "right"}});
+          return {type: "group", children: kids};
+        },
+        data: ov.map(r => ({value: [odays.indexOf(r[i_day]),
+          Number(r[i_th]), Number(r[i_ex])]})),
+        encode: {x: [1, 2], y: 0},
       }],
+      // the color key — the ringed-dot idiom is page 3's, but this page
+      // never explained it (user catch: "what are the green dots?")
+      graphic: [{type: "text", left: "center", bottom: 2,
+        style: {text: "{theta|● THETA estimate}    {exact|○ exact INTERSECT}    {both|◉ ringed = both agree}",
+          fill: C.muted, fontSize: 10,
+          rich: {theta: {fill: C.amber, fontSize: 10},
+                 exact: {fill: C.teal, fontSize: 10},
+                 both: {fill: C.text, fontSize: 10}}}}],
     });
   });
 };
