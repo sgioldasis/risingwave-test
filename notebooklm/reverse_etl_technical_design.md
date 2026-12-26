@@ -1501,3 +1501,23 @@ boot recreates the database without touching volume-preserving starts.
   emoji are computed from the ISO-2 code itself (regional-indicator codepoints, no lookup
   table) and macOS renders them in canvas text, so treemap bands, tooltip paths and the asof
   map's labels all carry them.
+- The workload-groups page accumulated its own set of rules, one per user catch. A single
+  parallel series with per-DATA lineStyle colored every non-pinned group the same gray and
+  keyed nothing — one series PER group gives each line a legend key, and the hue list rides the
+  option-level color palette so the lines and the legend icons are driven by one source and
+  cannot drift apart. A legend that clears the middle axis's name at one viewport height sits
+  right on it at a shorter window — pixel clearances don't survive responsiveness; the legend
+  became a solid chip (background + border, the tooltip's own recipe) and is readable over
+  whatever it lands on. The data lines painted straight over the tick numbers whose values they
+  share (cpu 100/80 are exactly where two groups live) — each tick number rides a knockout chip,
+  a background in the card's own darkness with a same-color border that erases the line around
+  the text. 'min since update' was ungrounded jargon for the snapshot row's age; the axis reads
+  'snapshot age (min)' and the tooltip carries the purpose of every group ('what are the other
+  groups used for?' — only rg_superset_demo has a classifier; default_mv_wg is the engine's
+  throttled refresh slice, default_wg the catch-all). And the timezone lesson: the cluster
+  stores UTC-naive DATETIMEs, and printing one bare read as a wrong local clock even when the
+  minutes-ago arithmetic was right — tooltips now render the viewer's locale FIRST (the browser
+  knows the zone) with the stored UTC frame in parentheses. The live SHOW RESOURCE GROUPS ALL
+  table dropped the nine columns the demo never sets (big-query quarantine limits at 0,
+  exclusive CPU null) for the five that carry the story — a column of nulls and zeroes is not
+  honesty, it is noise the reader pays for.
