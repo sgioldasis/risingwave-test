@@ -1417,3 +1417,23 @@ boot recreates the database without touching volume-preserving starts.
   removed the demo's last static storage credentials.
 - The warehouse statement deadline (~600s client-side) is the wall no client change
   removes; the bulk-baseline pattern (batched commits) answers it for large first runs.
+- The demo UI's charts had converged on one look — nearly every page was the same
+  line-or-bars form — so the tour was redrawn as an ECharts showcase with the form
+  chosen by what the data IS: the overview's pipeline as a sankey, the federated
+  funnel as a themeRiver (the hot/cold seam became KPI chips — markLine is
+  cartesian-only and a river has no axis to pin to), ingest-vs-direct as a dumbbell
+  whose collapsed pair renders as one amber dot in a teal ring (the agreement itself
+  visible), sketch accuracy as effectScatter dots inside a ±2% band plus a THETA-vs-exact
+  agreement scatter on the y=x diagonal, upsert as a horizontal stack (current state +
+  collapsed-by-upsert = every event), the two mechanisms as coincident radar polygons
+  (per-indicator min so negative reversal totals don't clamp), rewrite cost as a
+  speed-up gauge, minute-rates as an hour x metric heatmap, ASOF as a step line (the
+  staircase IS the semantics, views and risk split onto one axis each), GROUPING SETS
+  as a treemap (the rollups already are the tree), the twin totals as polar bars, the
+  resource groups as parallel coordinates, the UDF verdict as a gauge with the >=0.5
+  flag band on the dial, and the benchmark catalog as log-scale bars plus a nightingale
+  rose. The shared mount() pass learned one rule the hard way: cartesian-only styling
+  (dataZoom sliders, bar-end labels, area gradients) must stay off non-cartesian
+  coordinate systems — a dataZoom with no matching axis renders as an inert frame —
+  and sparse histories need forced labelled dots, because an unsymbolled line with a
+  single point draws nothing at all.

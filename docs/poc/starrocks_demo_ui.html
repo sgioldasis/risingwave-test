@@ -611,9 +611,13 @@ function mount(el, option){
                      label: {backgroundColor: "#3a3835", color: C.text}}});
   }
   // long histories get an interactive range slider — the demo moment:
-  // scrub time while the MV refreshes underneath
+  // scrub time while the MV refreshes underneath. Cartesian-only: a
+  // dataZoom with no matching axis (sankey/treemap/pie…) renders an inert
+  // slider frame on non-cartesian charts.
+  const cartesian = allSeries.length > 0 &&
+    allSeries.every(s => ["line", "bar", "custom"].includes(s.type));
   const longest = Math.max(0, ...allSeries.map(s => Array.isArray(s.data) ? s.data.length : 0));
-  if (longest >= 14) {
+  if (longest >= 14 && cartesian) {
     option.grid = Object.assign({}, option.grid || baseChart().grid, {bottom: 34});
     option.dataZoom = option.dataZoom || [
       {type: "inside"},
@@ -916,6 +920,47 @@ RENDERERS[""] = function(gen){
     without: "Dashboards query RisingWave live (state that must stay hot and up), Postgres copies you keep in sync yourself, or the lake through an external engine — seconds per query and compute cost on every refresh.",
   });
   const health = el("div", "health"); stage.appendChild(health);
+  // the pipeline as one glance — sankey (the flow shape IS the story:
+  // topics fan into loads, converge on tables, and everything serves out)
+  const flowDiv = chartCard(stage, "The pipeline — events flow left to right, everything converges on the serving layer", true);
+  mount(flowDiv, {
+    tooltip: Object.assign(baseChart().tooltip, {trigger: "item",
+      formatter: p => p.dataType === "edge"
+        ? `${p.data.source} → ${p.data.target}` : p.name}),
+    legend: {show: false},
+    series: [{type: "sankey", left: 10, right: 130, top: 10, bottom: 10,
+      nodeGap: 10, nodeWidth: 12,
+      data: [
+        {name: "Kafka topics", itemStyle: {color: "#ff9f43"}},
+        {name: "Routine Loads", itemStyle: {color: "#e06c5f"}},
+        {name: "HTTP stream load", itemStyle: {color: "#e06c5f"}},
+        {name: "SR tables", itemStyle: {color: C.amber}},
+        {name: "SR aggregates", itemStyle: {color: C.teal}},
+        {name: "SR MVs", itemStyle: {color: C.purple}},
+        {name: "Serving layer", itemStyle: {color: "#f1efe8"}},
+        {name: "BI / demo UI", itemStyle: {color: C.dim}},
+        {name: "RisingWave", itemStyle: {color: C.dim}},
+        {name: "Iceberg lake", itemStyle: {color: C.dim}},
+      ],
+      links: [
+        {source: "Kafka topics", target: "Routine Loads", value: 4},
+        {source: "Kafka topics", target: "RisingWave", value: 2},
+        {source: "HTTP stream load", target: "SR tables", value: 1},
+        {source: "Routine Loads", target: "SR tables", value: 2},
+        {source: "Routine Loads", target: "SR aggregates", value: 2},
+        {source: "SR tables", target: "SR MVs", value: 1},
+        {source: "SR tables", target: "Serving layer", value: 1},
+        {source: "SR aggregates", target: "Serving layer", value: 2},
+        {source: "SR MVs", target: "Serving layer", value: 1},
+        {source: "RisingWave", target: "Serving layer", value: 2},
+        {source: "Iceberg lake", target: "Serving layer", value: 1},
+        {source: "Serving layer", target: "BI / demo UI", value: 6},
+      ],
+      lineStyle: {color: "gradient", opacity: 0.35, curveness: 0.55},
+      emphasis: {focus: "adjacency"},
+      label: {color: C.text, fontSize: 11},
+    }],
+  });
   paintActionRow(stage, [
     {kind: "seed-history", label: "Seed 3 days of history",
      cap: "Tour utility — appends ~1.7k synthetic back-dated funnel events through the real pipeline (Redpanda → Routine Loads AND RisingWave). NOT idempotent: each click adds more. The stream-load and tombstone demos moved to their own pages (3, 4)."},
@@ -1088,45 +1133,11 @@ function paintActionRow(container, actions, resultEl){
   container.appendChild(wrap);
 }
 
-function dailyLine(div, series, days, seam){
-  // same single-point rule as the rewrite pages: an unsymbolled line with
-  // one day of data draws nothing
-  const showSymbol = days.length <= 2;
-  const extra = {};
-  if (seam) {
-    // the hot/cold SEAM (federated page): RW's earliest window — left of
-    // it the view reads the lake, at/right of it it reads RW. The seam
-    // isn't a calendar date; marking it turns the page's thesis visual.
-    extra.markLine = {silent: true, symbol: "none",
-      lineStyle: {color: C.amber, type: "dashed", width: 1.5},
-      label: {color: C.amber, fontSize: 10,
-              formatter: "RW's earliest window — the seam"},
-      data: [{xAxis: seam}]};
-    extra.markArea = {silent: true,
-      itemStyle: {color: "rgba(239,159,39,.06)"},
-      data: [[{xAxis: seam}, {xAxis: days[days.length - 1] || seam}]]};
-  }
-  mount(div, {
-    // extra right padding so the end labels have room to breathe
-    grid: Object.assign({}, baseChart().grid, {right: 62}),
-    xAxis: Object.assign(baseChart().xAxis, {type: "category", data: days}),
-    yAxis: Object.assign(baseChart().yAxis, {type: "value"}),
-    series: series.map((s, i) => Object.assign(
-      {showSymbol, symbolSize: 7,
-       // direct-label the line's terminus: the current values must not
-       // require hovering a tooltip to be read (user review 2026-12-20)
-       endLabel: {show: true, distance: 6, color: C.text, fontSize: 11,
-                  fontWeight: 600,
-                  formatter: p => Number(p.value).toLocaleString("en-US")},
-       labelLayout: {hideOverlap: true}},
-      s, {showSymbol}, i === 0 ? extra : {})),
-  });
-}
-
 RENDERERS["federated-serving"] = function(gen){
   stage.innerHTML = "";
   blurbCard(stage, FE("federated-serving").blurb, FE("federated-serving").vs);
-  const div = chartCard(stage, "Daily funnel — hot + cold, one view", true);
+  const chips = el("div"); stage.appendChild(chips);
+  const div = chartCard(stage, "The funnel as a river — event volume flowing through time", true);
   const tbl = el("div"); stage.appendChild(tbl);
   sqlDetails(stage, FE("federated-serving").sql);
   get("/api/funnel/serving").then(p => {
@@ -1135,11 +1146,30 @@ RENDERERS["federated-serving"] = function(gen){
     const rows = rowsBy(p).reverse();
     const seamDay = p.meta && p.meta.rw_earliest
       ? String(p.meta.rw_earliest).slice(0, 10) : null;
-    dailyLine(div, [
-      {name: "viewers", type: "line", data: rows.map(r => r.viewers), smooth: true, showSymbol: false},
-      {name: "carters", type: "line", data: rows.map(r => r.carters), smooth: true, showSymbol: false},
-      {name: "purchasers", type: "line", data: rows.map(r => r.purchasers), smooth: true, showSymbol: false},
-    ], rows.map(r => r.day), seamDay);
+    chips.innerHTML = "";
+    kpi(chips, [
+      ["seam — RW's earliest window", seamDay || "—"],
+      ["left of the seam", "the view reads the lake"],
+      ["at/right of it", "it reads RisingWave"],
+    ]);
+    // themeRiver: the three stages as one flowing stream — the widening
+    // toward the right IS the funnel growing. The seam is told in the
+    // chips (markLine is cartesian-only; a river has no x-axis to pin to)
+    const river = [];
+    ["viewers", "carters", "purchasers"].forEach(k =>
+      rows.forEach(r => river.push([r.day, Number(r[k]), k])));
+    mount(div, {
+      legend: Object.assign(baseChart().legend, {data: ["viewers", "carters", "purchasers"]}),
+      tooltip: Object.assign(baseChart().tooltip, {trigger: "axis"}),
+      singleAxis: {type: "time", top: 40, bottom: 34,
+        axisLabel: {color: C.muted, fontSize: 10},
+        axisLine: {lineStyle: {color: C.line}},
+        splitLine: {show: false}},
+      series: [{type: "themeRiver", data: river,
+        label: {show: false},
+        emphasis: {focus: "series", itemStyle: {shadowBlur: 14, shadowColor: "rgba(0,0,0,.5)"}},
+        blur: {itemStyle: {opacity: 0.12}}}],
+    });
     tableCard(tbl, "Daily totals (newest first)", p, 15);
   });
 };
@@ -1155,11 +1185,26 @@ RENDERERS["cached-serving"] = function(gen){
     if (gen !== routeGen) return;
     if (chartError(div, p)) return;
     const rows = rowsBy(p).reverse();
-    dailyLine(div, [
-      {name: "viewers", type: "line", data: rows.map(r => r.viewers), smooth: true, showSymbol: false},
-      {name: "carters", type: "line", data: rows.map(r => r.carters), smooth: true, showSymbol: false},
-      {name: "purchasers", type: "line", data: rows.map(r => r.purchasers), smooth: true, showSymbol: false},
-    ], rows.map(r => r.day));
+    // stacked area: the MV's daily snapshot as composition — the bands'
+    // total height is total events, each band one funnel stage (the mount
+    // pass skips gradients on stacked series, so each carries its own)
+    const stages = [
+      {name: "viewers", key: "viewers", hex: PALETTE[0]},
+      {name: "carters", key: "carters", hex: PALETTE[1]},
+      {name: "purchasers", key: "purchasers", hex: PALETTE[2]},
+    ];
+    mount(div, {
+      grid: Object.assign({}, baseChart().grid, {right: 24}),
+      xAxis: Object.assign(baseChart().xAxis, {type: "category", data: rows.map(r => r.day),
+        boundaryGap: false}),
+      yAxis: Object.assign(baseChart().yAxis, {type: "value"}),
+      series: stages.map(s => ({
+        name: s.name, type: "line", stack: "funnel", data: rows.map(r => Number(r[s.key])),
+        smooth: true, showSymbol: false, lineStyle: {width: 1},
+        areaStyle: {color: {
+          type: "linear", x: 0, y: 0, x2: 0, y2: 1,
+          colorStops: [{offset: 0, color: s.hex + "55"}, {offset: 1, color: s.hex + "14"}]}}})),
+    });
     chips.innerHTML = "";
     kpi(chips, [
       ["MV freshest window", p.meta.mv_max_window_start || "—"],
@@ -1183,14 +1228,52 @@ RENDERERS["ingest-aggregates"] = function(gen){
     const direct = rowsBy(p.meta.direct).reverse();
     const days = agg.map(r => r.day);
     const dmap = Object.fromEntries(direct.map(r => [r.day, r]));
+    // dumbbell (custom series): each day draws ONE vertical pair — the
+    // ingest-maintained dot and the query-time dot joined by a thread.
+    // The pair collapsing to a single dot IS the page's thesis: two
+    // computation paths, identical numbers
     mount(div, {
+      legend: {show: false},
+      tooltip: Object.assign(baseChart().tooltip, {trigger: "item",
+        formatter: q => {
+          const [d, a, b] = q.data.value;
+          return `${days[d]}<br>${q.marker} AGGREGATE KEY: <b>${Number(a).toLocaleString("en-US")}</b>` +
+            `<br>${q.marker} direct view: <b>${Number(b).toLocaleString("en-US")}</b>`;
+        }}),
+      grid: Object.assign({}, baseChart().grid, {right: 24}),
       xAxis: Object.assign(baseChart().xAxis, {type: "category", data: days}),
       yAxis: Object.assign(baseChart().yAxis, {type: "value"}),
-      series: [
-        {name: "AGGREGATE KEY viewers", type: "bar", data: agg.map(r => r.viewers), barMaxWidth: 14},
-        {name: "direct-view viewers", type: "bar",
-         data: days.map(d => (dmap[d] || {}).viewers ?? null), barMaxWidth: 14},
-      ],
+      series: [{type: "custom", name: "agg ↔ direct",
+        renderItem: (params, api) => {
+          const d = api.value(0), av = api.value(1), dv = api.value(2);
+          const a = api.coord([d, av]), b = api.coord([d, dv]);
+          const dot = (pt, col) => ({type: "circle", shape: {cx: pt[0], cy: pt[1], r: 4},
+            style: {fill: col, stroke: "#1f1e1d", lineWidth: 1.5}});
+          const kids = [];
+          if (Number(av) === Number(dv)) {
+            // the pair collapsed: two mechanisms, one dot — amber fill with
+            // a teal ring so the agreement itself is visible
+            kids.push({type: "circle", shape: {cx: a[0], cy: a[1], r: 5},
+              style: {fill: C.amber, stroke: C.teal, lineWidth: 2.5}});
+          } else {
+            kids.push(
+              {type: "line", shape: {x1: a[0], y1: a[1], x2: b[0], y2: b[1]},
+               style: {stroke: "rgba(180,178,169,.45)", lineWidth: 1.5}},
+              dot(a, C.amber), dot(b, C.teal));
+          }
+          if (days.length <= 6) {
+            // sparse history: carry the value on the chart (the dense
+            // version reads it from the tooltip)
+            kids.push({type: "text", style: {
+              x: a[0], y: a[1] - 12, text: Number(av).toLocaleString("en-US"),
+              fill: C.text, fontSize: 10, align: "center"}});
+          }
+          return {type: "group", children: kids};
+        },
+        data: days.map((day, i) => ({value: [i, Number(agg[i].viewers),
+          Number((dmap[day] || {}).viewers ?? agg[i].viewers)]})),
+        encode: {x: 0, y: [1, 2]},
+      }],
     });
   });
 };
@@ -1224,11 +1307,19 @@ RENDERERS["approximate-distincts"] = function(gen){
       xAxis: Object.assign(baseChart().xAxis, {type: "category", data: days}),
       yAxis: Object.assign(baseChart().yAxis, {type: "value"}),
       series: [
-        {name: "COUNT DISTINCT", type: "bar", data: ex.map(r => r.viewers), barMaxWidth: 14},
-        {name: "BITMAP", type: "bar", data: days.map(d => (smap[d] || {}).viewers_bitmap ?? null), barMaxWidth: 14},
-        {name: "HLL", type: "bar", data: days.map(d => (smap[d] || {}).viewers_hll ?? null), barMaxWidth: 14,
+        {name: "COUNT DISTINCT (exact)", type: "line", data: ex.map(r => r.viewers),
+         lineStyle: {width: 2.5, color: C.amber}, itemStyle: {color: C.amber},
+         symbol: "circle", symbolSize: 5, z: 3},
+        {name: "BITMAP (exact too)", type: "line",
+         data: days.map(d => (smap[d] || {}).viewers_bitmap ?? null),
+         lineStyle: {width: 1, color: C.teal, type: "dashed"}, itemStyle: {color: C.teal},
+         symbol: "none", z: 2},
+        {name: "HLL (~1-2%)", type: "effectScatter",
+         data: days.map(d => (smap[d] || {}).viewers_hll ?? null),
+         symbolSize: 7, itemStyle: {color: C.purple}, z: 4,
+         rippleEffect: {scale: 2.6, brushType: "stroke"},
          // the ±2% tolerance band around the EXACT count — HLL's error is
-         // supposed to stay inside it; the bars wandering inside the band
+         // supposed to stay inside it; the dots wandering inside the band
          // IS the page's accuracy story, drawn not told
          markArea: {silent: true, itemStyle: {color: "rgba(183,148,224,.12)"},
            // index pairs (i-0.5 → i+0.5) make each band exactly one
@@ -1245,13 +1336,32 @@ RENDERERS["approximate-distincts"] = function(gen){
     const ocols = p.meta.overlap && p.meta.overlap.columns || [];
     const i_day = ocols.indexOf("day"), i_th = ocols.indexOf("overlap_theta"), i_ex = ocols.indexOf("overlap_exact");
     const odays = ov.map(r => r[i_day]);
+    // agreement plot: THETA estimate vs the exact INTERSECT ground truth —
+    // a point ON the diagonal means the sketch nailed it; the diagonal
+    // comes from two pinned coords (markLine's value form only draws
+    // horizontal/vertical lines)
+    const allOv = ov.flatMap(r => [Number(r[i_th]), Number(r[i_ex])]).filter(Number.isFinite);
+    const ovMax = Math.max(10, ...allOv) * 1.06;
     mount(tdiv, {
-      xAxis: Object.assign(baseChart().xAxis, {type: "category", data: odays}),
-      yAxis: Object.assign(baseChart().yAxis, {type: "value"}),
-      series: [
-        {name: "THETA (estimate)", type: "bar", data: ov.map(r => r[i_th]), barMaxWidth: 18},
-        {name: "exact INTERSECT", type: "bar", data: ov.map(r => r[i_ex]), barMaxWidth: 18},
-      ],
+      legend: {show: false},
+      tooltip: Object.assign(baseChart().tooltip, {trigger: "item",
+        formatter: q => `${q.data.name}<br>${q.marker} THETA: <b>${Number(q.data.value[0]).toLocaleString("en-US")}</b>` +
+          `<br>${q.marker} exact: <b>${Number(q.data.value[1]).toLocaleString("en-US")}</b>`}),
+      grid: Object.assign({}, baseChart().grid, {right: 24}),
+      xAxis: Object.assign(baseChart().xAxis, {type: "value", max: ovMax, min: 0,
+        name: "exact INTERSECT", nameTextStyle: {color: C.muted, fontSize: 10}}),
+      yAxis: Object.assign(baseChart().yAxis, {type: "value", max: ovMax,
+        name: "THETA (estimate)", nameTextStyle: {color: C.muted, fontSize: 10}}),
+      series: [{type: "scatter", symbolSize: 12,
+        itemStyle: {color: C.amber, borderColor: "#1f1e1d", borderWidth: 1.5},
+        emphasis: {focus: "series"},
+        // the pinned diagonal: everything on it is exact recovery
+        markLine: {silent: true, symbol: "none",
+          lineStyle: {color: C.teal, type: "dashed", width: 1.4},
+          label: {color: C.teal, fontSize: 10, formatter: "perfect agreement"},
+          data: [[{coord: [0, 0]}, {coord: [ovMax, ovMax]}]]},
+        data: ov.map(r => ({name: String(r[i_day]), value: [Number(r[i_ex]), Number(r[i_th])]})),
+      }],
     });
   });
 };
@@ -1270,12 +1380,21 @@ RENDERERS["upsert-semantics"] = function(gen){
     const types = [...new Set([...log.map(r => r.type), ...pk.map(r => r.type)])].sort();
     const logMap = Object.fromEntries(log.map(r => [r.type, r]));
     const pkMap = Object.fromEntries(pk.map(r => [r.type, r]));
+    // horizontal stacked: per type, the events the log kept vs the ones
+    // upsert collapsed — the two segments TOGETHER are every event, so the
+    // bars all reach the same total and the stack split IS the semantics
     mount(divA, {
-      xAxis: Object.assign(baseChart().xAxis, {type: "category", data: types}),
-      yAxis: Object.assign(baseChart().yAxis, {type: "value"}),
+      grid: Object.assign({}, baseChart().grid, {right: 30}),
+      xAxis: Object.assign(baseChart().xAxis, {type: "value"}),
+      yAxis: Object.assign(baseChart().yAxis, {type: "category", data: types}),
       series: [
-        {name: "wallet_transactions_log — every event (DUPLICATE KEY)", type: "bar", data: types.map(t => logMap[t] ? Number(logMap[t].total_amount) : 0), barMaxWidth: 22},
-        {name: "wallet_transactions_direct_kafka — current state (PRIMARY KEY)", type: "bar", data: types.map(t => pkMap[t] ? Number(pkMap[t].total_amount) : 0), barMaxWidth: 22},
+        {name: "current state (PRIMARY KEY table)", type: "bar", stack: "events",
+         data: types.map(t => pkMap[t] ? Number(pkMap[t].cnt) : 0), barMaxWidth: 22,
+         itemStyle: {color: C.amber}},
+        {name: "collapsed by re-sent keys", type: "bar", stack: "events",
+         data: types.map(t => logMap[t] && pkMap[t]
+           ? Math.max(0, Number(logMap[t].cnt) - Number(pkMap[t].cnt)) : 0),
+         barMaxWidth: 22, itemStyle: {color: "rgba(107,105,99,.55)"}},
       ],
     });
     tableCard(tblA, "wallet_transactions_log — every event, appended (DUPLICATE KEY)", p.meta.log_latest, 10);
@@ -1299,13 +1418,34 @@ RENDERERS["sync-rollup-mv"] = function(gen){
     const types = [...new Set([...mv.map(r => r.type), ...ag.map(r => r.type)])].sort();
     const m = {mv: Object.fromEntries(mv.map(r => [r.type, r])),
                ag: Object.fromEntries(ag.map(r => [r.type, r]))};
+    // radar: one axis per wallet type, one polygon per mechanism. The two
+    // polygons sitting EXACTLY on top of each other is the page's point —
+    // query-time rewrite and ingest maintenance land on identical numbers
+    const maxVal = Math.max(1, ...types.map(t =>
+      Math.max(Number(m.mv[t]?.total_amount || 0), Number(m.ag[t]?.total_amount || 0)))) * 1.12;
+    // per-indicator floor: wallet totals go negative (reversals) — a radar
+    // indicator defaults its min to 0 and would clamp the spoke to nothing
+    const minVal = Math.min(0, ...types.map(t =>
+      Math.min(Number(m.mv[t]?.total_amount || 0), Number(m.ag[t]?.total_amount || 0))));
     mount(div, {
-      xAxis: Object.assign(baseChart().xAxis, {type: "category", data: types}),
-      yAxis: Object.assign(baseChart().yAxis, {type: "value"}),
-      series: [
-        {name: "sync MV (base-table query, rewritten)", type: "bar", data: types.map(t => Number(m.mv[t]?.total_amount || 0)), barMaxWidth: 18},
-        {name: "AGGREGATE KEY (ingest-maintained)", type: "bar", data: types.map(t => Number(m.ag[t]?.total_amount || 0)), barMaxWidth: 18},
-      ],
+      tooltip: Object.assign(baseChart().tooltip, {trigger: "item"}),
+      radar: {indicator: types.map(t => ({name: t, max: maxVal, min: minVal})),
+        radius: "78%", center: ["50%", "52%"],
+        axisName: {color: C.muted, fontSize: 11},
+        splitLine: {lineStyle: {color: "rgba(255,255,255,.09)"}},
+        splitArea: {areaStyle: {color: ["rgba(255,255,255,.015)", "transparent"]}},
+        axisLine: {lineStyle: {color: "rgba(255,255,255,.09)"}}},
+      series: [{type: "radar",
+        data: [
+          {name: "sync MV (base-table query, rewritten)",
+           value: types.map(t => Number(m.mv[t]?.total_amount || 0)),
+           lineStyle: {width: 2.5, color: C.amber}, itemStyle: {color: C.amber},
+           areaStyle: {color: "rgba(239,159,39,.14)"}},
+          {name: "AGGREGATE KEY (ingest-maintained)",
+           value: types.map(t => Number(m.ag[t]?.total_amount || 0)),
+           lineStyle: {width: 2.5, color: C.teal, type: "dashed"}, itemStyle: {color: C.teal},
+           areaStyle: {color: "rgba(127,181,168,.10)"}},
+        ]}],
     });
     tableCard(tbl, "Base-table aggregate — served by the sync MV", p, 10);
   });
@@ -1369,28 +1509,31 @@ function rewriteRenderer(featureIdx, endpoint, metricLabel){
            itemStyle: {color: C.amber, borderColor: "#1f1e1d", borderWidth: 1}},
         ],
       });
-      // chart B: the difference you actually get — cost per query
+      // chart B: the difference you actually get — one needle, the
+      // speed-up this refresh bought. The raw ms pair stays in the gauge's
+      // own title so nothing is lost
+      const speedup = p.meta.off.took_ms / Math.max(p.meta.on.took_ms, 1);
       mount(divB, {
-        legend: {show: false},
-        grid: {left: 8, right: 76, top: 20, bottom: 8, containLabel: true},
-        xAxis: Object.assign(baseChart().xAxis,
-          {type: "value", splitLine: {show: false}}),
-        yAxis: Object.assign(baseChart().yAxis,
-          {type: "category", data: ["rewrite ON (MV)", "rewrite OFF (raw scan)"],
-           axisLabel: {color: C.muted, fontSize: 11}}),
-        series: [{type: "bar", barMaxWidth: 26,
-          data: [
-            {value: p.meta.on.took_ms, itemStyle: {color: C.amber}},
-            {value: p.meta.off.took_ms, itemStyle: {color: C.dim}},
-          ],
-          label: {show: true, position: "right", color: C.text,
-                  formatter: c => c.value + " ms"},
-          // the raw-scan baseline — the ON bar reads against it (even
-          // mid-refresh, when ON briefly dips below: the tooltip explains)
-          markLine: {silent: true, symbol: "none",
-            lineStyle: {color: "#93917f", type: "dashed", width: 1.2},
-            label: {color: C.muted, fontSize: 10, formatter: "OFF baseline"},
-            data: [{xAxis: p.meta.off.took_ms}]}}],
+        tooltip: {show: false},
+        series: [{type: "gauge", min: 0, max: 10, startAngle: 210, endAngle: -30,
+          radius: "88%", center: ["50%", "58%"],
+          progress: {show: true, width: 13, roundCap: true,
+            itemStyle: {color: C.amber}},
+          axisLine: {lineStyle: {width: 13,
+            color: [[1, "rgba(255,255,255,.07)"]]}},
+          pointer: {length: "58%", width: 4, itemStyle: {color: C.amber}},
+          anchor: {show: true, size: 8, itemStyle: {color: C.amber}},
+          axisTick: {distance: -20, length: 5, lineStyle: {color: "#5f5e5a", width: 1}},
+          splitLine: {distance: -22, length: 10, lineStyle: {color: "#5f5e5a", width: 1.5}},
+          axisLabel: {distance: -30, color: C.muted, fontSize: 9},
+          detail: {valueAnimation: true, offsetCenter: [0, "42%"],
+            formatter: v => Number(v).toFixed(1) + "×",
+            color: C.text, fontSize: 26, fontWeight: 700},
+          title: {offsetCenter: [0, "72%"],
+            formatter: `rewrite ON ${p.meta.on.took_ms} ms  ·  OFF ${p.meta.off.took_ms} ms`,
+            color: C.muted, fontSize: 11},
+          // >10× clips the arc — clamp and let the title carry the real pair
+          data: [{value: Math.min(speedup, 9.99)}]}],
       });
       chips.innerHTML = "";
       kpi(chips, [
@@ -1427,13 +1570,42 @@ RENDERERS["computed-columns"] = function(gen){
       return;
     }
     const rows = rowsBy(p).reverse();
+    // heatmap: 1-minute windows bucketed into hours — two rows (the derived
+    // rates) × one column per hour, cell color = the mean rate. Where the
+    // minute lines were noisy, the grid shows the day's shape at a glance
+    const hours = [...new Set(rows.map(r => String(r.window_start).slice(0, 13)))]
+      .sort()
+      .map(h => h.slice(11) + ":00");
+    const hmap = {};
+    rows.forEach(r => {
+      const h = String(r.window_start).slice(0, 13);
+      (hmap[h] = hmap[h] || {v2c: [], c2b: []});
+      hmap[h].v2c.push(Number(r.view_to_cart_rate));
+      hmap[h].c2b.push(Number(r.cart_to_buy_rate));
+    });
+    const mean = a => a.reduce((s, x) => s + x, 0) / a.length;
+    const metrics = ["view→cart", "cart→buy"];
+    const cells = [];
+    Object.keys(hmap).sort().forEach((h, xi) => {
+      cells.push([xi, 0, Number(mean(hmap[h].v2c).toFixed(3))]);
+      cells.push([xi, 1, Number(mean(hmap[h].c2b).toFixed(3))]);
+    });
     mount(div, {
-      xAxis: Object.assign(baseChart().xAxis, {type: "category", data: rows.map(r => r.window_start)}),
-      yAxis: Object.assign(baseChart().yAxis, {type: "value", max: 1}),
-      series: [
-        {name: "view→cart", type: "line", smooth: true, showSymbol: false, data: rows.map(r => Number(r.view_to_cart_rate))},
-        {name: "cart→buy", type: "line", smooth: true, showSymbol: false, data: rows.map(r => Number(r.cart_to_buy_rate))},
-      ],
+      grid: Object.assign({}, baseChart().grid, {top: 48, bottom: 44}),
+      tooltip: Object.assign(baseChart().tooltip, {trigger: "item",
+        formatter: q => `${metrics[q.value[1]]} @ ${hours[q.value[0]]}: <b>${(q.value[2] * 100).toFixed(1)}%</b>`}),
+      xAxis: Object.assign(baseChart().xAxis, {type: "category", data: hours}),
+      yAxis: Object.assign(baseChart().yAxis, {type: "category", data: metrics,
+        axisLabel: {color: C.muted, fontSize: 11}}),
+      visualMap: {min: 0, max: 1, orient: "horizontal", left: "center", top: 0,
+        itemWidth: 12, itemHeight: 60, calculable: true, precision: 2,
+        textStyle: {color: C.muted, fontSize: 10},
+        inRange: {color: ["#3a4a46", C.teal, C.amber, "#e06c5f"]}},
+      series: [{type: "heatmap", data: cells,
+        label: {show: cells.length <= 16, color: C.text, fontSize: 10,
+                formatter: q => (q.value[2] * 100).toFixed(0) + "%"},
+        itemStyle: {borderColor: "#1f1e1d", borderWidth: 2, borderRadius: 3},
+        emphasis: {itemStyle: {shadowBlur: 12, shadowColor: "rgba(0,0,0,.5)"}}}],
     });
     tableCard(tbl, "Latest windows (newest first)", p, 15);
   });
@@ -1442,12 +1614,14 @@ RENDERERS["computed-columns"] = function(gen){
 RENDERERS["asof-join"] = function(gen){
   stage.innerHTML = "";
   blurbCard(stage, FE("asof-join").blurb, FE("asof-join").vs);
-  const divA = chartCard(stage, "Avg country risk attached to page views (per day)");
+  const grid = el("div", "charts"); stage.appendChild(grid);
+  const divA = chartCard(grid, "Page views per day");
+  const divB = chartCard(grid, "Avg country risk attached — holds until the next AS OF attach");
   const tbl = el("div"); stage.appendChild(tbl);
   sqlDetails(stage, FE("asof-join").sql);
   get("/api/asof").then(p => {
     if (gen !== routeGen) return;
-    if (chartError(divA, p)) return;
+    if (chartError(divA, p)) { divB.innerHTML = ""; return; }
     const rows = rowsBy(p);
     const byDay = {};
     rows.forEach(r => {
@@ -1455,13 +1629,47 @@ RENDERERS["asof-join"] = function(gen){
       d.views += Number(r.page_views); d.risk += Number(r.avg_risk_score); d.n += 1;
     });
     const days = Object.keys(byDay).sort();
+    // sparse history (a fresh stack holds one day): an unsymbolled line
+    // with a single point draws NOTHING — force a big labelled dot until
+    // the history deepens, same rule the old line chart had
+    const sparse = days.length <= 2;
+    const sparseDot = {
+      showSymbol: sparse, symbolSize: sparse ? 10 : 4,
+      label: sparse ? {show: true, position: "top", color: C.text,
+        fontSize: 11, fontWeight: 600} : undefined,
+    };
+    // views and risk live on different scales (thousands vs 0-1) — two
+    // charts, one axis each; a dual axis would fake a relationship
     mount(divA, {
-      xAxis: Object.assign(baseChart().xAxis, {type: "category", data: days}),
+      grid: Object.assign({}, baseChart().grid, {right: 24}),
+      xAxis: Object.assign(baseChart().xAxis, {type: "category", data: days,
+        boundaryGap: sparse ? true : false}),
       yAxis: Object.assign(baseChart().yAxis, {type: "value"}),
+      series: [Object.assign({name: "page views", type: "line", smooth: true,
+        showSymbol: false,
+        data: days.map(d => byDay[d].views),
+        lineStyle: {width: 2.5, color: C.amber}, itemStyle: {color: C.amber},
+        areaStyle: {color: {
+          type: "linear", x: 0, y: 0, x2: 0, y2: 1,
+          colorStops: [{offset: 0, color: C.amber + "38"}, {offset: 1, color: C.amber + "05"}]}}},
+        sparseDot)],
+    });
+    mount(divB, {
+      grid: Object.assign({}, baseChart().grid, {right: 24}),
+      xAxis: Object.assign(baseChart().xAxis, {type: "category", data: days}),
+      yAxis: Object.assign(baseChart().yAxis, {type: "value", max: 1}),
       series: [
-        {name: "page views", type: "bar", data: days.map(d => byDay[d].views), barMaxWidth: 14},
-        {name: "avg risk (day avg)", type: "line", smooth: true, showSymbol: false,
-         data: days.map(d => Number((byDay[d].risk / byDay[d].n).toFixed(4)))},
+        // step 'end': the attached risk stays flat until the next attach —
+        // the staircase IS the as-of join's semantics
+        Object.assign({name: "avg risk (day avg)", type: "line", step: "end",
+         data: days.map(d => Number((byDay[d].risk / byDay[d].n).toFixed(4))),
+         lineStyle: {width: 2.5, color: C.teal}, itemStyle: {color: C.teal}},
+         sparseDot),
+        {name: "attach points", type: "effectScatter",
+         data: days.map(d => Number((byDay[d].risk / byDay[d].n).toFixed(4))),
+         symbolSize: sparse ? 9 : 7, itemStyle: {color: C.purple},
+         rippleEffect: {scale: 2.8, brushType: "stroke"},
+         tooltip: {show: false}},
       ],
     });
     tableCard(tbl, "Day × country — the ASOF result", p, 40);
@@ -1479,10 +1687,39 @@ RENDERERS["grouping-sets"] = function(gen){
     if (chartError(div, p)) return;
     const rows = rowsBy(p);
     const countryTotals = rows.filter(r => Number(r.g_day) === 1 && r.country !== "(all countries)");
+    // treemap: the GROUPING SETS result already IS a tree — country
+    // rollups contain their days; the chart just draws the containment
+    // the query produced (tile = a day, block = a country rollup)
+    const treeColors = [C.amber, C.teal, C.purple, "#e0b15f", "#6f9e8f"];
+    const tree = countryTotals.map((r, i) => ({
+      name: r.country,
+      itemStyle: {color: treeColors[i % treeColors.length]},
+      children: rows
+        .filter(x => Number(x.g_day) === 0 && x.country === r.country)
+        .map(x => ({name: String(x.day), value: Number(x.page_views)})),
+    }));
     mount(div, {
-      xAxis: Object.assign(baseChart().xAxis, {type: "category", data: countryTotals.map(r => r.country)}),
-      yAxis: Object.assign(baseChart().yAxis, {type: "value"}),
-      series: [{name: "page views", type: "bar", data: countryTotals.map(r => Number(r.page_views)), barMaxWidth: 16}],
+      tooltip: Object.assign(baseChart().tooltip, {trigger: "item",
+        formatter: q => q.treePathInfo
+          ? `${q.treePathInfo.map(t => t.name).filter(Boolean).join(" › ")}<br><b>${Number(q.value).toLocaleString("en-US")}</b> page views`
+          : q.name}),
+      series: [{type: "treemap", roam: false, nodeClick: "zoomToNode",
+        width: "94%", height: "86%", top: 24, left: "3%",
+        breadcrumb: {show: true, itemStyle: {color: "rgba(255,255,255,.06)"},
+          textStyle: {color: C.muted, fontSize: 10}},
+        itemStyle: {borderColor: "#1f1e1d", borderWidth: 2, gapWidth: 2},
+        label: {color: "#1f1e1d", fontSize: 11, fontWeight: 600,
+          formatter: p => `${p.name}\n${Number(p.value).toLocaleString("en-US")}`},
+        upperLabel: {show: true, height: 22, color: "#1f1e1d",
+          fontWeight: 700, fontSize: 12},
+        levels: [
+          {itemStyle: {borderWidth: 0, gapWidth: 3},
+           // level 0 is the implicit root — without this its label band
+           // draws as a dark full-width strip above the countries
+           upperLabel: {show: false}},
+          {itemStyle: {borderColorSaturation: 0.5}},
+        ],
+        data: tree}],
     });
     tableCard(tbl, "Country subtotals top each block, then that country's days (newest first); (all countries) day totals after; grand total last", p, 100);
   });
@@ -1505,12 +1742,30 @@ RENDERERS["unique-key"] = function(gen){
       const types = [...new Set([...uq.map(r => r.type), ...ag.map(r => r.type)])].sort();
       const um = Object.fromEntries(uq.map(r => [r.type, r]));
       const am = Object.fromEntries(ag.map(r => [r.type, r]));
+      // polar bars: the same twin comparison on radial axes — scheduled
+      // refresh (amber) vs ingest maintenance (teal) as paired spokes
       mount(div, {
-        xAxis: Object.assign(baseChart().xAxis, {type: "category", data: types}),
-        yAxis: Object.assign(baseChart().yAxis, {type: "value"}),
+        tooltip: Object.assign(baseChart().tooltip, {trigger: "axis"}),
+        polar: {radius: ["12%", "74%"], center: ["50%", "54%"]},
+        angleAxis: {type: "category", data: types,
+          axisLine: {lineStyle: {color: C.line}},
+          axisLabel: {color: C.muted, fontSize: 11}},
+        radiusAxis: {axisLine: {show: false},
+          // wallet totals go negative (reversals) — without an explicit
+          // floor the spoke clamps at 0 and reads as a small positive bar
+          min: Math.min(0, ...types.map(t => Number(am[t]?.total_amount || 0)),
+            ...types.map(t => Number(um[t]?.total || 0))),
+          axisLabel: {color: C.muted, fontSize: 9},
+          splitLine: {lineStyle: {color: "rgba(255,255,255,.07)"}}},
         series: [
-          {name: "UNIQUE KEY (task-fed)", type: "bar", data: types.map(t => Number(um[t]?.total || 0)), barMaxWidth: 18},
-          {name: "AGGREGATE KEY (ingest-fed)", type: "bar", data: types.map(t => Number(am[t]?.total_amount || 0)), barMaxWidth: 18},
+          {name: "UNIQUE KEY (task-fed)", type: "bar", coordinateSystem: "polar",
+           data: types.map(t => Number(um[t]?.total || 0)),
+           itemStyle: {color: C.amber, borderRadius: 4},
+           label: {show: types.length <= 6, position: "middle", color: C.text,
+                   fontSize: 10, formatter: p => Number(p.value).toLocaleString("en-US")}},
+          {name: "AGGREGATE KEY (ingest-fed)", type: "bar", coordinateSystem: "polar",
+           data: types.map(t => Number(am[t]?.total_amount || 0)),
+           itemStyle: {color: C.teal, borderRadius: 4}},
         ],
       });
     });
@@ -1620,19 +1875,46 @@ RENDERERS["workload-groups"] = function(gen){
     if (gen !== routeGen) return;
     if (chartError(div, p)) return;
     const rows = rowsBy(p);
+    // parallel coordinates: one line per resource group across every
+    // numeric attribute the snapshot carries — the pinned BI group lights
+    // amber so its whole profile reads against the others at a glance
+    const minsSince = s => {
+      const t = Date.parse(String(s).replace(" ", "T") + "Z");
+      return Number.isFinite(t) ? Math.max(0, Math.round((Date.now() - t) / 60000)) : 0;
+    };
+    const memNum = r => Number(r.mem_limit);
+    const memOk = rows.some(r => Number.isFinite(memNum(r)) && memNum(r) > 0);
+    const axes = [
+      {dim: 0, name: "cpu_weight", nameTextStyle: {color: C.muted, fontSize: 10}},
+      ...(memOk ? [{dim: 1, name: "mem_limit",
+        nameTextStyle: {color: C.muted, fontSize: 10}}] : []),
+      {dim: memOk ? 2 : 1, name: "min since update",
+       nameTextStyle: {color: C.muted, fontSize: 10}},
+    ];
+    const vals = r => memOk
+      ? [Number(r.cpu_weight), memNum(r), minsSince(r.updated_at)]
+      : [Number(r.cpu_weight), minsSince(r.updated_at)];
     mount(div, {
-      xAxis: Object.assign(baseChart().xAxis, {type: "category", data: rows.map(r => r.group_name)}),
-      yAxis: Object.assign(baseChart().yAxis, {type: "value"}),
-      series: [{name: "cpu_weight", type: "bar", data: rows.map(r => Number(r.cpu_weight)), barMaxWidth: 26,
-                itemStyle: {color: rows.map(r => r.group_name === "rg_superset_demo" ? C.amber : C.dim)},
-                // the pinned group's weight as a reference line — the demo
-                // point is that BI is PINNED to rg_superset_demo
-                markLine: rows.some(r => r.group_name === "rg_superset_demo") ? {
-                  silent: true, symbol: "none",
-                  lineStyle: {color: C.amber, type: "dashed", width: 1.2},
-                  label: {color: C.amber, fontSize: 10, formatter: "pinned weight"},
-                  data: [{yAxis: Number(rows.find(r => r.group_name === "rg_superset_demo").cpu_weight)}]
-                } : undefined}],
+      tooltip: Object.assign(baseChart().tooltip, {trigger: "item",
+        formatter: q => {
+          const r = rows[q.dataIndex];
+          return `<b>${r.group_name}</b><br>cpu_weight: ${r.cpu_weight}` +
+            (memOk ? `<br>mem_limit: ${r.mem_limit}` : "") +
+            `<br>updated: ${r.updated_at}` +
+            (r.group_name === "rg_superset_demo"
+              ? `<br><span style="color:${C.amber}">BI is pinned here</span>` : "");
+        }}),
+      parallel: {left: 46, right: 46, top: 36, bottom: 20},
+      parallelAxis: axes,
+      series: [{type: "parallel", smooth: true,
+        lineStyle: {width: 2.5, opacity: 0.9},
+        data: rows.map(r => ({
+          name: r.group_name,
+          value: vals(r),
+          lineStyle: r.group_name === "rg_superset_demo"
+            ? {width: 3.5, opacity: 1, color: C.amber}
+            : {width: 2, opacity: 0.55, color: C.dim},
+        }))}],
     });
     tableCard(tbl, "SHOW RESOURCE GROUPS ALL (live)", p.meta.live, 10);
   });
@@ -1645,33 +1927,44 @@ RENDERERS["python-udfs"] = function(gen){
   const div = chartCard(stage, "The probe verdict — the model's answer, unpacked", true);
   sqlDetails(stage, FE("python-udfs").sql);
   // the chart fills from the action result (the probe's SELECT is the SQL
-  // block's last statement); before the first click it explains that
-  mount(div, {
-    xAxis: Object.assign(baseChart().xAxis, {type: "category",
-      data: ["press 'Call the UDF now'"]}),
-    yAxis: Object.assign(baseChart().yAxis, {type: "value", max: 1}),
-    series: [{name: "high_risk", type: "bar", data: [0], barMaxWidth: 40}],
+  // block's last statement); before the first click it idles at zero.
+  // A gauge, not bars: the verdict is ONE instrument reading — the dial's
+  // colored band carries the ≥0.5 flag threshold
+  const verdictGauge = (prob, caption) => mount(div, {
+    tooltip: {show: false},
+    series: [{type: "gauge", min: 0, max: 1, startAngle: 210, endAngle: -30,
+      radius: "92%", center: ["50%", "60%"],
+      progress: {show: true, width: 14, roundCap: true,
+        itemStyle: {color: prob >= 0.5 ? "#ef4444" : C.amber}},
+      axisLine: {lineStyle: {width: 14,
+        color: [[0.5, "rgba(127,181,168,.5)"], [0.75, "rgba(239,159,39,.55)"],
+                [1, "rgba(224,108,95,.55)"]]}},
+      pointer: {length: "60%", width: 4,
+        itemStyle: {color: prob >= 0.5 ? "#ef4444" : C.amber}},
+      anchor: {show: true, size: 8, showAbove: true,
+        itemStyle: {color: prob >= 0.5 ? "#ef4444" : C.amber}},
+      axisTick: {distance: -22, length: 5, lineStyle: {color: "#5f5e5a", width: 1}},
+      splitLine: {distance: -24, length: 10, lineStyle: {color: "#5f5e5a", width: 1.5}},
+      axisLabel: {distance: -34, color: C.muted, fontSize: 9,
+        formatter: v => v.toFixed(1)},
+      detail: {valueAnimation: true, offsetCenter: [0, "44%"],
+        formatter: v => (v * 100).toFixed(0) + "%",
+        color: prob >= 0.5 ? "#ef4444" : C.text, fontSize: 28, fontWeight: 700},
+      title: {offsetCenter: [0, "76%"], formatter: caption,
+        color: C.muted, fontSize: 11},
+      data: [{value: prob}]}],
   });
+  verdictGauge(0, "press 'Call the UDF now'");
   paintActionRow(actWrap, FE("python-udfs").actions.map(
     a => ({...a, after: (r) => {
       if (!r.meta || !r.meta.verdict) return;
       let v = null;
       try { v = JSON.parse(r.meta.verdict); } catch (_) { return; }
       const prob = v.high_risk && v.high_risk.probability;
-      const probs = v.team && v.team.probabilities;
-      if (prob == null || !probs) return;
-      mount(div, {
-        xAxis: Object.assign(baseChart().xAxis, {type: "category",
-          data: ["high_risk", "payments", "fraud", "none"]}),
-        yAxis: Object.assign(baseChart().yAxis, {type: "value", max: 1}),
-        series: [
-          {name: "high_risk", type: "bar",
-           data: [prob], barMaxWidth: 40, itemStyle: {color: C.amber}},
-          {name: "team probability", type: "bar",
-           data: [null, probs.payments, probs.fraud, probs.none],
-           barMaxWidth: 40, itemStyle: {color: "#7ee787"}},
-       ],
-      });
+      if (prob == null) return;
+      const ms = r.meta.elapsed_ms;
+      verdictGauge(prob,
+        `high_risk probability — ${v.team ? "team: " + (v.team.choice || "?") + (ms != null ? " · " + ms + " ms" : "") : ""}`);
     }})));
 };
 
@@ -1702,17 +1995,27 @@ RENDERERS["llm-adjudication"] = function(gen){
                 itemStyle: {color: bands.map((_, i) =>
                   i >= 5 ? "#ef4444" : i >= 3 ? C.amber : "#00cc96")}}],
     });
-    // team routing — the closed-world choice the alerts join against
+    // team routing — the closed-world choice the alerts join against.
+    // A donut: share-of-routing reads at a glance, and with ≤4 slices
+    // the pie form is honest (the table below carries exact counts)
     const counts = {};
     scored.forEach(r => { const t = r.team || "null"; counts[t] = (counts[t] || 0) + 1; });
     const order = ["payments", "fraud", "none", "null"].filter(t => counts[t]);
+    const teamColor = t => t === "fraud" ? "#ef4444" : t === "payments" ? C.amber : t === "none" ? C.dim : C.teal;
     mount(div2, {
-      xAxis: Object.assign(baseChart().xAxis, {type: "category", data: order}),
-      yAxis: Object.assign(baseChart().yAxis, {type: "value"}),
-      series: [{name: "purchases", type: "bar", data: order.map(t => counts[t]),
-                barMaxWidth: 30,
-                itemStyle: {color: order.map(t =>
-                  t === "fraud" ? "#ef4444" : t === "payments" ? C.amber : C.dim)}}],
+      tooltip: Object.assign(baseChart().tooltip, {trigger: "item",
+        formatter: q => `${q.marker} ${q.name}: <b>${q.value}</b> (${q.percent}%)`}),
+      legend: Object.assign(baseChart().legend, {bottom: 0, top: "auto"}),
+      series: [{type: "pie", radius: ["44%", "70%"], center: ["50%", "46%"],
+        avoidLabelOverlap: true, padAngle: 1.5,
+        itemStyle: {borderColor: "#1f1e1d", borderWidth: 2, borderRadius: 5},
+        label: {show: true, color: C.text, fontSize: 11,
+          formatter: "{b}\n{c}"},
+        labelLine: {lineStyle: {color: "#5f5e5a"}},
+        emphasis: {scale: true, scaleSize: 6, itemStyle: {
+          shadowBlur: 16, shadowOffsetY: 4, shadowColor: "rgba(0,0,0,.5)"}},
+        data: order.map(t => ({name: t, value: counts[t],
+          itemStyle: {color: teamColor(t)}}))}],
     });
     chips.innerHTML = "";
     kpi(chips, [
@@ -1743,20 +2046,35 @@ RENDERERS["benchmark-catalog"] = function(gen){
     if (chartError(div, p)) return;
     const counts = p.meta.counts || {};
     const order = ["lineitem", "orders", "partsupp", "part", "customer", "supplier"];
+    // log-scale horizontal bars: 6M lineitem vs 10k supplier is a 600×
+    // span a linear axis flattens into invisibility; log keeps every bar
+    // readable while the amber anchor still dominates
     mount(div, {
-      xAxis: Object.assign(baseChart().xAxis, {type: "category", data: order}),
-      yAxis: Object.assign(baseChart().yAxis, {type: "value"}),
-      series: [{name: "rows", type: "bar", barMaxWidth: 30,
-                data: order.map(t => counts[t] || 0),
-                itemStyle: {color: order.map(t => t === "lineitem" ? C.amber : C.dim)}}],
+      grid: Object.assign({}, baseChart().grid, {right: 78}),
+      xAxis: Object.assign(baseChart().xAxis, {type: "log", min: 1, max: 1e7}),
+      yAxis: Object.assign(baseChart().yAxis, {type: "category",
+        data: order, axisLabel: {color: C.muted, fontSize: 11}}),
+      series: [{name: "rows", type: "bar", barMaxWidth: 24,
+        data: order.map(t => counts[t] || 0),
+        itemStyle: {color: order.map(t => t === "lineitem" ? C.amber : C.dim),
+                    borderRadius: [0, 4, 4, 0]},
+        label: {show: true, position: "right", color: C.text, fontSize: 10,
+                formatter: c => Number(c.value).toLocaleString("en-US")}}],
     });
+    // nightingale rose: three returnflag slices, radius driven by revenue —
+    // the shape says "A dominates" before any number is read
     mount(div2, {
-      xAxis: Object.assign(baseChart().xAxis, {type: "category",
-        data: p.rows.map(r => "return " + r[0])}),
-      yAxis: Object.assign(baseChart().yAxis, {type: "value"}),
-      series: [{name: "revenue", type: "bar", barMaxWidth: 34,
-                data: p.rows.map(r => Math.round(Number(r[2]) / 1e9)),
-                itemStyle: {color: "#7ee787"}}],
+      tooltip: Object.assign(baseChart().tooltip, {trigger: "item",
+        formatter: q => `${q.marker} ${q.name}: <b>$${Number(q.value).toLocaleString("en-US")}B</b> (${q.percent}%)`}),
+      legend: {show: false},
+      series: [{type: "pie", roseType: "area", radius: ["16%", "78%"],
+        center: ["50%", "52%"], itemStyle: {borderColor: "#1f1e1d",
+          borderWidth: 2, borderRadius: 5},
+        label: {show: true, color: C.text, fontSize: 11, formatter: "{b}\n${c}B"},
+        labelLine: {lineStyle: {color: "#5f5e5a"}},
+        data: p.rows.map((r, i) => ({
+          name: "return " + r[0], value: Math.round(Number(r[2]) / 1e9),
+          itemStyle: {color: ["#7ee787", C.amber, C.purple][i % 3]}}))}],
     });
     chips.innerHTML = "";
     kpi(chips, [
@@ -1783,13 +2101,38 @@ RENDERERS["lake-write"] = function(gen){
     if (gen !== routeGen) return;
     if (chartError(div, p)) return;
     const rows = p.rows;
+    const vals = rows.map(r => Number(r[2]));
+    if (!rows.length) {
+      // fresh stack: the lake table fills only when a write action runs —
+      // say so instead of drawing an empty frame
+      div.style.height = "auto";
+      div.innerHTML = "";
+      div.appendChild(el("div", "receipt",
+        "The lake table is empty — press 'MERGE a batch into the lake' below. " +
+        "Each write lands through the Lakekeeper REST catalog and appends a " +
+        "snapshot; the chart reads the table back after every commit."));
+    } else
     mount(div, {
+      legend: Object.assign(baseChart().legend, {data: ["revenue"]}),
+      tooltip: Object.assign(baseChart().tooltip, {trigger: "axis"}),
+      grid: Object.assign({}, baseChart().grid, {top: 40}),
       xAxis: Object.assign(baseChart().xAxis, {type: "category",
         data: rows.map(r => `#${r[0]} ${r[1]}`)}),
       yAxis: Object.assign(baseChart().yAxis, {type: "value"}),
-      series: [{name: "revenue", type: "bar", barMaxWidth: 26,
-                data: rows.map(r => Number(r[2])),
-                itemStyle: {color: rows.map(r => r[0] === 2 ? C.amber : "#7ee787")}}],
+      series: [
+        {name: "revenue", type: "pictorialBar",
+         symbol: "diamond", symbolRepeat: "fixed", symbolClip: true,
+         symbolSize: ["72%", 11], symbolMargin: 2,
+         data: vals, z: 2,
+         itemStyle: {color: rows.map(r => r[0] === 2 ? C.amber : "#7ee787"),
+                     borderColor: "#1f1e1d", borderWidth: 0.5},
+         emphasis: {itemStyle: {shadowBlur: 12, shadowOffsetY: 3,
+           shadowColor: "rgba(0,0,0,.5)"}}},
+        {name: "track", type: "bar", barWidth: "72%", barGap: "-100%",
+         data: vals, silent: true, z: 1,
+         itemStyle: {color: "rgba(255,255,255,.05)"},
+         tooltip: {show: false}, label: {show: false}},
+      ],
     });
     chips.innerHTML = "";
     const snaps = (p.meta.snapshots || {}).rows || [];

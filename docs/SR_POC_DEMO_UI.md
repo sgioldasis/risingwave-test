@@ -75,6 +75,36 @@ button with **EXPLAIN REFRESH** (SR 4.2): the plan the 13-117s job *would*
 run — the PCT partition selection, the predicates pushed into the Iceberg
 scan, the `RefreshMode` footer — returned before you commit to running it.
 
+## Chart forms — one ECharts capability per page
+
+Each page draws its data in the form the data actually is (variety on
+purpose — the tour doubles as an ECharts showcase):
+
+| Page | Form | Why |
+|---|---|---|
+| Overview | **sankey** | the pipeline as flow: topics → loads → tables → MVs → serving |
+| 1 federated | **themeRiver** | funnel stages streaming across 30 days (the seam is a KPI chip — markLine is cartesian-only) |
+| 2 cached | **stacked gradient area** | the MV's daily composition |
+| 3 ingest-agg | **dumbbell** (custom series) | agg ↔ direct per day; a collapsed pair renders as one amber dot with a teal ring — the agreement itself is visible |
+| 4 distincts | **line + effectScatter in a ±2% band** · **agreement scatter** | HLL dots wandering inside the band; θ vs exact with the y=x "perfect agreement" diagonal |
+| 5 upsert | **horizontal stacked bar** | current state + collapsed-by-upsert = every event |
+| 6 sync MV | **radar** | one polygon per mechanism, sitting on top of each other; per-indicator `min` so negative reversal totals don't clamp |
+| 7/8 rewrite cost | **gauge** | the speed-up needle (ms pair in the gauge's own title); >10× clamps |
+| 9 computed cols | **heatmap** | 1-minute rates bucketed into hours × the two derived metrics |
+| 10 as-of | **two charts**: views area + **step line + effectScatter** | different scales get one axis each; `step: 'end'` IS the as-of semantics — risk holds until the next attach |
+| 11 grouping sets | **treemap** | the rollup rows already are the country → day tree |
+| 12 unique-key | **polar bar** | radial twin comparison; explicit radiusAxis floor for negative totals |
+| 13 workload | **parallel coordinates** | cpu / mem / freshness per group, the pinned BI group in amber |
+| 14 UDF probe | **gauge** | the verdict as an instrument — the dial band carries the ≥0.5 flag threshold |
+| 15 AI | band histogram + **donut** | team routing share (≤4 slices) |
+| 16 benchmark | **horizontal log bars** + **nightingale rose** | 6M-vs-10k span; Q1 revenue emphasis |
+| 17 lake-write | **pictorialBar** | revenue rows as stacked diamonds (empty-state note until a write action runs) |
+
+The shared `mount()` pass keeps cartesian-only styling (rounded bar ends,
+area gradients, dataZoom) away from the new coordinate systems — the
+dataZoom slider is only added when every series is line/bar/custom, or it
+renders as an inert frame on sankey/pie/treemap.
+
 ## Lineage — the 🧬 on every chart/table
 
 Every chart and table card carries a 🧬 button: a popup diagrams the objects
