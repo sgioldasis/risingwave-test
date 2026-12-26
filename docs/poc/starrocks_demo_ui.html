@@ -1473,11 +1473,15 @@ RENDERERS["approximate-distincts"] = function(gen){
               {type: "circle", shape: {cx: pT[0], cy: pT[1], r: 5},
                style: {fill: C.amber, stroke: "#1f1e1d", lineWidth: 1.5}});
           }
+          // the verdict follows its dot — a fixed right-edge column left
+          // the labels impossible to associate with their row's dots
+          // (user catch, 2026-12-26)
+          const rightMost = Math.max(pT[0], pE[0]);
           kids.push({type: "text", style: {
-            x: api.coord([ovMax * 0.985, row])[0], y: pT[1] + 4,
+            x: Math.min(rightMost + 14, api.getWidth() - 46), y: pT[1] + 4,
             text: (dev >= 0 ? "+" : "") + dev.toFixed(1) + "%",
             fill: Math.abs(dev) < 1 ? C.good : C.amber,
-            fontSize: 11, fontWeight: 600, align: "right"}});
+            fontSize: 11, fontWeight: 600, align: "left"}});
           return {type: "group", children: kids};
         },
         data: ov.map(r => ({value: [odays.indexOf(r[i_day]),
