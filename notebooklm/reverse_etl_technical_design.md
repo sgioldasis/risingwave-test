@@ -1686,3 +1686,27 @@ boot recreates the database without touching volume-preserving starts.
   dark_logo.svg; the one called starrocks-logo.svg was white-only), and the AI Risk tab now
   greets with the engine that always works — StarRocks first, RisingWave second — because
   the default tab should be the one that survives the start mode you just used.
+- The canary round (2026-12-27) turned the scariest demo path into a demo asset. The resume
+  demo hung for 1h35m on CREATE MATERIALIZED VIEW purchase_risk — the post-resume streaming-
+  plane freeze, whose shape is now known (wire answers, new streaming jobs never complete)
+  but whose root lives in RW's recovery internals. The cure is the full 5-container bounce;
+  the prevention is the setup script hard-capping each creation attempt at 180s and bouncing
+  RW ITSELF between attempts, so the audience sees a longer pause instead of a silent hang.
+  The same run exposed the producer bug: the end-of-script "already running?" checks tested a
+  snapshot taken BEFORE the producers were paused, so after every pause neither producer
+  restarted (the wallet twin only came back by accident). Both fixes are the same principle
+  stated twice: state captured at script start is a hypothesis about the end — check live at
+  the point of action. And the demo closed the loop with a watcher on the risk API: pause →
+  red "RisingWave is down right now" banner → resume → 200 verdicts backfilled live. The
+  resume path went from the thing that could ruin the demo to a three-act resilience story.
+- The badge-polish round (2026-12-27) taught the same lesson twice with different props. The
+  docs link "looked like a badge" through a CSS restyle that didn't apply — the real bug was
+  an orphan half-open span from an earlier edit silently wrapping the link, and the browser's
+  recovery styled its SIBLINGS: when a fix doesn't take, inspect the DOM's structure before
+  blaming the CSS. StarRocks' docs reorganization 404'd the dbt page's link — audit EVERY
+  doc URL, not just the one reported (17 of 18 were fine). And the docs link kept opening as
+  a floating panel over the tour through three page-side fixes before the culprit was named:
+  Zen's Glance, rendering external links as previews — the third environment (page, server,
+  browser) always deserves a turn as suspect. The round also made the degradation honest at
+  the API layer: risk/current now says rw_down=true, and the banner states "RisingWave is
+  down right now" in red with an icon — a health statement instead of a generic requirement.
