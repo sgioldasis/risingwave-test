@@ -621,7 +621,10 @@ document.addEventListener("keydown", e => {
 });
 
 function disposeCharts(){
-  activeCharts.forEach(c => { try { c.dispose(); } catch(_){} });
+  activeCharts.forEach(c => {
+    try { mount._registry.delete(c.dom); } catch(_){}
+    try { c.dispose(); } catch(_){}
+  });
   activeCharts = [];
 }
 function mount(el, option){
@@ -712,6 +715,8 @@ function mount(el, option){
   const chart = echarts.init(el);
   chart.setOption(Object.assign(baseChart(), option));
   activeCharts.push(chart);
+  mount._registry = mount._registry || new Map();
+  mount._registry.set(el, chart);
   return chart;
 }
 window.addEventListener("resize", () => activeCharts.forEach(c => c.resize()));
@@ -800,6 +805,12 @@ function tableCard(container, title, payload, maxRows, hl){
   // (left) drifted away from their data (right) — seen live 2026-12-20
   const numCol = payload.columns.map((c, i) =>
     (payload.rows || []).slice(0, 20).every(r => typeof r[i] === "number"));
+  // money columns read at 2 decimals with thousands separators — the
+  // DECIMAL type ships 9 (user catch 2026-12-27); name-based so every
+  // table in the app (verdicts, wallet twins, stream-load receipts, …)
+  // rounds the same way. Probabilities (high_risk) are not amounts and
+  // keep their raw form.
+  const money = payload.columns.map(c => /amount|total|price/i.test(c));
   const thead = el("thead"); const trh = el("tr");
   payload.columns.forEach((c, i) => trh.appendChild(el("th", numCol[i] ? "num" : null, c)));
   thead.appendChild(trh); t.appendChild(thead);
@@ -809,7 +820,10 @@ function tableCard(container, title, payload, maxRows, hl){
         (c, i) => [c, r[i]]))) : null);
     r.forEach((v, i) => {
       const td = el("td", numCol[i] ? "num" : null);
-      td.textContent = fmt(v);
+      td.textContent = money[i] && v != null && !isNaN(Number(v))
+        ? Number(v).toLocaleString("en-US",
+            {minimumFractionDigits: 2, maximumFractionDigits: 2})
+        : fmt(v);
       tr.appendChild(td);
     });
     tbody.appendChild(tr);
@@ -1429,13 +1443,16 @@ RENDERERS["ingest-aggregates"] = function(gen){
       {key: "purchasers", color: C.purple},
     ];
     const latest = days[days.length - 1];
-    const av = Object.fromEntries(stages.map(s =>
+    let av = Object.fromEntries(stages.map(s =>
       [s.key, Number(agg[days.indexOf(latest)][s.key])]));
-    const dv = Object.fromEntries(stages.map(s =>
+    let dv = Object.fromEntries(stages.map(s =>
       [s.key, Number((dmap[latest] || {})[s.key] ?? av[s.key])]));
-    const funnelData = side => stages.map(s => ({
+    const funnelData = (side, hot) => stages.map(s => ({
       name: s.key, value: side === "agg" ? av[s.key] : dv[s.key],
-      itemStyle: {color: s.color, borderColor: "#1f1e1d", borderWidth: 1.5},
+      itemStyle: hot && hot.has(s.key)
+        ? {color: s.color, borderColor: C.good, borderWidth: 3,
+           shadowBlur: 12, shadowColor: "rgba(95,211,154,.85)"}
+        : {color: s.color, borderColor: "#1f1e1d", borderWidth: 1.5},
       emphasis: {itemStyle: {shadowBlur: 14, shadowOffsetY: 4,
         shadowColor: "rgba(0,0,0,.5)"}}}));
     const funnelLabel = mechanism => ({
@@ -1456,7 +1473,7 @@ RENDERERS["ingest-aggregates"] = function(gen){
       return `${stage}<br>AGGREGATE KEY: <b>${Number(aVal).toLocaleString("en-US")}</b>` +
         `<br>direct view: <b>${Number(dVal).toLocaleString("en-US")}</b>` + trail;
     };
-    mount(div, {
+    const funnelChart = mount(div, {
       legend: {show: false},
       tooltip: Object.assign(baseChart().tooltip, {trigger: "item",
         formatter: q => bothSides(q.name, av[q.name], dv[q.name])}),
@@ -1473,6 +1490,48 @@ RENDERERS["ingest-aggregates"] = function(gen){
          data: funnelData("direct")},
       ],
     });
+    // the badge says Realtime · 5s — the chart has to show it (user catch
+    // 2026-12-27): the twin funnels tick from the same SSE snapshot the
+    // hero uses, no page re-fetch. The tooltip closures read av/dv, so
+    // they follow along.
+    let prev = null, glowTimer = null;
+    const onLiveFunnel = e => {
+      if (gen !== routeGen || !document.body.contains(div)) {
+        window.removeEventListener("live-snapshot", onLiveFunnel);
+        return;
+      }
+      const p1 = e.detail && e.detail.page1;
+      if (!p1 || !p1.agg) return;
+      const cur = {
+        agg: p1.agg, direct: p1.direct || p1.agg,
+      };
+      const hotFor = side => {
+        const prevSide = prev && prev[side];
+        if (!prevSide) return null;
+        const hot = new Set();
+        for (const k of ["viewers", "carters", "purchasers"])
+          if (Number(cur[side][k]) !== Number(prevSide[k])) hot.add(k);
+        return hot.size ? hot : null;
+      };
+      if (p1.agg) av = {viewers: p1.agg.viewers, carters: p1.agg.carters,
+        purchasers: p1.agg.purchasers};
+      if (p1.direct) dv = {viewers: p1.direct.viewers, carters: p1.direct.carters,
+        purchasers: p1.direct.purchasers};
+      const hotA = hotFor("agg"), hotD = hotFor("direct");
+      funnelChart.setOption({series: [
+        {data: funnelData("agg", hotA)}, {data: funnelData("direct", hotD)}]});
+      prev = cur;
+      // revert the pulse after 700ms (cleared if the next tick lands first)
+      if (hotA || hotD){
+        clearTimeout(glowTimer);
+        glowTimer = setTimeout(() => {
+          if (!document.body.contains(div)) return;
+          funnelChart.setOption({series: [
+            {data: funnelData("agg")}, {data: funnelData("direct")}]});
+        }, 700);
+      }
+    };
+    window.addEventListener("live-snapshot", onLiveFunnel);
   });
 };
 
@@ -1718,6 +1777,22 @@ RENDERERS["upsert-semantics"] = function(gen){
          barMaxWidth: 22, itemStyle: {color: "rgba(107,105,99,.55)"}},
       ],
     });
+    LIVE_TICKS.set("upsert-semantics", snap => {
+      if (!document.body.contains(divA)) { LIVE_TICKS.delete("upsert-semantics"); return; }
+      const d = snap.badges && snap.badges.pages && snap.badges.pages["upsert-semantics"];
+      if (!d || !d.pk || !d.log) return;
+      const chart = mount._registry.get(divA);
+      if (!chart) return;
+      const pkM = Object.fromEntries(d.pk.map(r => [r.type, r]));
+      const logM = Object.fromEntries(d.log.map(r => [r.type, r]));
+      const opts = chart.getOption();
+      const ts = opts.yAxis[0].data;
+      const prev = opts.series.map(s => s.data);
+      const s0 = ts.map(t => pkM[t] ? Number(pkM[t].cnt) : 0);
+      const s1 = ts.map(t => logM[t] && pkM[t]
+        ? Math.max(0, Number(logM[t].cnt) - Number(pkM[t].cnt)) : 0);
+      pulseBars(chart, [s0, s1], prev);
+    });
     tableCard(tblA, "wallet_transactions_log — every event, appended (DUPLICATE KEY)", p.meta.log_latest, 10);
     tableCard(tblB, "wallet_transactions_direct_kafka — re-sent keys collapsed (PRIMARY KEY)", p.meta.pk_latest, 10);
     // the partial-update proof: these rows were last written by a writer
@@ -1739,36 +1814,93 @@ RENDERERS["sync-rollup-mv"] = function(gen){
     const types = [...new Set([...mv.map(r => r.type), ...ag.map(r => r.type)])].sort();
     const m = {mv: Object.fromEntries(mv.map(r => [r.type, r])),
                ag: Object.fromEntries(ag.map(r => [r.type, r]))};
-    // radar: one axis per wallet type, one polygon per mechanism. The two
-    // polygons sitting EXACTLY on top of each other is the page's point —
-    // query-time rewrite and ingest maintenance land on identical numbers
-    const maxVal = Math.max(1, ...types.map(t =>
-      Math.max(Number(m.mv[t]?.total_amount || 0), Number(m.ag[t]?.total_amount || 0)))) * 1.12;
-    // per-indicator floor: wallet totals go negative (reversals) — a radar
-    // indicator defaults its min to 0 and would clamp the spoke to nothing
-    const minVal = Math.min(0, ...types.map(t =>
-      Math.min(Number(m.mv[t]?.total_amount || 0), Number(m.ag[t]?.total_amount || 0))));
+    // diverging horizontal bars: positives extend right, the reversal
+    // extends LEFT of a visible zero line — the radar put a negative
+    // vertex at the chart's center where it read as "0" (user catch
+    // 2026-12-27, twice). The two bars per type landing at the same
+    // value IS the page's point: rewrite and ingest maintenance agree.
+    const kfmt = v => Math.abs(v) >= 1000
+      ? `${(v / 1000).toFixed(0)}k` : String(Math.round(v));
+    // labels INSIDE the bars (sign-aware edge), full 2-decimal values —
+    // the teal twin's auto-label is explicitly off: the pairs agree by
+    // design, one number per pair is the honest print
+    const tipLbl = v => ({value: v,
+      label: {position: v < 0 ? "insideLeft" : "insideRight"}});
     mount(div, {
-      tooltip: Object.assign(baseChart().tooltip, {trigger: "item"}),
-      radar: {indicator: types.map(t => ({name: t, max: maxVal, min: minVal})),
-        radius: "78%", center: ["50%", "52%"],
-        axisName: {color: C.muted, fontSize: 11},
-        splitLine: {lineStyle: {color: "rgba(255,255,255,.09)"}},
-        splitArea: {areaStyle: {color: ["rgba(255,255,255,.015)", "transparent"]}},
-        axisLine: {lineStyle: {color: "rgba(255,255,255,.09)"}}},
-      series: [{type: "radar",
-        data: [
-          {name: "sync MV (base-table query, rewritten)",
-           value: types.map(t => Number(m.mv[t]?.total_amount || 0)),
-           lineStyle: {width: 2.5, color: C.amber}, itemStyle: {color: C.amber},
-           areaStyle: {color: "rgba(239,159,39,.14)"}},
-          {name: "AGGREGATE KEY (ingest-maintained)",
-           value: types.map(t => Number(m.ag[t]?.total_amount || 0)),
-           lineStyle: {width: 2.5, color: C.teal, type: "dashed"}, itemStyle: {color: C.teal},
-           areaStyle: {color: "rgba(127,181,168,.10)"}},
-        ]}],
+      tooltip: Object.assign(baseChart().tooltip, {trigger: "axis",
+        axisPointer: {type: "shadow"}}),
+      grid: Object.assign({}, baseChart().grid, {right: 40}),
+      xAxis: Object.assign(baseChart().xAxis, {type: "value",
+        axisLabel: {color: C.muted, fontSize: 10, formatter: kfmt},
+        splitLine: {lineStyle: {color: "rgba(255,255,255,.07)"}}}),
+      yAxis: Object.assign(baseChart().yAxis, {type: "category", data: types,
+        axisLine: {lineStyle: {color: C.line}}}),
+      series: [
+        {name: "sync MV (base-table query, rewritten)", type: "bar",
+         data: types.map(t => tipLbl(Number(m.mv[t]?.total_amount || 0))),
+         itemStyle: {color: C.amber, borderRadius: 4}, barMaxWidth: 15,
+         label: {show: true, color: "#1f1e1d", fontSize: 10, fontWeight: 600,
+                 formatter: q => Number(q.value).toLocaleString("en-US",
+                   {minimumFractionDigits: 2, maximumFractionDigits: 2})}},
+        {name: "AGGREGATE KEY (ingest-maintained)", type: "bar",
+         data: types.map(t => tipLbl(Number(m.ag[t]?.total_amount || 0))),
+         itemStyle: {color: C.teal, borderRadius: 4}, barMaxWidth: 15,
+         label: {show: true, color: "#1f1e1d", fontSize: 10, fontWeight: 600,
+                 formatter: q => Number(q.value).toLocaleString("en-US",
+                   {minimumFractionDigits: 2, maximumFractionDigits: 2})}},
+      ],
     });
-    tableCard(tbl, "Base-table aggregate — served by the sync MV", p, 10);
+    LIVE_TICKS.set("sync-rollup-mv", snap => {
+      if (!document.body.contains(div)) { LIVE_TICKS.delete("sync-rollup-mv"); return; }
+      const d = snap.badges && snap.badges.pages && snap.badges.pages["sync-rollup-mv"];
+      if (!d || !d.mv || !d.agg) return;
+      const chart = mount._registry.get(div);
+      if (!chart) return;
+      const mvm = Object.fromEntries(d.mv.map(r => [r.type, Number(r.sum)]));
+      const agm = Object.fromEntries(d.agg.map(r => [r.type, Number(r.sum)]));
+      const opts = chart.getOption();
+      const ts = opts.yAxis[0].data;
+      const all = [...new Set([...ts, ...d.mv.map(r => r.type), ...d.agg.map(r => r.type)])].sort();
+      const v0 = all.map(t => mvm[t] || 0), v1 = all.map(t => agm[t] || 0);
+      const s0 = all.map(t => tipLbl(mvm[t] || 0));
+      const s1 = all.map(t => tipLbl(agm[t] || 0));
+      // the table ticks with the chart — same snapshot, same numbers
+      if (document.body.contains(tbl)) {
+        tbl.innerHTML = "";
+        tableCard(tbl, "The rollup twins, row by row — sync MV read vs AGGREGATE — live", {
+          columns: ["type", "total_amount (sync MV)", "agg_total (AGGREGATE)",
+            "event_count", "last_event_time"],
+          rows: d.mv.map(r => [r.type, Number(r.sum).toFixed(2),
+            agm[r.type] == null ? null : Number(agm[r.type]).toFixed(2),
+            r.event_count, r.last_event_time])}, 10);
+      }
+      const prevV = opts.series[0].data.map(x =>
+        Number(x && x.value !== undefined ? x.value : x));
+      chart.setOption({yAxis: {data: all}, series: [{data: s0}, {data: s1}]});
+      // green flash on the bars whose value moved (both twins pulse —
+      // they agree, so the flash marks the type, not a side)
+      const hot = new Set(all.map((t, i) =>
+        prevV[i] !== undefined && prevV[i] !== v0[i] ? i : -1).filter(i => i >= 0));
+      if (hot.size) {
+        const glow = {borderColor: C.good, borderWidth: 3,
+          shadowBlur: 12, shadowColor: "rgba(95,211,154,.85)"};
+        chart.setOption({series: [
+          {data: s0.map((x, i) => hot.has(i) ? {...x, itemStyle: {...glow}} : x)},
+          {data: s1.map((x, i) => hot.has(i) ? {...x, itemStyle: {...glow}} : x)}]});
+        setTimeout(() => chart.setOption({series: [{data: s0}, {data: s1}]}), 700);
+      }
+    });
+    // amounts arrive with 9 decimals from the DECIMAL type — two is
+    // what a person reads (user catch 2026-12-27). The AGGREGATE twin
+    // sits beside the MV total so the chart's agreement is checkable
+    // row by row (mirrors page 3's twin table)
+    const agRow = Object.fromEntries(
+      rowsBy(p.meta.aggregate_key).map(r => [r.type, r.total_amount]));
+    const r2 = x => (x == null || isNaN(Number(x))) ? x : Number(x).toFixed(2);
+    tableCard(tbl, "The rollup twins, row by row — sync MV read vs AGGREGATE", {
+      columns: ["type", "total_amount (sync MV)", "agg_total (AGGREGATE)",
+        "event_count", "last_event_time"],
+      rows: p.rows.map(r => [r[0], r2(r[1]), r2(agRow[r[0]]), r[2], r[3]])}, 10);
   });
 };
 
@@ -2260,8 +2392,10 @@ RENDERERS["grouping-sets"] = function(gen){
           : `${flag(q.name)} ${fmtDay(q.name)}`}),
       series: [{type: "treemap", roam: false, nodeClick: "zoomToNode",
         width: "94%", height: "86%", top: 24, left: "3%",
-        breadcrumb: {show: true, itemStyle: {color: "rgba(255,255,255,.06)"},
-          textStyle: {color: C.muted, fontSize: 10}},
+        // breadcrumb off — the zoom trail (e.g. "RO › 2026-12-27") rendered
+        // inside the block after a click and read as a stray date
+        // (user catch 2026-12-27)
+        breadcrumb: {show: false},
         itemStyle: {borderColor: "#1f1e1d", borderWidth: 2, gapWidth: 2},
         label: {color: "#1f1e1d", fontSize: 11, fontWeight: 600,
           // "Dec 26" in the tile (user preference): the full date ellipsized
@@ -2288,6 +2422,44 @@ RENDERERS["grouping-sets"] = function(gen){
         ],
         data: tree}],
     });
+    LIVE_TICKS.set("grouping-sets", snap => {
+      if (!document.body.contains(div)) { LIVE_TICKS.delete("grouping-sets"); return; }
+      const d = snap.badges && snap.badges.pages && snap.badges.pages["grouping-sets"];
+      if (!d || !d.rows || !d.columns) return;
+      const chart = mount._registry.get(div);
+      if (!chart) return;
+      const rows = rowsBy(d);
+      const countryTotals = rows.filter(r => Number(r.g_day) === 1 && r.country !== "(all countries)");
+      const tree = countryTotals.map((r, i) => ({
+        name: r.country,
+        itemStyle: {color: treeColors[i % treeColors.length]},
+        children: rows
+          .filter(x => Number(x.g_day) === 0 && x.country === r.country)
+          .map(x => ({name: String(x.day), value: Number(x.page_views)})),
+      }));
+      // green flash on the COUNTRY blocks whose day-total moved — same
+      // recipe as the bar/radar pages (user: "I don't see a pulse")
+      const total = n => (n.children || [])
+        .reduce((s, x) => s + Number(x.value || 0), 0);
+      const prevTree = chart.getOption().series[0].data || [];
+      const prevSum = Object.fromEntries(prevTree.map(n => [n.name, total(n)]));
+      const hot = new Set(tree.filter(n => prevSum[n.name] !== undefined &&
+        prevSum[n.name] !== total(n)).map(n => n.name));
+      if (hot.size) {
+        const glowTree = tree.map(n => hot.has(n.name) ? {...n,
+          itemStyle: {...n.itemStyle, borderColor: C.good, borderWidth: 3,
+            shadowBlur: 12, shadowColor: "rgba(95,211,154,.85)"}} : n);
+        chart.setOption({series: [{data: glowTree}]});
+        setTimeout(() => chart.setOption({series: [{data: tree}]}), 700);
+      } else {
+        chart.setOption({series: [{data: tree}]});
+      }
+      // the table ticks with the treemap — same snapshot, same rollup
+      if (document.body.contains(tbl)) {
+        tbl.innerHTML = "";
+        tableCard(tbl, "Country subtotals top each block, then that country's days (newest first); (all countries) day totals after; grand total last — live", d, 100);
+      }
+    });
     tableCard(tbl, "Country subtotals top each block, then that country's days (newest first); (all countries) day totals after; grand total last", p, 100);
   });
 };
@@ -2296,6 +2468,7 @@ RENDERERS["unique-key"] = function(gen){
   stage.innerHTML = "";
   blurbCard(stage, FE("unique-key").blurb, FE("unique-key").vs);
   const div = chartCard(stage, "UNIQUE KEY vs its AGGREGATE twin — per type");
+  const tblU = el("div"); stage.appendChild(tblU);
   const tbl = el("div"); stage.appendChild(tbl);
   sqlDetails(stage, FE("unique-key").sql);
   get("/api/unique-key").then(p => {
@@ -2313,7 +2486,7 @@ RENDERERS["unique-key"] = function(gen){
       // refresh (amber) vs ingest maintenance (teal) as paired spokes
       mount(div, {
         tooltip: Object.assign(baseChart().tooltip, {trigger: "axis"}),
-        polar: {radius: ["12%", "74%"], center: ["50%", "54%"]},
+        polar: {radius: ["12%", "62%"], center: ["50%", "54%"]},
         angleAxis: {type: "category", data: types,
           axisLine: {lineStyle: {color: C.line}},
           axisLabel: {color: C.muted, fontSize: 11}},
@@ -2322,21 +2495,67 @@ RENDERERS["unique-key"] = function(gen){
           // floor the spoke clamps at 0 and reads as a small positive bar
           min: Math.min(0, ...types.map(t => Number(am[t]?.total_amount || 0)),
             ...types.map(t => Number(um[t]?.total || 0))),
-          axisLabel: {color: C.muted, fontSize: 9},
+          // the radial ticks collided with the tip labels (user catch
+          // 2026-12-27) — rings stay, exact values live in tooltips/table
+          axisLabel: {show: false},
           splitLine: {lineStyle: {color: "rgba(255,255,255,.07)"}}},
         series: [
           {name: "UNIQUE KEY (task-fed)", type: "bar", coordinateSystem: "polar",
            data: types.map(t => Number(um[t]?.total || 0)),
            itemStyle: {color: C.amber, borderRadius: 4},
-           label: {show: types.length <= 6, position: "middle", color: C.text,
-                   fontSize: 10, formatter: p => Number(p.value).toLocaleString("en-US")}},
-          {name: "AGGREGATE KEY (ingest-fed)", type: "bar", coordinateSystem: "polar",
+           // explicit show:false — mount()'s few-points auto-label would
+           // otherwise print full-precision numbers "above" each polar bar,
+           // colliding with everything (user catch 2026-12-27); this side's
+           // exact values tick in the table below
+           label: {show: false}},
+          {name: "AGGREGATE KEY (ingest-fed)", type: "bar",coordinateSystem: "polar",
            data: types.map(t => Number(am[t]?.total_amount || 0)),
-           itemStyle: {color: C.teal, borderRadius: 4}},
+           itemStyle: {color: C.teal, borderRadius: 4},
+           // horizontal label INSIDE the bar — "end" labels render rotated
+           // along the radius (user catch 2026-12-27); the UNIQUE side's
+           // exact values live in the ticking table and the tooltip
+           label: {show: types.length <= 6, position: "middle", color: "#1f1e1d",
+                   fontSize: 9, formatter: q => Math.abs(q.value) >= 1000
+                     ? `${(q.value / 1000).toFixed(0)}k` : String(q.value)}},
         ],
       });
+      LIVE_TICKS.set("unique-key", snap => {
+        if (!document.body.contains(div)) { LIVE_TICKS.delete("unique-key"); return; }
+        const d = snap.badges && snap.badges.pages && snap.badges.pages["unique-key"];
+        if (!d || !d.unique || !d.agg) return;
+        const chart = mount._registry.get(div);
+        if (!chart) return;
+        const um = Object.fromEntries(d.unique.map(r => [r.type, r]));
+        const am = Object.fromEntries(d.agg.map(r => [r.type, r]));
+        const opts = chart.getOption();
+        const ts = opts.angleAxis[0].data;
+        const prev = opts.series.map(s => s.data);
+        pulseBars(chart, [
+          ts.map(t => Number(um[t]?.total || 0)),
+          ts.map(t => Number(am[t]?.agg_total || 0))], prev);
+        // the table ticks too — updated_at is what proves the 1-min task ran
+        if (document.body.contains(tblU)) {
+          tblU.innerHTML = "";
+          const aggByType = Object.fromEntries(d.agg.map(r => [r.type, r.agg_total]));
+          tableCard(tblU,
+            "wallet_type_totals_unique vs its AGGREGATE twin (with updated_at) — live", {
+            columns: ["type", "total (UNIQUE)", "agg_total (AGGREGATE)", "updated_at"],
+            rows: d.unique.map(r => [r.type, Number(r.total).toFixed(2),
+              aggByType[r.type] == null ? null
+                : Number(aggByType[r.type]).toFixed(2), r.updated_at])}, 10);
+        }
+      });
     });
-    tableCard(tbl, "wallet_type_totals_unique (with updated_at)", p, 10);
+    // both twins in one table — the chart labels the AGGREGATE bars, and
+    // the user should find that same number next to the UNIQUE one
+    // (user catch 2026-12-27: "chart number is far from table number")
+    const aggByType0 = Object.fromEntries(
+      ag.map(r => [r.type, r.total_amount]));
+    const r2 = x => (x == null || isNaN(Number(x))) ? x : Number(x).toFixed(2);
+    tableCard(tblU,
+      "wallet_type_totals_unique vs its AGGREGATE twin (with updated_at)", {
+      columns: ["type", "total (UNIQUE)", "agg_total (AGGREGATE)", "updated_at"],
+      rows: p.rows.map(r => [r[0], r2(r[1]), r2(aggByType0[r[0]]), r[2]])}, 10);
     if (p.meta.tasks && p.meta.tasks.rows.length) {
       tableCard(tbl, "Scheduled tasks on sr_local_db", p.meta.tasks, 10);
     }
@@ -2726,8 +2945,10 @@ RENDERERS["llm-adjudication"] = function(gen){
         data: bands.map((_, i) => (i / 10).toFixed(1))}),
       yAxis: Object.assign(baseChart().yAxis, {type: "value"}),
       series: [{name: "purchases", type: "bar", data: bands, barMaxWidth: 22,
-                itemStyle: {color: bands.map((_, i) =>
-                  i >= 5 ? "#ef4444" : i >= 3 ? C.amber : "#00cc96")}}],
+                // color as a FUNCTION — the original per-band array was
+                // silently ignored by ECharts and the chart stayed gray
+                itemStyle: {color: q => q.dataIndex >= 5 ? "#ef4444"
+                  : q.dataIndex >= 3 ? C.amber : "#00cc96"}}],
     });
     // team routing — the closed-world choice the alerts join against.
     // A donut: share-of-routing reads at a glance, and with ≤4 slices
@@ -2750,6 +2971,57 @@ RENDERERS["llm-adjudication"] = function(gen){
           shadowBlur: 16, shadowOffsetY: 4, shadowColor: "rgba(0,0,0,.5)"}},
         data: order.map(t => ({name: t, value: counts[t],
           itemStyle: {color: teamColor(t)}}))}],
+    });
+    LIVE_TICKS.set("llm-adjudication", snap => {
+      if (!document.body.contains(div)) { LIVE_TICKS.delete("llm-adjudication"); return; }
+      const d = snap.badges && snap.badges.pages && snap.badges.pages.verdicts;
+      if (!d) return;
+      const chart = mount._registry.get(div);
+      const chart2 = mount._registry.get(div2);
+      if (d.bands && chart) {
+        const bands = Array.from({length: 10}, (_, i) => Number(d.bands[String(i)] || 0));
+        pulseBars(chart, [bands], [chart.getOption().series[0].data]);
+      }
+      if (chart2 && d.teams) {
+        const counts = {};
+        d.teams.forEach(r => { counts[r.team || "null"] = Number(r.n); });
+        const order = ["payments", "fraud", "none", "null"].filter(t => counts[t]);
+        const teamColor = t => t === "fraud" ? "#ef4444"
+          : t === "payments" ? C.amber : t === "none" ? C.dim : C.teal;
+        const data = order.map(t => ({name: t, value: counts[t],
+          itemStyle: {color: teamColor(t)}}));
+        // green flash on the slices whose count moved — same recipe as the
+        // other ticking charts (user: "I don't see a pulse in the donut")
+        const prev = Object.fromEntries((chart2.getOption().series[0].data || [])
+          .map(x => [x.name, Number(x.value)]));
+        const hot = new Set(data.filter(x => prev[x.name] !== undefined &&
+          prev[x.name] !== x.value).map(x => x.name));
+        if (hot.size) {
+          const glow = {borderColor: C.good, borderWidth: 3,
+            shadowBlur: 12, shadowColor: "rgba(95,211,154,.85)"};
+          chart2.setOption({series: [{data: data.map(x => hot.has(x.name)
+            ? {...x, itemStyle: {...x.itemStyle, ...glow}} : x)}]});
+          setTimeout(() => chart2.setOption({series: [{data}]}), 700);
+        } else {
+          chart2.setOption({series: [{data}]});
+        }
+      }
+      // the verdicts table ticks too — same snapshot, newest 12 rows
+      if (tbl && d.recent) {
+        tbl.innerHTML = "";
+        tableCard(tbl, "Latest verdicts (newest first) — live",
+          {columns: d.columns, rows: d.recent}, 12);
+      }
+      if (chips && d.n != null) {
+        chips.innerHTML = "";
+        kpi(chips, [
+          ["Scored purchases", d.n],
+          ["Flagged (\u22650.5)", d.flagged != null ? d.flagged : "\u2014"],
+          ["Avg risk", d.avg != null ? Number(d.avg).toFixed(2) : "\u2014"],
+          ["Newest scored", d.latest
+            ? String(d.latest.decided_at || "").slice(11, 19) : "\u2014"],
+        ]);
+      }
     });
     chips.innerHTML = "";
     kpi(chips, [
@@ -3615,6 +3887,64 @@ const liveDot = document.getElementById("h-live");
 const liveSource = new EventSource("/api/stream");
 liveSource.onopen = () => { liveDot.hidden = false; liveDot.className = "live ok"; };
 liveSource.onerror = () => { liveDot.hidden = false; liveDot.className = "live bad"; };
+function applyDerivedBadges(snap){
+  // the freshness + 0-DBU claims are DERIVED from engine metadata (MV/task
+  // schedules, Routine Load intervals, the lake catalog's type) — a changed
+  // schedule or a stalled source shows in the badge instead of a hardcoded
+  // label. The static FEATURE_ORDER claim is the fallback when SR is down.
+  if (!snap) return;
+  const fid = (location.hash.replace(/^#\/?/, "") || "");
+  const hFresh = document.getElementById("h-fresh");
+  const hDbu = document.getElementById("h-dbu");
+  if (hFresh && !hFresh.hidden && snap.badges && snap.badges.fresh){
+    const f = snap.badges.fresh[fid];
+    if (f && f.every_s){
+      const label = f.every_s <= 30 ? "Realtime" : "Near-realtime";
+      const nice = f.every_s >= 60
+        ? (f.every_s / 60) + " min" : f.every_s + "s";
+      hFresh.textContent = label + " · " + nice;
+      hFresh.style.opacity = f.state === "FAILED" ? ".45" : "";
+      hFresh.title = (f.src === "mv" ? "MV refresh" : f.src === "task"
+        ? "SUBMIT TASK" : "Routine Load batch") + " every " + nice +
+        (f.state && f.state !== "SUCCESS" ? " · last refresh: " + f.state : "");
+    }
+  }
+  if (hDbu && !hDbu.hidden && snap.badges && snap.badges.lake){
+    const irc = snap.badges.lake.catalog === "irc";
+    hDbu.textContent = irc ? "0 DBU" : "DBU!";
+    hDbu.style.color = irc ? "" : "#ef9f27";
+    hDbu.title = irc
+      ? "Databricks access via UC's Iceberg REST + vended credentials: " +
+        "metadata + storage reads only — no warehouse, no cluster, zero DBUs"
+      : "The lake catalog is no longer storage-only — these reads burn DBUs";
+  }
+}
+const LIVE_TICKS = new Map();  // feature id -> fn(snapshot)
+window.addEventListener("live-snapshot", e => {
+  applyDerivedBadges(e.detail);
+  const fid = location.hash.replace(/^#\/?/, "");
+  const tick = LIVE_TICKS.get(fid);
+  if (tick) { try { tick(e.detail); } catch { /* a bad tick never kills the stream */ } }
+});
+
+// one green flash on the marks whose values moved — the same recipe the
+// hero funnels use (fresh-green glow, 700ms revert). perSeries is the new
+// plain data per series; prevPerSeries is what the chart showed before.
+function pulseBars(chart, perSeries, prevPerSeries) {
+  const val = v => Number(v && v.value !== undefined ? v.value : v);
+  const changed = [];
+  perSeries.forEach((vals, s) => vals.forEach((v, i) => {
+    const q = prevPerSeries && prevPerSeries[s] && prevPerSeries[s][i];
+    if (q !== undefined && q !== null && val(q) !== val(v)) changed.push(s * 1000 + i);
+  }));
+  if (!changed.length) return;
+  const glow = perSeries.map((vals, s) => vals.map((v, i) =>
+    (typeof v !== "object" || v.value === undefined) && changed.includes(s * 1000 + i)
+      ? {value: v, itemStyle: {borderColor: C.good, borderWidth: 3,
+          shadowBlur: 12, shadowColor: "rgba(95,211,154,.85)"}} : v));
+  chart.setOption({series: glow.map(d => ({data: d}))});
+  setTimeout(() => chart.setOption({series: perSeries.map(d => ({data: d}))}), 700);
+}
 liveSource.onmessage = e => {
   try { window.dispatchEvent(new CustomEvent("live-snapshot", {detail: JSON.parse(e.data)})); }
   catch { /* a malformed frame is dropped; the next one supersedes it */ }

@@ -1353,6 +1353,12 @@ _STAGES_SQL = (
     "SELECT (SELECT COUNT(*) FROM sr_local_db.page_views_direct) AS page, "
     "(SELECT COUNT(*) FROM sr_local_db.cart_events_direct) AS cart, "
     "(SELECT COUNT(*) FROM sr_local_db.purchases_direct) AS purchase")
+_LATEST_AGG_SQL = ("SELECT day, viewers, carters, purchasers "
+    "FROM sr_local_db.funnel_daily_totals_agg ORDER BY day DESC LIMIT 1")
+_LATEST_DIRECT_SQL = ("SELECT DATE(window_start) AS day, SUM(viewers) AS viewers, "
+    "SUM(carters) AS carters, SUM(purchasers) AS purchasers "
+    "FROM sr_local_db.funnel_summary_direct GROUP BY day "
+    "ORDER BY day DESC LIMIT 1")
 _KPI_SQL = (
     "SELECT (SELECT COUNT(*) FROM sr_local_db.page_views_direct) AS page_views, "
     "(SELECT COUNT(*) FROM sr_local_db.wallet_transactions) AS wallet, "
@@ -1364,6 +1370,234 @@ _SERIES_SQL = (
     "FROM sr_local_db.funnel_summary_direct "
     "WHERE window_start >= DATE_SUB(NOW(), INTERVAL 1 HOUR) "
     "ORDER BY window_start")
+
+
+# --------------------------------------------------- badge derivations
+# The freshness and 0-DBU claims are DERIVED from engine metadata so they
+# cannot silently lie: a changed MV schedule, a paused Routine Load or a
+# catalog repointed at a SQL warehouse shows up in the badge instead of a
+# hardcoded label (2026-12-27).
+
+# feature -> (kind, engine object) whose cadence defines its freshness claim.
+# Features without an SR-metadata cadence (manual HTTP loads, the RW hot
+# path, the sync MV's zero-lag) keep their static FEATURE_ORDER claim.
+FEATURE_CADENCE = {
+    "ingest-aggregates": ("routine_load", "funnel_viewers_agg_load"),
+    "upsert-semantics": ("routine_load", "wallet_direct_kafka_load"),
+    "unique-key": ("task", "wallet_type_totals_unique_refresh"),
+    "rewrite-rollup": ("mv", "mv_unified_funnel_summary"),
+    "rewrite-join": ("mv", "mv_funnel_daily_country_rollup"),
+    "approximate-distincts": ("mv", "mv_funnel_distinct_daily"),
+    "grouping-sets": ("routine_load", "funnel_viewers_agg_load"),
+    "computed-columns": ("task", "funnel_window_stats_refresh"),
+    "python-udfs": ("task", "sr_purchase_risk_adjudicate"),
+    "llm-adjudication": ("task", "sr_purchase_risk_adjudicate"),
+    "cached-serving": ("mv", "mv_unified_funnel_summary"),
+}
+
+import re as _re
+
+
+def _cadence_seconds(text):
+    """'PERIODICAL START(...) EVERY(1 MINUTES)' -> 60; None when absent."""
+    m = _re.search(r"EVERY\s*\(\s*(\d+)\s*(SECOND|MINUTE|HOUR)S?", text or "")
+    if not m:
+        return None
+    n = int(m.group(1))
+    return n * {"SECOND": 1, "MINUTE": 60, "HOUR": 3600}[m.group(2)]
+
+
+_BADGE_LOCK = threading.Lock()
+_BADGE_CACHE = None
+_BADGE_AT = 0.0
+
+
+def _badge_freshness():
+    """Per-feature freshness from the engine's own schedules. Cached 10s —
+    cadences change rarely, and the metadata queries need not run per tick."""
+    out = {}
+    try:
+        tasks = _query("SELECT task_name, schedule FROM information_schema.tasks")
+        task_cad = {r[0]: r[1] for r in tasks["rows"]}
+        mvs = _query("SELECT mv.table_name, t.schedule, mv.last_refresh_state "
+                     "FROM information_schema.materialized_views mv "
+                     "JOIN information_schema.tasks t ON mv.task_name = t.task_name")
+        mv_cad = {r[0]: (r[1], r[2]) for r in mvs["rows"]}
+        rl = _query("SHOW ROUTINE LOAD FROM sr_local_db")
+        rl_cols = rl["columns"]
+        rl_cad = {}
+        for row in rl["rows"]:
+            d = dict(zip(rl_cols, row))
+            props = {}
+            try:
+                props = json.loads(d.get("JobProperties") or "{}")
+            except Exception:
+                pass
+            if d.get("Name"):
+                rl_cad[d["Name"]] = (props.get("maxBatchIntervalS"), d.get("State"))
+        for fid, (kind, obj) in FEATURE_CADENCE.items():
+            if kind == "mv":
+                sched, state = mv_cad.get(obj, (None, None))
+                every = _cadence_seconds(sched)
+                if every:
+                    out[fid] = {"src": "mv", "every_s": every, "state": state}
+            elif kind == "task":
+                every = _cadence_seconds(task_cad.get(obj))
+                if every:
+                    out[fid] = {"src": "task", "every_s": every, "state": None}
+            elif kind == "routine_load":
+                every_s, state = rl_cad.get(obj, (None, None))
+                if every_s:
+                    out[fid] = {"src": "routine_load", "every_s": int(every_s),
+                                "state": state}
+    except Exception:
+        pass  # SR unreachable: the client keeps the static FEATURE_ORDER claim
+    return out
+
+
+def _lake_catalog_kind():
+    """irc = UC Iceberg REST (storage-only reads, zero DBUs); anything else
+    (a JDBC catalog aimed at a warehouse) means the reads burn DBUs."""
+    try:
+        ddl = _query("SHOW CREATE CATALOG databricks_uc")
+        text = ddl["rows"][0][1] if ddl["rows"] else ""
+        if _re.search(r'"type"\s*=\s*"iceberg"', text) and \
+                _re.search(r'"iceberg\.catalog\.type"\s*=\s*"rest"', text):
+            return "irc"
+        return "warehouse" if text else "unknown"
+    except Exception:
+        return "unknown"
+
+
+def _latest_funnel_day():
+    """Page 1's twin funnels tick from the stream: the latest day's stage
+    totals from both computation paths (the aggregate table and the direct
+    view), so the chart can move without a full page re-fetch."""
+    out = {"agg": None, "direct": None}
+    try:
+        a = _query(_LATEST_AGG_SQL)
+        if a["rows"]:
+            r = a["rows"][0]
+            out["agg"] = {"day": str(r[0]), "viewers": r[1],
+                          "carters": r[2], "purchasers": r[3]}
+    except Exception:
+        pass
+    try:
+        d = _query(_LATEST_DIRECT_SQL)
+        if d["rows"]:
+            r = d["rows"][0]
+            out["direct"] = {"day": str(r[0]), "viewers": r[1],
+                             "carters": r[2], "purchasers": r[3]}
+    except Exception:
+        pass
+    return out
+
+
+def _per_type(table, value_col="COUNT(*)"):
+    """Per-type counts/sums for the wallet-family charts: [{type, cnt, sum}]."""
+    q = (f"SELECT type, COUNT(*) AS cnt, SUM(amount) AS total "
+         f"FROM sr_local_db.{table} GROUP BY type ORDER BY type")
+    try:
+        r = _query(q)
+        return [{"type": row[0], "cnt": row[1], "sum": str(row[2])}
+                for row in r["rows"]]
+    except Exception:
+        return None
+
+
+def _live_pages():
+    """Per-page headline numbers for the SSE chart ticks (cached 5s — these
+    feed the pages whose badges promise liveness; the measured-timing chips
+    on pages 7/8 stay on the refresh button by design)."""
+    out = {}
+    # page 02: PK current state vs the DUPLICATE log
+    out["upsert-semantics"] = {"pk": _per_type("wallet_transactions_direct_kafka"),
+                               "log": _per_type("wallet_transactions_log")}
+    # page 03: UNIQUE table vs its AGGREGATE twin (per-type sums)
+    try:
+        u = _query("SELECT type, total, updated_at "
+                   "FROM sr_local_db.wallet_type_totals_unique ORDER BY type")
+        a = _query("SELECT type, total_amount FROM sr_local_db.wallet_type_totals_agg "
+                   "ORDER BY type")
+        out["unique-key"] = {
+            "columns": ["type", "total", "updated_at"],
+            "unique": [{"type": r[0], "total": str(r[1]), "updated_at": str(r[2])}
+                       for r in u["rows"]],
+            "agg": [{"type": r[0], "agg_total": str(r[1])} for r in a["rows"]]}
+    except Exception:
+        out["unique-key"] = None
+    # page 06: the radar's two sides — the rollup-served read (the same
+    # per-type query the sync MV answers) and the AGGREGATE twin
+    try:
+        mv = _query("SELECT type, SUM(amount) AS total_amount, "
+                    "COUNT(*) AS event_count, MAX(event_time) AS last_event_time "
+                    "FROM sr_local_db.wallet_transactions_log GROUP BY type ORDER BY type")
+        ag = _query("SELECT type, total_amount FROM sr_local_db.wallet_type_totals_agg "
+                    "ORDER BY type")
+        out["sync-rollup-mv"] = {
+            "mv": [{"type": r[0], "sum": str(r[1]), "event_count": r[2],
+                    "last_event_time": str(r[3])} for r in mv["rows"]],
+            "agg": [{"type": r[0], "sum": str(r[1])} for r in ag["rows"]]}
+    except Exception:
+        out["sync-rollup-mv"] = None
+    # page 12: the grouping-sets rollup, the page's own SQL shape
+    try:
+        g = _query("SELECT COALESCE(u.country, '(all countries)') AS country, "
+                   "COALESCE(CAST(DATE(p.event_time) AS VARCHAR), '(all days)') AS day, "
+                   "COUNT(*) AS page_views, GROUPING(u.country) AS g_country, "
+                   "GROUPING(DATE(p.event_time)) AS g_day "
+                   "FROM sr_local_db.page_views_direct p "
+                   "JOIN sr_local_db.dim_users u ON p.user_id = u.user_id "
+                   "GROUP BY ROLLUP (country, DATE(p.event_time)) "
+                   "ORDER BY g_country, g_day, country LIMIT 24")
+        out["grouping-sets"] = {"columns": g["columns"], "rows": g["rows"]}
+    except Exception:
+        out["grouping-sets"] = None
+    # pages 14/15: the newest LLM verdict + the adjudication totals
+    try:
+        v = _query("SELECT user_id, amount, high_risk, team, urgency, decided_at "
+                   "FROM sr_local_db.sr_purchase_risk "
+                   "ORDER BY decided_at DESC LIMIT 1")
+        n = _query("SELECT COUNT(*) FROM sr_local_db.sr_purchase_risk")
+        teams = _query("SELECT team, COUNT(*) AS n FROM sr_local_db.sr_purchase_risk "
+                       "GROUP BY team ORDER BY team")
+        b = _query("SELECT FLOOR(high_risk * 10) AS band, COUNT(*) AS n "
+                   "FROM sr_local_db.sr_purchase_risk "
+                   "WHERE high_risk IS NOT NULL GROUP BY band ORDER BY band")
+        fl = _query("SELECT COUNT(*) FROM sr_local_db.sr_purchase_risk "
+                    "WHERE high_risk >= 0.5")
+        av = _query("SELECT AVG(high_risk) FROM sr_local_db.sr_purchase_risk "
+                    "WHERE high_risk IS NOT NULL")
+        rec = _query("SELECT user_id, amount, team, high_risk, urgency, "
+                     "event_time, decided_at FROM sr_local_db.sr_purchase_risk "
+                     "ORDER BY event_time DESC LIMIT 12")
+        out["verdicts"] = {
+            "latest": (dict(zip(v["columns"], v["rows"][0])) if v["rows"] else None),
+            "n": n["rows"][0][0] if n["rows"] else 0,
+            "teams": [{"team": r[0], "n": r[1]} for r in teams["rows"]],
+            "bands": {str(r[0]): r[1] for r in b["rows"]},
+            "flagged": fl["rows"][0][0] if fl["rows"] else 0,
+            "avg": (float(av["rows"][0][0]) if av["rows"]
+                    and av["rows"][0][0] is not None else None),
+            "columns": rec["columns"],
+            "recent": rec["rows"]}
+    except Exception:
+        out["verdicts"] = None
+    return out
+
+
+def _badge_payload(force=False):
+    global _BADGE_CACHE, _BADGE_AT
+    now = time.monotonic()
+    with _BADGE_LOCK:
+        if not force and _BADGE_CACHE is not None and now - _BADGE_AT < 10.0:
+            return _BADGE_CACHE
+    payload = {"fresh": _badge_freshness(),
+               "lake": {"catalog": _lake_catalog_kind()},
+               "pages": _live_pages()}
+    with _BADGE_LOCK:
+        _BADGE_CACHE, _BADGE_AT = payload, now
+    return payload
 
 
 def _build_funnel_stages():
@@ -1405,7 +1639,9 @@ def _stream_snapshot():
                 "funnel": {"page": v, "cart": c, "purchase": p},
                 "kpis": {"page_views": k[0], "wallet": k[1],
                          "wallet_rl": k[2], "funnel_windows": k[3]},
-                "series": series["rows"]}
+                "series": series["rows"],
+                "badges": _badge_payload(),
+                "page1": _latest_funnel_day()}
     except Exception as exc:
         snap = {"ts": int(time.time()), "error": str(exc).split(". ")[0][:120]}
     with _STREAM_LOCK:

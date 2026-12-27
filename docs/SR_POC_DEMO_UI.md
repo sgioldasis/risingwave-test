@@ -62,6 +62,17 @@ feeds only the hero — the feature pages keep their no-auto-refresh behaviour
 (2026-12-20) and their ↻ buttons. While StarRocks is down the stream pushes
 honest error frames and the hero keeps its last numbers.
 
+**Live ticks (2026-12-27):** the stream also carries per-page payloads (under
+`badges.pages`, derived from the engine's own objects), and five feature pages
+register a tick handler that repaints from it — twin funnels on *Upsert
+semantics*, the polar UNIQUE-vs-AGGREGATE bars, the sync-MV radar, the
+GROUPING SETS treemap, and *LLM adjudication*'s risk histogram + routing pie +
+KPI chips (its counts are now full-table, agreeing with the header badges).
+Marks whose values moved flash the same fresh-green glow the hero funnels use
+(`pulseBars`, 700 ms revert); pages keep their ↻ buttons and tick only while
+mounted. Pages 14's verdict card stays action-driven by design — the probe
+result carries the nested probabilities the flat `sr_purchase_risk` row lacks.
+
 ## The tour
 
 | # | Page | What it teaches | Source dashboard |

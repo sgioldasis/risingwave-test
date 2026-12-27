@@ -106,7 +106,7 @@ class TestFunnelStages:
     def test_stages_and_kpis_read_the_same_tables(self):
         import inspect
         sql = inspect.getsource(server)
-        stages = sql.split("_STAGES_SQL = (")[1].split("_KPI_SQL")[0]
+        stages = sql.split("_STAGES_SQL = (")[1].split("_LATEST_AGG_SQL")[0]
         # the hero counts raw rows — the KPI row's own page_views_direct — so
         # the two can never disagree (user catches, 2026-12-27)
         assert "COUNT(*) FROM sr_local_db.page_views_direct" in stages
