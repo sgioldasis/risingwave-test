@@ -1710,3 +1710,26 @@ boot recreates the database without touching volume-preserving starts.
   browser) always deserves a turn as suspect. The round also made the degradation honest at
   the API layer: risk/current now says rw_down=true, and the banner states "RisingWave is
   down right now" in red with an icon — a health statement instead of a generic requirement.
+- The contract-chart round (2026-12-27) turned page 4's exactly-once story into a picture and
+  spent its budget on language. The chart groups each action's THREE loads server-side — the
+  clean batch's landed rows, the malformed twin's good rows, and the row SR kept-rejected —
+  because the first client-side grouping let same-second loads split a pair into two groups;
+  GROUP BY the base label in SQL so the tie cannot happen. The round's real work was naming:
+  raw labels like sr_demo_ui_17983720843831-rej became "Load 11a — clean" / "Load 11b — has
+  a broken row" (assigned at fetch time so chart and table agree — the review catch was "I
+  can't see Load 11 in the table"), "malformed" became "a row without a label" after "What
+  is a malformed?", and the action was renamed "Stream load two batches" with a 4-step
+  numbered explanation, one step per line. Colors were re-specified THREE times before
+  landing as semantics: clean=teal, good rows=amber, rejected=red — a color is a claim about
+  meaning, not a decoration. Two quiet bugs: painting the chart with ALREADY-fmt-converted
+  local times double-shifted it +2h past the table (convert once, at the edge), and the
+  newest-first sort shipped inverted (oldest first). "Where can I see the POSTs?" grew the
+  receipts: each receipt now expands to its exact POST — labels, headers, body, with the
+  malformed one annotated "← the row WITHOUT a label is the one SR will keep-reject" and a
+  colored JSON highlighter. The newest rejection row highlights red in the ledger. And the
+  question asked twice ("Why does it take time for the rejection?") moved onto the page:
+  a "Why the wait?" note above the ledger explains the lazy sync — good rows land instantly,
+  the rejected row is buffered and flushed in the background, and SR never pays a table-write
+  on the load's fast path. The round's meta-lesson: a question a demo audience asks twice is
+  a missing feature in the page, and demo labels must name a thing by its role in the story,
+  not its wire format.
