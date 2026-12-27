@@ -856,10 +856,23 @@ def _action_stream_load(_body):
                        "-H 'partial_update: true' "))
     # no row payload: the page's own "latest landed rows" table refreshes
     # after the action — two near-identical tables read as a bug (user review)
+    # the exact POSTs this click sent (labels + headers), for the receipt
+    ep = "POST /api/sr_local_db/stream_load_demo/_stream_load"
+    posts = [
+        f"{ep}  label: {label}  columns: {header}\n  body: {batch}",
+        f"{ep}  label: {label}  (the identical retry)\n  body: {batch}",
+        f"{ep}  label: {rej_label}  max_filter_ratio: 0.2  "
+        f"log_rejected_record_num: -1\n  body: {json.dumps(rej_rows)}  "
+        "← the row WITHOUT a label is the one SR will keep-reject",
+        f"{ep}  label: {label}-pu  columns: label, item_id, qty  "
+        f"partial_update_mode: flexible_row  partial_update: true\n"
+        f"  body: {json.dumps(pu_rows)}  ← only qty moves; price + "
+        "loaded_at keep their first-write values",
+    ]
     return {"columns": [], "rows": [],
             "meta": {"label": label, "receipt_first": receipt1,
                      "receipt_retry": receipt2, "receipt_reject": receipt3,
-                     "receipt_partial": receipt4,
+                     "receipt_partial": receipt4, "posts": posts,
                      "rej_label": rej_label,
                      "pu_key": f"{label} / {rows[0]['item_id']}",
                      "pu_qty": pu_qty,
@@ -869,6 +882,32 @@ def _action_stream_load(_body):
                                 f"fourth re-sent {rows[0]['item_id']} with "
                                 f"only qty={pu_qty} — price and loaded_at "
                                 "kept their first-write values"}}
+
+
+def _build_load_contract():
+    """The exactly-once contract per load ACTION (a click sends a clean
+    label + a -rej malformed twin): clean rows landed, the malformed
+    twin's good rows landed, and the row SR kept-rejected. Grouped by the
+    BASE label server-side so same-second ties can't split a pair."""
+    landed = _query(
+        "SELECT CASE WHEN label LIKE '%-rej' "
+        "THEN SUBSTR(label, 1, LENGTH(label) - 4) ELSE label END AS base, "
+        "SUM(CASE WHEN label LIKE '%-rej' THEN 0 ELSE 1 END) AS clean, "
+        "SUM(CASE WHEN label LIKE '%-rej' THEN 1 ELSE 0 END) AS mal, "
+        "MIN(loaded_at) AS at "
+        "FROM sr_local_db.stream_load_demo GROUP BY base ORDER BY MIN(loaded_at)")
+    try:
+        rej = _query(
+            "SELECT CASE WHEN load_label LIKE '%-rej' "
+            "THEN SUBSTR(load_label, 1, LENGTH(load_label) - 4) ELSE load_label END AS base, "
+            "COUNT(*) AS n FROM _statistics_.rejected_records "
+            "WHERE target_database = 'sr_local_db' GROUP BY base")
+    except Exception:
+        rej = {"rows": []}
+    rej_map = {r[0]: r[1] for r in rej["rows"]}
+    return {"labels": [{"label": r[0], "clean": r[1], "mal": r[2],
+                        "rejected": rej_map.get(r[0], 0), "at": str(r[3])}
+                       for r in landed["rows"]]}
 
 
 def _build_load_rejections():
@@ -1738,6 +1777,7 @@ ENDPOINTS = {
     "workload-groups": (30, _build_workload_groups),
     "demo/stream-load-rows": (10, _build_stream_load_rows),
     "demo/load-rejections": (10, _build_load_rejections),
+    "demo/load-contract": (5, _build_load_contract),
     "demo/delete-rows": (10, _build_delete_rows),
     "demo/delete-history": (5, _build_delete_history),
 }

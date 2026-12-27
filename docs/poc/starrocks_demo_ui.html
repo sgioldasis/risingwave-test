@@ -115,7 +115,9 @@ table.data td{border-bottom:1px solid rgba(255,255,255,.05);padding:4px 8px}
 table.data td.num{font-variant-numeric:tabular-nums;text-align:right}
 table.data th.num{text-align:right}
 table.data tr.ghost td{color:var(--muted);text-decoration:line-through;background:rgba(224,108,95,.07);box-shadow:inset 2px 0 0 var(--bad)}
-table.data tr.hl td{background:rgba(239,159,39,.10);box-shadow:inset 2px 0 0 var(--active)}
+table.data tr.hl td{background:rgba(127,181,168,.12);box-shadow:inset 2px 0 0 #7fb5a8}
+table.data tr.hl-teal td{background:rgba(239,159,39,.10);box-shadow:inset 2px 0 0 var(--active)}
+table.data tr.hl-red td{background:rgba(239,68,68,.12);box-shadow:inset 2px 0 0 #ef4444}
 table.data tr:hover td{background:rgba(239,159,39,.05)}
 .scroll{max-height:320px;overflow:auto;scrollbar-width:thin}
 details.sql{margin-top:12px}
@@ -289,10 +291,24 @@ function rowsBy(payload){
   // rows as objects keyed by column name
   return payload.rows.map(r => Object.fromEntries(payload.columns.map((c,i)=>[c, r[i]])));
 }
+// SR containers run UTC; timestamp-shaped strings are UTC. Render them
+// in the viewer's LOCAL timezone (user request 2026-12-27 — "all pages").
+// Date-only strings stay untouched (a UTC midnight shifted to local could
+// roll the date backwards); microseconds are dropped in the display.
 function fmt(n){
   if (n === null || n === undefined) return "—";
   if (typeof n === "number") return n.toLocaleString("en-US", {maximumFractionDigits: 2});
-  return String(n);
+  const s = String(n);
+  const m = s.match(/^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}:\d{2})(?:\.\d+)?$/);
+  if (m) {
+    const d = new Date(m[1] + "T" + m[2] + "Z");
+    if (!isNaN(d)) {
+      const p = x => String(x).padStart(2, "0");
+      return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ` +
+             `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+    }
+  }
+  return s;
 }
 
 /* theme tokens for ECharts (from the CSS custom properties) */
@@ -388,8 +404,8 @@ const FEATURE_ORDER = [
        without:"Every ingestion client holds DB credentials and implements its own idempotency — and rejected rows vanish into a client-side log nobody audits."},
    sql:"-- THE TABLE MODEL: PRIMARY KEY (label, item_id) — each (batch, item) is\n-- one row: a re-landed key REPLACES instead of duplicating. The batch\n-- label is the first line of defense — a replayed POST is rejected at\n-- the FE and never even reaches the table\nCREATE TABLE stream_load_demo (label VARCHAR(64), item_id VARCHAR(32),\n  qty INT, price DECIMAL(38,9), loaded_at DATETIME)\nPRIMARY KEY (label, item_id) DISTRIBUTED BY HASH(item_id)\n\n-- THE INGESTION: plain HTTP — the client needs no database driver,\n-- no SQL session, no DB credentials. A microservice or a nightly file\n-- drop POSTs a JSON array straight at the FE; the columns header even\n-- COMPUTES values in flight (loaded_at=now() stamps arrival engine-side).\n-- THE EXACTLY-ONCE PROOF: the FE records every label per transaction —\n-- a client that lost its response can retry BLINDLY; the identical POST\n-- is rejected with \"Label Already Exists\" instead of double-loading.\n-- Press the button: the page fires a batch, then re-POSTs the same\n-- label so you can read the rejection live.\n\nPOST /api/sr_local_db/stream_load_demo/_stream_load\n  -H 'Expect: 100-continue'      -- the FE requires this handshake\n  -H 'label: <idempotent-label>' -- the exactly-once contract\n  -H 'columns: label, item_id, qty, price, loaded_at=now()'\n\n-- THE REJECTION LEDGER (SR 4.2): the CN keeps every FILTERED row when\n-- enable_rejected_record_sync = true (set in cn.conf) and the load opts\n-- in with a non-zero max_filter_ratio + log_rejected_record_num. Each\n-- click's third load carries one unrecoverable row (a missing NOT NULL\n-- label) among good ones — the load SUCCEEDS, the bad row is kept:\nPOST /api/sr_local_db/stream_load_demo/_stream_load\n  -H 'label: <label>-rej'\n  -H 'max_filter_ratio: 0.2'\n  -H 'log_rejected_record_num: -1'\n\n-- FLEXIBLE PARTIAL UPDATE (SR 4.2): the fourth load re-sends ONE existing\n-- key with ONLY the changed column. The mode merges supplied columns into\n-- the stored row without reading it first (the older row mode reads+rewrites\n-- the whole row) — untouched columns keep their values. Three headers make\n-- it work: an explicit columns list INCLUDING the keys, partial_update,\n-- and the new mode. NOTE the LOAD's label must be fresh (a reused label is\n-- rejected as Already Exists); the ROW's label column points at the\n-- existing key. Requires enable_flexible_partial_update = true on the FE\n-- (fe.conf) AND the CN (cn.conf) — persisted in starrocks/*-entrypoint.sh.\nPOST /api/sr_local_db/stream_load_demo/_stream_load\n  -H 'label: <label>-pu'          -- fresh LOAD label (dedup contract)\n  -H 'columns: label, item_id, qty'\n  -H 'partial_update_mode: flexible_row'\n  -H 'partial_update: true'\n[{\"label\":\"<main-label>\", \"item_id\":\"SKU-001\", \"qty\":23}]\n-- the re-sent SKU keeps its original price + loaded_at; only qty moved\n\n-- THE LEDGER: what SR kept when it said no — the raw record and why.\n-- NOTE the sync is LAZY: a freshly rejected row can surface a beat later.\nSELECT load_label, load_type, error_message, raw_record, created_at\nFROM _statistics_.rejected_records\nWHERE target_database = 'sr_local_db' AND target_table = 'stream_load_demo'\nORDER BY created_at DESC LIMIT 10",
    poll:0,
-   actions:[{kind:"stream-load", label:"Stream Load a batch",
-             cap:"Landed rows + the exactly-once receipt + the rejection-ledger load (its bad row may surface a beat later) + a flexible partial update (4.2)"}]},
+   actions:[{kind:"stream-load", label:"Stream load two batches",
+             cap:"One click, four loads:\n① a clean batch lands;\n② the SAME label is re-posted and lands nothing (exactly-once);\n③ a second batch carries one deliberately broken row — its good rows land, the bad row is filtered but KEPT in the rejection ledger (SR syncs it lazily, so it may surface a beat later);\n④ a flexible partial update re-sends one column of an existing row (SR 4.2: untouched columns keep their first-write values)."}]},
   {id:"delete-via-load", dbu0:true, fresh:"realtime", cat:"Ingestion", title:"Delete-via-load — CDC corrections as data",
    superset:null,
    doc:"https://docs.starrocks.io/docs/loading/Load_to_Primary_Key_tables/",
@@ -1240,6 +1256,17 @@ function renderActionResult(container, r, kind){
     container.appendChild(d);
   });
   if (r.meta.receipt_first) {
+    // each receipt gets an expandable, colored view of ITS POST
+    const colorJson = s => {
+      const [j, note] = s.split("  ←");
+      const esc = j.replace(/&/g, "&amp;").replace(/</g, "&lt;");
+      const colored = esc
+        .replace(/"([^"]+)":/g, '<span style="color:#ef9f27">"$1"</span>:')
+        .replace(/: "([^"]*)"/g, ': <span style="color:#7fb5a8">"$1"</span>')
+        .replace(/: (-?\d+\.?\d*)/g, ': <span style="color:#a48bb4">$1</span>');
+      return colored + (note ? ` <span style="color:#ef4444">←${note}</span>` : "");
+    };
+    const postIdx = {receipt_first: 0, receipt_retry: 1, receipt_partial: 3};
     ["receipt_first", "receipt_retry", "receipt_partial"].forEach((k, i) => {
       const rc = r.meta[k];
       if (!rc) return;
@@ -1248,8 +1275,38 @@ function renderActionResult(container, r, kind){
                            "flexible partial update"][i]}</b> → Status: <b>${rc.Status || "?"}</b>` +
         (rc.NumberLoadedRows !== undefined ? ` | rows: ${rc.NumberLoadedRows}` : "") +
         (rc.Message && rc.Status !== "Success" ? ` | ${String(rc.Message).slice(0, 120)}` : "");
+      const post = (r.meta.posts || [])[postIdx[k]];
+      if (post) {
+        const btn = el("button", null, "POST ▸");
+        Object.assign(btn.style, {fontSize: 10, background: "none",
+          border: "none", color: C.muted, cursor: "pointer",
+          marginLeft: 10, fontFamily: "monospace"});
+        const pre = el("pre");
+        Object.assign(pre.style, {display: "none", marginLeft: 18,
+          whiteSpace: "pre-wrap", fontSize: 11, color: C.text});
+        const [head, body] = post.split("\n  body: ");
+        pre.innerHTML = `<span style="color:${C.muted}">${head}</span>` +
+          (body ? `<br><span style="color:${C.muted}">  body: </span>` +
+            colorJson(body) : "");
+        btn.onclick = () => {
+          const open = pre.style.display === "none";
+          pre.style.display = open ? "block" : "none";
+          btn.textContent = open ? "POST ⌄" : "POST ▸";
+        };
+        d.appendChild(btn);
+        d.appendChild(pre);
+      }
       container.appendChild(d);
     });
+  }
+  if (r.meta && r.meta.posts) {
+    // the exact POSTs the click sent — the HTTP is the demo's story
+    const det = el("details", "receipt");
+    det.appendChild(el("summary", null, "the four POSTs this click sent"));
+    r.meta.posts.forEach(line => det.appendChild(el("div", null, line)));
+    det.style.fontFamily = "'JetBrains Mono', monospace";
+    det.style.fontSize = 11;
+    container.appendChild(det);
   }
   if (r.rows && r.rows.length) {
     const wrap = el("div", "scroll");
@@ -1321,7 +1378,9 @@ function paintActionRow(container, actions, resultEl){
   const result = resultEl || el("div", "result"); wrap.appendChild(result);
   actions.forEach(a => {
     const b = el("button", "act", a.label);
-    b.appendChild(el("span", "cap", a.cap));
+    b.appendChild((() => { const s = el("span", "cap", a.cap);
+      s.style.whiteSpace = "pre-line"; s.style.textAlign = "left";
+      return s; })());
     b.onclick = async () => {
       b.disabled = true;
       if (!resultEl) result.innerHTML = "";
@@ -2630,18 +2689,93 @@ RENDERERS["stream-load"] = function(gen){
   stage.innerHTML = "";
   blurbCard(stage, FE("stream-load").blurb, FE("stream-load").vs);
   const actWrap = el("div"); stage.appendChild(actWrap);
+  const cDiv = chartCard(stage, "The contract, per label — landed vs kept-rejected");
   const tbl = el("div"); stage.appendChild(tbl);
   const rej = el("div"); stage.appendChild(rej);
   sqlDetails(stage, FE("stream-load").sql);
+  // the exactly-once story as a picture: the retried label lands NOTHING
+  // new (its bar never grows), the malformed load lives only in the ledger
+  // Each click = ONE group in plain words: "Load N · hh:mm" with three
+  // bars — the clean batch (amber), the malformed twin's good rows (teal),
+  // and the row SR kept-rejected (red). Grouped server-side by base label.
+  const paintContract = (chart, groups) => chart.setOption({
+    // g.at is ALREADY local (toGroups ran fmt) — a second fmt here
+    // double-shifted the chart's times +2h past the table's (user catch)
+    xAxis: {data: groups.map((g, i) => `Load ${i + 1} · ${(g.at || "").slice(11, 19)}`)},
+    series: [
+      {data: groups.map(g => g.clean)},
+      {data: groups.map(g => g.mal)},
+      {data: groups.map(g => g.rejected)}]});
+  const toGroups = labels => labels.map(l => ({...l,
+    at: fmt(l.at || "")}));
+  const loadContract = (force = false) =>
+    get("/api/demo/load-contract" + (force ? "?force=1" : "")).then(p => {
+      if (gen !== routeGen) return;
+      if (chartError(cDiv, p)) return;
+      const groups = toGroups(p.labels || []);
+      groups.forEach((g, i) => { LOAD_NAMES[g.label] = "Load " + (i + 1) + "a";
+        LOAD_NAMES[g.label + "-rej"] = "Load " + (i + 1) + "b"; });
+      refreshRows();
+      loadLedger();
+      const chart = (mount._registry && mount._registry.get(cDiv)) || mount(cDiv, {
+        tooltip: Object.assign(baseChart().tooltip, {trigger: "axis"}),
+        xAxis: Object.assign(baseChart().xAxis, {type: "category", data: []}),
+        yAxis: Object.assign(baseChart().yAxis, {type: "value", minInterval: 1}),
+        series: [
+          {name: "clean batch — landed", type: "bar", barMaxWidth: 18,
+           itemStyle: {color: C.teal}, data: []},
+          {name: "batch with a broken row — good rows landed", type: "bar",
+           barMaxWidth: 18, itemStyle: {color: C.amber}, data: []},
+          {name: "kept-rejected (the ledger)", type: "bar", barMaxWidth: 18,
+           itemStyle: {color: "#ef4444"}, data: []},
+        ]});
+      paintContract(chart, groups);
+      // SR syncs rejected records lazily (30-60s+ seen live) — refresh
+      // while this page is mounted, no retry-schedule gymnastics
+      const iv = setInterval(() => {
+        if (!document.body.contains(cDiv)) { clearInterval(iv); return; }
+        get("/api/demo/load-contract?force=1").then(p2 => {
+          if (gen !== routeGen || p2.error) return;
+          paintContract(chart, toGroups(p2.labels || []));
+        });
+      }, 30000);
+      setTimeout(() => { if (!document.body.contains(cDiv)) return;
+        get("/api/demo/load-contract?force=1").then(p2 => {
+          if (gen !== routeGen || p2.error) return;
+          paintContract(chart, toGroups(p2.labels || []));
+        });
+      }, 4000);
+    });
+  loadContract();
   let lastLabel = null;
+  // raw label -> "Load N" (filled when the contract payload lands), so the
+  // tables speak the same names as the chart (user: the tables read
+  // sr_demo_ui_… while the chart says Load 11)
+  const LOAD_NAMES = {};
+  const nameOf = lbl => LOAD_NAMES[lbl]
+    ? LOAD_NAMES[lbl] + (lbl.endsWith("-rej") ? " — has a broken row" : " — clean")
+    : lbl;
+  // batch sort key: [batch number (newest first), most recent first —
+  // the broken-row batch lands AFTER the clean one, so b-rows come first]
+  const batchKey = lbl => {
+    const m = (LOAD_NAMES[lbl] || "").match(/Load (\d+)(a|b)/) || [];
+    return [-(parseInt(m[1] || "0", 10)), m[2] === "b" ? 0 : 1];
+  };
   const refreshRows = (attempts = 3, force = false) =>
     get("/api/demo/stream-load-rows" + (force ? "?force=1" : "")).then(p => {
     if (gen !== routeGen) return;
     tbl.innerHTML = "";
     // the batch this page loaded stays highlighted inside the live table —
     // a separate batch table duplicated it (user review 2026-12-20)
-    tableCard(tbl, "Latest landed rows", p, 10,
-      r => (lastLabel && r.label === lastLabel) ? "hl" : null);
+    // sort by batch: newest first, its clean rows together, then the
+    // broken-row batch — the table reads like the chart groups
+    const rows = p.rows.map((r, i) => ({r: [nameOf(r[0]), ...r.slice(1)],
+      k: batchKey(r[0])}))
+      .sort((x, y) => (x.k[0] - y.k[0]) || (x.k[1] - y.k[1]))
+      .map(x => x.r);
+    tableCard(tbl, "Latest landed rows", {...p, rows}, 10,
+      r => (lastLabel && r.label === nameOf(lastLabel + "-rej")) ? "hl-teal"
+        : (lastLabel && r.label === nameOf(lastLabel)) ? "hl" : null);
     // the receipt can return a beat before the batch is SELECT-visible —
     // retry until it shows up (a fixed +1s refresh raced it, seen live)
     if (lastLabel && attempts > 0 &&
@@ -2651,11 +2785,32 @@ RENDERERS["stream-load"] = function(gen){
   });
   // the rejection ledger (SR 4.2): what SR KEPT when it said no — the raw
   // record and the reason, queryable like any table
-  get("/api/demo/load-rejections").then(p => {
-    if (gen !== routeGen) return;
-    rej.innerHTML = "";
-    tableCard(rej, "The rejection ledger — what SR kept when it said no", p, 10);
-  });
+  // the ledger sync is LAZY (a fresh rejection surfaces a beat later), so
+  // after each action reload it forced + once delayed (user: "I don't see
+  // red rows in the latest rej")
+  const loadLedger = (force = false) =>
+    get("/api/demo/load-rejections" + (force ? "?force=1" : "")).then(p => {
+      if (gen !== routeGen) return;
+      rej.innerHTML = "";
+      const note = el("div", null, "Why the wait? The load's good rows land " +
+        "instantly, but the rejected row is captured to an in-memory buffer " +
+        "and flushed to this ledger in the background — usually within " +
+        "seconds to a minute. The page polls for it automatically; nothing " +
+        "is lost in between. The delay is a throughput trade: SR never pays " +
+        "a table-write on the load's fast path.");
+      Object.assign(note.style, {fontSize: 12, color: C.muted,
+        marginBottom: 8, lineHeight: 1.5});
+      rej.appendChild(note);
+      const lrows = p.rows.map((r, i) => ({r: [nameOf(r[0]), ...r.slice(1)],
+        k: batchKey(r[0])}))
+        .sort((x, y) => (x.k[0] - y.k[0]) || (x.k[1] - y.k[1]))
+        .map(x => x.r);
+      tableCard(rej, "The rejection ledger — what SR kept when it said no",
+        {...p, rows: lrows}, 10,
+        r => (lastLabel && r.load_label === nameOf(lastLabel + "-rej"))
+          ? "hl-red" : null);
+    });
+  loadLedger();
   refreshRows();
   paintActionRow(actWrap, FE("stream-load").actions.map(
     a => ({...a, after: (r) => {
@@ -2665,6 +2820,13 @@ RENDERERS["stream-load"] = function(gen){
       // force: the action changed the world — the 10s TTL cache still
       // holds the pre-action snapshot and the retries would all hit it
       refreshRows(12, true);
+      loadContract(true);
+      loadLedger(true);
+      loadContract(true);
+      // SR syncs rejected records lazily — 30-60s+ lag seen live; keep
+      // polling both the ledger and the contract chart for up to 2 min
+      [4000, 12000, 30000, 60000, 90000, 120000].forEach(ms =>
+        setTimeout(() => { loadLedger(true); loadContract(true); }, ms));
     }})));
 };
 
