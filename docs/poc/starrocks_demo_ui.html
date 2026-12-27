@@ -523,6 +523,18 @@ const FEATURE_ORDER = [
      "Everything on the pages around this one started life as a dbt model: dbt-starrocks compiles plain SQL files with {{ config(...) }} blocks into StarRocks DDL — AGGREGATE KEY and UNIQUE KEY tables, views, and asynchronous MVs with schedules — and ships them in one `dbt build`. The DAG is the documentation: this page reads the project's own manifest.json (22 models: 8 tables, 7 views, 7 materialized views) and joins it with the live database, so you can see that what dbt DECLARES and what StarRocks RUNS are the same objects, row counts included.",
      "Two things make this integration more than a formality. First, dbt owns the DDL: since the wallet tables moved into dbt_starrocks/models, the engine-specific table models (their keys, their aggregate columns) are versioned, diffable SQL — the setup job's dbt step rebuilds them idempotently. Second, the DAG is queryable: each node below is clickable in spirit — its dependencies are the edges, its materialization is the color, and its row count is live from the engine."],
    poll:30},
+  {id:"duckdb-bridge", dbu0:true, cat:"Federation", title:"The DuckDB bridge — SR reads Databricks pure Delta",
+   superset:null,
+   doc:"https://delta.io/sharing/",
+   sub:"The tables no StarRocks catalog can see — read live through the OSS Delta Sharing client",
+   blurb:[
+     "Every other 'Databricks' page reads through an Iceberg-shaped door: Unity Catalog's REST endpoint serves Iceberg metadata only, so a pure Delta table — columnMapping, identity columns, catalogManaged, the real tables of this workspace — simply isn't in SR's catalog namespace. Not a permission problem: a protocol. And the obvious workaround fails too — SR's JDBC layer whitelists known databases, so DuckDB's own JDBC driver loads but every query fails 'not support yet'.",
+     "The bridge is one host DuckDB process wearing two hats: it is a Delta Sharing CLIENT (duckdb_delta_sharing, the community extension — the OSS client SR and Trino both lack; it reads the very tables every direct path refused) and a POSTGRES-WIRE SERVER (duckflight). SR talks to it with the vendored PostgreSQL driver — the exact combination the RisingWave catalog already proves — so SR treats a DuckDB file like just another Postgres. Views over delta_share_read() re-execute per query: SR always reads the share's LATEST version. One process, zero copies, zero DBU.",
+     "The join below runs INSIDE StarRocks: an SR-hot table joined with a Databricks Delta table in plain SQL, each query re-crossing SR → Postgres wire → DuckDB → Delta Sharing → Databricks. The hop strip shows which link is alive; the matrix is honest about what each path still cannot read (the typewidening tables keep their Iceberg face)."],
+   vs:{with:"Pure Delta joins SR-hot data in one SQL statement — no UniForm, no Databricks-side table changes, no pipeline copying data, no DBUs.",
+       without:"Export-to-Parquet syncs, a Spark job as the middleman, or waiting for a Delta Sharing connector that neither StarRocks nor OSS Trino ships."},
+   sql:"-- THE BRIDGE (one host process, scripts/starrocks_duckbridge.py):\n-- DuckDB loads BOTH community extensions — the client SR lacks and the\n-- server that makes it look like Postgres:\nINSTALL duckflight FROM community;          LOAD duckflight;\nINSTALL duckdb_delta_sharing FROM community; LOAD duckdb_delta_sharing;\nCREATE SECRET (TYPE delta_sharing, PROVIDER env);  -- share profile bearer\n\n-- THE VIEW: re-executes per query → SR always sees the latest version.\n-- View names carry the real Databricks identity (de_dev__<table>) so they\n-- are self-explanatory in SR catalogs, CloudBeaver and lineage graphs.\nCREATE VIEW de_dev__reverse_etl_avro_source AS SELECT * FROM\n  delta_share_read('open_sharing_test','sr_poc_vented_test2',\n                   'reverse_etl_avro_source');\nSELECT * FROM duckflight_serve('postgres', '127.0.0.1:5433');\n\n-- SR SIDE: the vendored pgjdbc — the RisingWave catalog's proven combo —\n-- pointed at the bridge through host.docker.internal (Docker Desktop\n-- proxies it to the host's loopback, which is exactly DuckFlight's\n-- plaintext rule):\nCREATE EXTERNAL CATALOG duckdb_bridge PROPERTIES (\n  \"type\"=\"jdbc\", \"user\"=\"sr_reader\", \"password\"=<generated>,\n  \"jdbc_uri\"=\"jdbc:postgresql://host.docker.internal:5433/bridge\",\n  \"driver_url\"=\"file:///opt/starrocks/jdbc_drivers/postgresql-42.7.14.jar\",\n  \"driver_class\"=\"org.postgresql.Driver\");\n\n-- THE JOIN (this page's table, verbatim): SR-hot ⋈ Databricks Delta —\n-- both sides scanned by ONE engine in ONE statement. bridge_demo_hot is\n-- created + seeded by the startup applier (apply_sr_ai_demo.sh), not here.\nSELECT s.id, s.item, s.qty, s.price, s.qty * s.price AS total,\n       d.value AS delta_value, d.updated_at\nFROM sr_local_db.bridge_demo_hot s\nJOIN duckdb_bridge.public.de_dev__reverse_etl_avro_source d ON s.id = d.id\nORDER BY s.id",
+   poll:0},
   {id:"python-udfs", dbu0:true, fresh:"near", cat:"AI Integration", title:"Python UDFs — user code (and AI) inside the engine",
    superset:null,
    doc:"https://docs.starrocks.io/docs/sql-reference/sql-functions/Python_UDF/",
@@ -1866,6 +1878,77 @@ RENDERERS["dbt-integration"] = function(gen){
       columns: ["model", "dbt materialization", "in StarRocks", "rows"],
       rows: models.map(m => [m.name, m.materialized,
         m.sr_kind || "not built (RW-dependent?)", m.rows])}, 30);
+  });
+};
+
+RENDERERS["duckdb-bridge"] = function(gen){
+  stage.innerHTML = "";
+  blurbCard(stage, FE("duckdb-bridge").blurb, FE("duckdb-bridge").vs);
+  const hops = el("div"); stage.appendChild(hops);
+  const tbl = el("div"); stage.appendChild(tbl);
+  const matrix = el("div"); stage.appendChild(matrix);
+  sqlDetails(stage, FE("duckdb-bridge").sql);
+  const paintHops = (p) => {
+    hops.innerHTML = "";
+    const card = el("div", "card");
+    cardHeader(card, "The chain — one SR query crosses all of it");
+    const strip = el("div");
+    Object.assign(strip.style, {display: "flex", alignItems: "center",
+      flexWrap: "wrap", gap: "6px", padding: "10px 2px 2px"});
+    const names = ["SR FE", "duckdb-bridge :5433", "DuckDB (delta-sharing)",
+                   "Databricks OpenSharing"];
+    const alive = !p.error;
+    names.forEach((n, i) => {
+      const dot = el("span", null, "●");
+      dot.style.color = alive ? "#00cc96" : (i === 0 ? "#00cc96"
+        : (i === 1 && p.meta && p.meta.bridge_listening ? "#00cc96"
+           : "#ef4444"));
+      dot.style.fontSize = "11px";
+      const label = el("span", null, n);
+      Object.assign(label.style, {fontSize: 12, color: C.text});
+      strip.appendChild(dot); strip.appendChild(label);
+      if (i < names.length - 1) {
+        const arrow = el("span", null, "→");
+        arrow.style.color = C.muted;
+        strip.appendChild(arrow);
+      }
+    });
+    if (p.meta && p.meta.took_ms != null && alive) {
+      const t = el("span", null, `— ${p.meta.took_ms} ms round trip`);
+      Object.assign(t.style, {fontSize: 12, color: C.muted, marginLeft: "6px"});
+      strip.appendChild(t);
+    }
+    card.appendChild(strip);
+    hops.appendChild(card);
+  };
+  // WHO can read what — the honest matrix. Values from live probes: UC's
+  // REST door is Iceberg-only; the delta face refuses typewidening tables.
+  tableCard(matrix, "Who can read what — Databricks tables from outside", {
+    columns: ["Databricks table class", "SR databricks_uc (IRC)",
+              "SR/Trino databricks_share (Iceberg face)",
+              "DuckDB (sharing ext, delta face)", "SR via the bridge"],
+    rows: [
+      ["native Iceberg (funnel_summary_historical…)", "✓", "✓",
+       "✗ typewidening", "✗ typewidening"],
+      ["Delta + UniForm", "✓ (as Iceberg)", "✓", "✓", "✓"],
+      ["pure Delta, columnMapping (reverse_etl_* sources)", "✗ invisible",
+       "✓", "✓", "✓"],
+      ["pure Delta + catalogManaged", "✗ (IR ops blocked)", "✓", "✓", "✓"]],
+  }, 10);
+  get("/api/demo/duckdb-bridge").then(p => {
+    if (gen !== routeGen) return;
+    paintHops(p);
+    if (p.error) {
+      tbl.innerHTML = "";
+      const card = el("div", "card");
+      cardHeader(card, "The live join — SR-hot ⋈ Databricks Delta");
+      card.appendChild(el("div", "err", p.error));
+      tbl.appendChild(card);
+      return;
+    }
+    tableCard(tbl, "The live join — SR-hot ⋈ Databricks Delta (runs inside SR)",
+      p, 10,
+      r => Number(r.id) === 2 ? "hl" : null);
   });
 };
 
@@ -3561,6 +3644,27 @@ const LINEAGE = {
     ], edges: [["sl_post","stream_load_demo"], ["sl_post","rejected_records","filtered rows"]],
     surfaces: {"Latest landed rows":"stream_load_demo",
       "The rejection ledger — what SR kept when it said no":"rejected_records"} },
+
+  "duckdb-bridge": { nodes: [
+      {id:"reverse_etl_avro_source", label:"reverse_etl_avro_source", type:"T",
+       sub:"Databricks PURE Delta — columnMapping + identityColumns + catalogManaged; invisible to every Iceberg-shaped door (UC's REST endpoint serves Iceberg metadata only)", ly:0},
+      {id:"de_dev__reverse_etl_avro_source", label:"de_dev__reverse_etl_avro_source", type:"V",
+       sub:"DuckDB view over delta_share_read() — the duckdb_delta_sharing community extension, the OSS client SR and Trino lack; re-executes per query, so SR always reads the share's LATEST version; the share server reads _delta_log and hands out pre-signed Parquet. View names carry the real Databricks identity", ly:1},
+      {id:"duckdb_bridge", label:"duckdb_bridge (JDBC catalog)", type:"C",
+       match:["CREATE EXTERNAL CATALOG duckdb_bridge"],
+       sub:"SR's door — vendored pgjdbc through host.docker.internal (Docker Desktop proxies it to the host's loopback, which is exactly DuckFlight's plaintext rule)", ly:2},
+      {id:"bridge_demo_hot", label:"bridge_demo_hot", type:"T",
+       sub:"SR-hot twin — created and seeded by the startup applier (starrocks/apply_sr_ai_demo.sh); the page payload re-ensures it as a fallback", ly:2},
+    ], edges: [
+      ["reverse_etl_avro_source","de_dev__reverse_etl_avro_source","Delta Sharing"],
+      ["de_dev__reverse_etl_avro_source","duckdb_bridge","Postgres wire :5433"],
+    ],
+    surfaces: {"The live join — SR-hot ⋈ Databricks Delta (runs inside SR)":"duckdb_bridge",
+      "The chain — one SR query crosses all of it":"duckdb_bridge"},
+    readMatch: {"The live join — SR-hot ⋈ Databricks Delta (runs inside SR)":
+      ["bridge_demo_hot", "de_dev__reverse_etl_avro_source"],
+      "The chain — one SR query crosses all of it":
+      ["bridge_demo_hot", "de_dev__reverse_etl_avro_source"]} },
 
   "llm-adjudication": { nodes: [
       {id:"purchases", label:"purchases", type:"Z", sub:"kafka topic — scripts/producer.py (~4 purchases/min at tps 1: funnel ratios)", ly:0},

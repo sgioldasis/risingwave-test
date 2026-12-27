@@ -1,10 +1,11 @@
 #!/bin/bash
-# Idempotent setup for the SR-native AI twin (sql/ai_risk_sr_demo.sql) and
-# the lake-write demo table — called by 3_run_starrocks_superset_demo.sh
-# after the setup job, so a from-scratch start (wiped volumes) is never
-# missing them. Every statement is check-first guarded: existing objects
-# are left untouched. Runs on BOTH start paths — the SR twin is SR-native,
-# unlike the RW AI block it sits next to.
+# Idempotent setup for the SR-native AI twin (sql/ai_risk_sr_demo.sql), the
+# lake-write demo table and the DuckDB bridge's SR-hot twin — called by
+# 3_run_starrocks_superset_demo.sh after the setup job, so a from-scratch
+# start (wiped volumes) is never missing them. Every statement is
+# check-first guarded: existing objects are left untouched. Runs on BOTH
+# start paths — the SR twin is SR-native, unlike the RW AI block it sits
+# next to.
 #
 # NOT included here: the sentinel backfill (it exists only to skip the
 # purchase backlog when the demo is adopted MID-STREAM; a fresh stack has
@@ -112,4 +113,26 @@ else
     echo "   sr_lake_write_demo table already present."
 fi
 
-echo "SR AI twin + lake-write demo objects verified."
+# --- 5. the DuckDB bridge's SR-hot twin (page 15) — the SR-side stand-in
+# for the cross-catalog join; ids deliberately match the share's
+# reverse_etl_avro_source rows (1 and 2 land, 3 has no counterpart) ---
+M sr_local_db <<'SQL' >/dev/null 2>&1 \
+    && echo "   bridge_demo_hot table ready." \
+    || echo "   ⚠️  bridge_demo_hot creation failed" >&2
+CREATE TABLE IF NOT EXISTS sr_local_db.bridge_demo_hot (
+  id INT NOT NULL, item VARCHAR(32) NOT NULL, qty INT, price DOUBLE
+) DUPLICATE KEY(id) DISTRIBUTED BY HASH(id) BUCKETS 3
+  PROPERTIES('replicated_storage'='true')
+SQL
+if [ "$(M -N -e "SELECT COUNT(*) FROM sr_local_db.bridge_demo_hot" 2>/dev/null)" = "0" ]; then
+    M sr_local_db <<'SQL' >/dev/null 2>&1 \
+        && echo "   bridge_demo_hot seeded (3 rows)." \
+        || echo "   ⚠️  bridge_demo_hot seed failed" >&2
+INSERT INTO sr_local_db.bridge_demo_hot VALUES
+  (1,'widget',5,9.99),(2,'gadget',2,24.5),(3,'doohickey',7,3.75)
+SQL
+else
+    echo "   bridge_demo_hot already seeded."
+fi
+
+echo "SR AI twin + lake-write + bridge demo objects verified."

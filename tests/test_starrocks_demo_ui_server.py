@@ -59,6 +59,9 @@ class FakeConn:
     def cursor(self):
         return FakeCursor(self.results, self.calls)
 
+    def commit(self):
+        pass
+
     def close(self):
         pass
 
@@ -768,9 +771,14 @@ class TestErrorClassification:
         assert "adapter" in msg and ":8011" in msg
         assert "4_run_ai_adapter.sh" in msg
 
-    def test_unknown_table_names_the_setup_rebuild(self):
+    def test_unknown_table_names_the_setup_rebuild(self, monkeypatch):
         # seen live: pages visited during the post-restart window while the
         # Dagster setup job rebuilds the SR objects (2026-12-20)
+        # the branch probes RW live through SR — stub it so the test is
+        # hermetic (it only passed when the FULL stack happened to be up,
+        # since the probe needs SR + the RW-fed objects to exist)
+        monkeypatch.setattr(server, "_query",
+                            lambda sql, **k: {"rows": [(1,)]})
         msg = server._classify_error(Exception(
             '(5502, "Getting analyzing error. Detail message: '
             "Unknown table 'sr_local_db.mv_wallet_type_rollup'.\")"))
@@ -862,3 +870,69 @@ class TestHealth:
         assert status["databricks"][0] is False
         assert "VPN" in status["databricks"][1]
         assert status["superset"][0] is True
+
+
+# ------------------------------------------------------------------ duckdb bridge
+
+class FakeSocket:
+    def close(self):
+        pass
+
+
+def test_duckdb_bridge_join_shape(fake_sr, monkeypatch):
+    """The bridge payload ensures the SR-hot twin idempotently, then runs
+    the cross-catalog join INSIDE SR against the bridge's share view."""
+    monkeypatch.setattr(server.socket, "create_connection",
+                        lambda *a, **k: FakeSocket())
+    set_result(fake_sr, "CREATE TABLE IF NOT EXISTS sr_local_db.bridge_demo_hot",
+               [], [])
+    set_result(fake_sr, "SELECT COUNT(*) FROM sr_local_db.bridge_demo_hot",
+               ["cnt"], [(3,)])
+    set_result(fake_sr, "SELECT s.id, s.item",
+               ["id", "item", "qty", "price", "total", "delta_value",
+                "updated_at"],
+               [(1, "widget", 5, 9.99, 49.95, "first", "2026-12-20 05:40:28"),
+                (2, "gadget", 2, 24.5, 49.0, "second-updated",
+                 "2026-12-20 05:40:28")])
+    out = server._build_duckdb_bridge()
+    assert out.get("error") is None
+    assert any("duckdb_bridge.public.de_dev__reverse_etl_avro_source" in sql
+               for sql in fake_sr.calls)
+    assert any("bridge_demo_hot s" in sql and "d ON s.id = d.id" in sql
+               for sql in fake_sr.calls)
+    assert out["meta"]["bridge_listening"] is True
+    assert "took_ms" in out["meta"]
+    assert len(out["rows"]) == 2
+
+
+def test_duckdb_bridge_seeds_empty_twin(fake_sr, monkeypatch):
+    """A wiped stack self-heals: COUNT=0 triggers the idempotent seed."""
+    monkeypatch.setattr(server.socket, "create_connection",
+                        lambda *a, **k: FakeSocket())
+    set_result(fake_sr, "CREATE TABLE IF NOT EXISTS sr_local_db.bridge_demo_hot",
+               [], [])
+    set_result(fake_sr, "SELECT COUNT(*) FROM sr_local_db.bridge_demo_hot",
+               ["cnt"], [(0,)])
+    set_result(fake_sr, "INSERT INTO sr_local_db.bridge_demo_hot", [], [])
+    set_result(fake_sr, "SELECT s.id, s.item",
+               ["id"], [(1, "widget", 5, 9.99, 49.95, "first", "x")])
+    out = server._build_duckdb_bridge()
+    assert out.get("error") is None
+    assert any("INSERT INTO sr_local_db.bridge_demo_hot" in sql
+               for sql in fake_sr.calls)
+
+
+def test_duckdb_bridge_down_names_the_launcher(fake_sr, monkeypatch):
+    """Bridge not listening -> an honest error naming bin/4_run_duckbridge.sh,
+    without touching SR for the join."""
+    def refuse(*a, **k):
+        raise OSError("refused")
+    monkeypatch.setattr(server.socket, "create_connection", refuse)
+    set_result(fake_sr, "CREATE TABLE IF NOT EXISTS sr_local_db.bridge_demo_hot",
+               [], [])
+    set_result(fake_sr, "SELECT COUNT(*) FROM sr_local_db.bridge_demo_hot",
+               ["cnt"], [(3,)])
+    out = server._build_duckdb_bridge()
+    assert out["meta"]["bridge_listening"] is False
+    assert "bin/4_run_duckbridge.sh" in out["error"]
+    assert not any("de_dev__reverse_etl" in sql for sql in fake_sr.calls)

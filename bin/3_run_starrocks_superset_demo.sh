@@ -190,6 +190,30 @@ else
         || echo "⚠️  adapter did not come up — check /tmp/systemone_adapter.log; the AI Risk tab will show 'Degraded'" >&2
 fi
 
+# The DuckDB bridge (:5433): SR reads Databricks PURE Delta through it —
+# one host DuckDB process that is a Delta Sharing client (the OSS client
+# SR lacks) AND a Postgres-wire server; SR's duckdb_bridge JDBC catalog
+# queries it like Postgres. Non-fatal when down: the tour's "DuckDB
+# bridge" page shows which hop failed. Port-guarded + supervised, detached
+# like the adapter.
+if lsof -ti :5433 -sTCP:LISTEN >/dev/null 2>&1; then
+    log "✅ duckdb-bridge already running (:5433 — SR reads Databricks Delta through it)."
+else
+    log "=== Starting the duckdb-bridge (:5433) ==="
+    python3 -c "import subprocess; subprocess.Popen(['./bin/4_run_duckbridge.sh'], stdout=open('/tmp/starrocks_duckbridge.log','w'), stderr=subprocess.STDOUT, start_new_session=True)"
+    # the listener binds ~5-6s in (duckdb boot + extension loads + share
+    # views) — a single 4s sleep fired the warning one second before bind
+    # (live 2026-12-27); poll instead of guessing
+    BRIDGE_UP=0
+    for _ in $(seq 1 12); do
+        lsof -ti :5433 -sTCP:LISTEN >/dev/null 2>&1 && { BRIDGE_UP=1; break; }
+        sleep 1
+    done
+    [ "$BRIDGE_UP" = "1" ] \
+        && log "✅ duckdb-bridge up (log: /tmp/starrocks_duckbridge.log)." \
+        || echo "⚠️  duckdb-bridge did not come up — check /tmp/starrocks_duckbridge.log; the 'DuckDB bridge' page will show it down" >&2
+fi
+
 PRODUCER_RUNNING=$(pgrep -f "scripts/producer.py" || true)
 WALLET_PRODUCER_RUNNING=$(pgrep -f "scripts/wallet_producer.py" || true)
 

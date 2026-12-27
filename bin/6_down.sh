@@ -87,6 +87,27 @@ else
 fi
 
 echo ""
+echo "=== Stopping DuckDB bridge (SR reads Databricks Delta through it, :5433) ==="
+STOPPED_BRIDGE=0
+if pgrep -f "bash bin/4_run_duckbridge.sh" > /dev/null 2>&1; then
+    pkill -f "bash bin/4_run_duckbridge.sh" 2>/dev/null || true
+    STOPPED_BRIDGE=1
+fi
+if pgrep -f "scripts/starrocks_duckbridge.py" > /dev/null 2>&1; then
+    pkill -f "scripts/starrocks_duckbridge.py" 2>/dev/null || true
+    sleep 1
+    if pgrep -f "scripts/starrocks_duckbridge.py" > /dev/null 2>&1; then
+        pkill -9 -f "scripts/starrocks_duckbridge.py" 2>/dev/null || true
+    fi
+    STOPPED_BRIDGE=1
+fi
+if [ "$STOPPED_BRIDGE" = "1" ]; then
+    echo "✅ DuckDB bridge stopped"
+else
+    echo "No duckdb-bridge process found"
+fi
+
+echo ""
 
 echo "=== Stopping Reverse-ETL Demo ==="
 # Kill the supervisor script FIRST: it's a `while true` loop that respawns

@@ -109,3 +109,12 @@ SELECT
   SUM(purchasers) AS purchasers
 FROM {{ source(var('lake_read_catalog'), 'funnel_summary_historical') }}
 GROUP BY day, country
+
+-- depends_on: {{ ref('dim_users') }}
+-- RESOURCE-ORDERING edge, not a data dependency (2026-12-27): this MV's
+-- post-hook sync refresh ran CONCURRENTLY with dim_users' 100M-row insert
+-- on a cold start (both started 0.2s apart, dbt threads) and the combined
+-- memory blew the CN's process limit mid-refresh ("Memory of process
+-- exceed limit ... Used 6.128GB, Limit 6.088GB" — the only failed model of
+-- 20). This edge serializes the heavy backfill after the heavy load; the
+-- cost is ~25s on cold starts only (warm rebuilds don't re-run dim_users).
