@@ -1710,7 +1710,9 @@ def risk_current(
     if source == "sr":
         return _risk_current_sr()
     if not _risingwave_reachable():
-        return {"degraded": True, "items": [], "stats": None}
+        # rw_down lets the UI say WHY the card is empty ("RisingWave is
+        # down right now") instead of the generic "required" text
+        return {"degraded": True, "items": [], "stats": None, "rw_down": True}
     try:
         conn = psycopg2.connect(
             host=RISINGWAVE_HOST, port=RISINGWAVE_PORT, user="root", dbname="dev",

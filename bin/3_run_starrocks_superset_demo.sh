@@ -456,10 +456,21 @@ if [ "$NO_RW" = "1" ]; then
     log "⚠️  AI Risk objects skipped (SR-only start): purchase_risk is a RisingWave MV"
 else
 log "=== Creating the AI Risk demo objects (ai_risk UDF + purchase_risk MV) ==="
+# The CREATE MV can hang FOREVER on the post-resume streaming-plane freeze
+# (wire answers, the MV create never completes — seen 2026-12-27 twice,
+# 1h35m once). Hard-timeout each attempt; between attempts bounce the five
+# RW containers (the known cure — a bare resume was not enough) and wait
+# for recovery before retrying.
 for i in 1 2 3; do
-    psql -h localhost -p 4566 -U root -d dev -v ON_ERROR_STOP=1 -f sql/ai_decide_demo.sql >/dev/null 2>&1 && break
-    echo "   attempt $i failed — retrying in 5s" >&2
-    sleep 5
+    if timeout 180 psql -h localhost -p 4566 -U root -d dev -v ON_ERROR_STOP=1 -f sql/ai_decide_demo.sql >/dev/null 2>&1; then
+        break
+    fi
+    if [ "$i" -lt 3 ]; then
+        echo "   attempt $i failed or timed out (180s) — the known post-resume streaming-plane freeze; bouncing RW and retrying" >&2
+        docker compose stop meta-node-0 frontend-node-0 compute-node-0 compactor-0 compactor-1 >/dev/null 2>&1
+        docker compose start meta-node-0 frontend-node-0 compute-node-0 compactor-0 compactor-1 >/dev/null 2>&1
+        until psql -h localhost -p 4566 -U root -d dev -c "SELECT 1;" >/dev/null 2>&1; do sleep 3; done
+    fi
 done
 if psql -h localhost -p 4566 -U root -d dev -tAc "SELECT count(*) FROM purchase_risk" >/dev/null 2>&1; then
     log "✅ purchase_risk MV live (AI Risk tab: http://localhost:4000 → AI Risk)."
@@ -490,8 +501,12 @@ else
 fi
 
 log "=== Starting producers (background, logs in /tmp) ==="
-if [ -n "$PRODUCER_RUNNING" ]; then
-    log "✅ Funnel producer already running (pid $(echo "$PRODUCER_RUNNING" | head -1))."
+# LIVE pgrep, not the pre-pause snapshot: PRODUCER_RUNNING was captured
+# before the producers were paused for the setup job, so trusting it here
+# meant neither producer restarted after a pause (seen 2026-12-27 — the
+# wallet twin came back, the funnel one didn't, and the chip said Stopped)
+if pgrep -f "scripts/producer.py" >/dev/null 2>&1; then
+    log "✅ Funnel producer already running (pid $(pgrep -f "scripts/producer.py" | head -1))."
 else
     # start_new_session=True detaches the producer into its own process
     # group, so the runner cleaning up this script's process tree can't
@@ -499,8 +514,8 @@ else
     python3 -c "import subprocess; subprocess.Popen(['./bin/3_run_producer.sh', '1'], stdout=open('/tmp/funnel_producer.log','w'), stderr=subprocess.STDOUT, start_new_session=True)"
     log "✅ Funnel producer started at 1 TPS (log: /tmp/funnel_producer.log)."
 fi
-if [ -n "$WALLET_PRODUCER_RUNNING" ]; then
-    log "✅ Wallet producer already running (pid $(echo "$WALLET_PRODUCER_RUNNING" | head -1))."
+if pgrep -f "scripts/wallet_producer.py" >/dev/null 2>&1; then
+    log "✅ Wallet producer already running (pid $(pgrep -f "scripts/wallet_producer.py" | head -1))."
 else
     python3 -c "import subprocess; subprocess.Popen(['./bin/3_run_wallet_producer.sh', '1'], stdout=open('/tmp/wallet_producer.log','w'), stderr=subprocess.STDOUT, start_new_session=True)"
     log "✅ Wallet producer started at 1 TPS (log: /tmp/wallet_producer.log)."

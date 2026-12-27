@@ -162,8 +162,10 @@ const RiskTab = () => {
             </div>
 
             {data.degraded && !error && (
-                <div style={{ ...card, padding: 16, fontSize: 13, opacity: 0.6, background: 'rgba(245,158,11,0.08)', borderColor: 'rgba(245,158,11,0.2)' }}>
-                    {meta.degraded}
+                <div style={{ ...card, padding: 16, fontSize: 13, opacity: data.rw_down ? 1 : 0.6, background: data.rw_down ? 'rgba(239,68,68,0.18)' : 'rgba(245,158,11,0.08)', borderColor: data.rw_down ? 'rgba(239,68,68,0.55)' : 'rgba(245,158,11,0.2)' }}>
+                    {data.rw_down
+                        ? <><span style={{ marginRight: 8 }}>⛔</span><strong style={{ opacity: 1 }}>RisingWave is down right now</strong> — the purchase_risk materialized view lives there, so no verdicts can be scored. Start it via <code style={{ fontFamily: 'monospace' }}>⏯️ Pause/Resume RisingWave</code> in the script runner and the verdicts backfill automatically. The StarRocks tab keeps adjudicating meanwhile.</>
+                        : meta.degraded}
                 </div>
             )}
             {error && (
