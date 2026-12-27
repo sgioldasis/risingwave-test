@@ -31,6 +31,27 @@ below shows, delivered in the same SSE snapshot so the two can never disagree
 moments looked like a bug). Everything the hero and the KPI strip read is
 StarRocks-only: SR up = the overview works, RisingWave not required. Drag to
 orbit, scroll to zoom;
+
+## Category and value badges
+
+Every feature carries three badges — on its overview card and in the header:
+
+- **Category** (one per feature, its main benefit): Performance (01, 06, 07,
+  08, 09, 16), Data Modeling (02, 03, 10), Ingestion (04, 05), SQL (11, 12),
+  Operations (13), AI Integration (14, 15), Lakehouse (17), Federation (19),
+  Cost Reduction (20). The RW gate (18) is a divider, not a capability — no
+  badge.
+- **0 DBU** (all features): every SR-served report replaces a
+  Databricks-warehouse read. The four features that actually touch Databricks
+  data (11, 17, 19, 20) do it via UC's Iceberg REST catalog with vended
+  credentials — metadata + storage reads only, no warehouse or cluster, so
+  the badge's tooltip spells the mechanism out.
+- **Freshness** (only where the data path earns it): Realtime (01, 02, 04,
+  05, 06, 09, 12, 19-hot) = streaming ingest served seconds after landing;
+  Near-realtime (03, 07, 08, 10, 14, 15) = minute-cadence SUBMIT TASK / async
+  MV refresh. No claim on 11 (hourly score versions), 13, 16, 17 — and 20 is
+  deliberately stale, which is its lesson. The badge's absence is as honest
+  as its presence.
 `prefers-reduced-motion` renders one static frame.
 
 The data arrives over **SSE** (`/api/stream`): one server thread snapshots the

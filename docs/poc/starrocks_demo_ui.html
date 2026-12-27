@@ -37,8 +37,8 @@ body{
   min-height:100vh;
 }
 #head{
-  position:sticky;top:0;z-index:20;display:flex;align-items:center;gap:10px;
-  padding:10px 16px;
+  position:sticky;top:0;z-index:20;display:flex;gap:10px;
+  padding:12px 16px;
   background:linear-gradient(rgba(31,30,29,.92),rgba(31,30,29,.78));
   backdrop-filter:blur(18px) saturate(1.4);
   border-bottom:1px solid var(--card-border);
@@ -48,9 +48,22 @@ body{
   background:rgba(255,255,255,.04);color:var(--text);font-size:16px;cursor:pointer;
 }
 #head .nav:hover{border-color:var(--active);color:var(--active)}
+#head{align-items:center;padding:12px 16px}
 #head .title{flex:1;min-width:0}
-#head .title h1{font-size:15px;margin:0;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-#head .title .sub{font-size:12px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#head .title .sub{display:block;margin-top:2px;
+  font-size:12px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.mid-col{flex:1;display:flex;justify-content:space-evenly;align-items:center;
+  min-width:0}
+.badge-group{display:inline-flex;gap:8px}
+/* two columns: the title block (title+pills line, sub under it) and the
+   widgets — the latter vertically centered against the block's full height
+   (user sketch 2026-12-27) */
+#head .title h1{display:inline;font-size:15px;margin:0;font-weight:600;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;vertical-align:middle;
+  flex-shrink:0}
+#head .title .t-line{display:flex;align-items:center;gap:9px;min-width:0}
+#head .title .sub{font-size:12px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex-shrink:1;margin-left:2px}
+#head a.superset[hidden]{display:none}
 #head a.superset,#head button.refresh{
   font-size:12px;padding:6px 11px;border-radius:8px;border:1px solid var(--card-border);
   background:rgba(255,255,255,.04);color:var(--muted);text-decoration:none;cursor:pointer;
@@ -200,6 +213,34 @@ button.act .cap{display:block;font-size:11px;color:var(--muted);font-weight:400}
 .kpi .v.flash{animation:kpi-flash 1.2s}
 @keyframes kpi-flash{0%{color:#ef9f27}100%{color:inherit}}
 .kpi-note{font:500 10.5px/1.5 ui-monospace,monospace;color:#8b8a85;margin:2px 0 10px}
+/* feature-category badges: one hue per category, reused in the header pill
+   and on the overview's cards so the index reads as a categorized shelf */
+.cat[hidden]{display:none}
+.cat,.cat-tag{display:inline-flex;align-items:center;gap:5px;
+  font:700 10px/1 ui-monospace,monospace;letter-spacing:.04em;
+  border:1px solid var(--cat,#8b8a85);border-radius:999px;
+  padding:5px 10px;color:var(--cat,#f1efe8);white-space:nowrap}
+.cat::before,.cat-tag::before{content:"";width:6px;height:6px;border-radius:50%;
+  background:var(--cat,#8b8a85)}
+.cat[data-cat="Performance"]{--cat:#ef9f27}
+.cat[data-cat="Data Modeling"]{--cat:#7fb5a8}
+.cat[data-cat="Ingestion"]{--cat:#e06c5f}
+.cat[data-cat="SQL"]{--cat:#a78bfa}
+.cat[data-cat="Operations"]{--cat:#6a9ed6}
+.cat[data-cat="AI Integration"]{--cat:#b8489a}
+.cat[data-cat="Lakehouse"]{--cat:#5fd39a}
+.cat[data-cat="Federation"]{--cat:#f1efe8}
+.cat[data-cat="Cost Reduction"]{--cat:#d9c58a}
+.feature-card{position:relative}
+.feature-card .cat-tag{position:absolute;top:10px;right:10px;
+  padding:3px 8px;font-size:9px;opacity:.9}
+.card-badges{display:flex;gap:6px;margin-top:9px;flex-wrap:wrap}
+.card-badges .cat-tag{position:static}
+.cat.fresh,.cat-tag.fresh{--cat:#7fb5a8}
+.cat[data-fresh="realtime"],.cat-tag[data-fresh="realtime"]{--cat:#5fd39a}
+.cat[data-fresh="realtime"]::before,.cat-tag[data-fresh="realtime"]::before{
+  animation:pulse 1.6s infinite}
+.cat.dbu{--cat:#5fd39a}
 @keyframes pulse{0%,100%{opacity:1}50%{opacity:.35}}
 </style>
 </head>
@@ -208,8 +249,9 @@ button.act .cap{display:block;font-size:11px;color:var(--muted);font-weight:400}
   <button class="nav" id="home" title="Back to the overview">⌂</button>
   <button class="nav" id="prev" title="Previous feature (←)">◀</button>
   <button class="nav" id="next" title="Next feature (→)">▶</button>
-  <div class="title"><h1 id="h-title">StarRocks demo</h1><div class="sub" id="h-sub"></div></div>
-  <a class="superset" id="h-docs" target="_blank" rel="noopener" hidden>📖 StarRocks docs ↗</a>
+  <div class="title"><div class="t-line"><h1 id="h-title">StarRocks demo</h1></div><span class="sub" id="h-sub"></span></div>
+  <div class="mid-col"><span class="badge-group"><span class="cat" id="h-cat" hidden></span><span class="cat fresh" id="h-fresh" hidden></span><span class="cat dbu" id="h-dbu" hidden title="Databricks access via UC\'s Iceberg REST + vended credentials: metadata + storage reads only — no warehouse, no cluster, zero DBUs">0 DBU</span></span>
+  <a class="superset" id="h-docs" target="_blank" rel="noopener" hidden>📖 StarRocks docs ↗</a></div>
   <a class="superset" id="h-superset" target="_blank" href="http://localhost:3002">Open in Superset ↗</a>
   <span class="live" id="h-live" hidden title="live stream from /api/stream"><i></i>LIVE</span>
   <button class="refresh" id="h-refresh">↻ refresh</button>
@@ -291,7 +333,7 @@ function baseChart(){
 const FEATURE_ORDER = [
   {id:"", title:"Overview", sub:"Start here",
    doc:"https://docs.starrocks.io/docs/introduction/Features/"},
-  {id:"ingest-aggregates", title:"Ingest-maintained aggregates (AGGREGATE KEY)",
+  {id:"ingest-aggregates", dbu0:true, fresh:"realtime", cat:"Performance", title:"Ingest-maintained aggregates (AGGREGATE KEY)",
    superset:"funnel-dashboard",
    doc:"https://docs.starrocks.io/docs/loading/kafka/RoutineLoad/",
    sub:"Aggregation paid at ingest instead of at query time",
@@ -302,7 +344,7 @@ const FEATURE_ORDER = [
    vs:{with:"The storage engine maintains the daily aggregate as rows land — dashboards read pre-built cells at any history depth, no scheduled jobs, no consumer code.", without:"You write and operate your own Kafka consumer + dedup + aggregation job writing summary rows somewhere — and keep that pipeline correct forever as history grows."},
    sql:"-- THE TABLE MODEL: the type annotation IS the merge rule. A row is keyed\n-- by (day, country); when a new value arrives for a key that already\n-- exists, the engine does NOT insert a second row — it ADDS the incoming\n-- value into the stored one (plain BIGINT would REPLACE; BIGINT SUM\n-- ACCUMULATES). One key (a day, GR) as the three jobs below land batches:\n--   viewers job writes 1  ->  row: viewers=1\n--   carters job writes 1  ->  SAME row grows: viewers=1, carters=1\n--   viewers job writes 1  ->  SAME row grows: viewers=2, carters=1\n--   … all day long        ->  the day's totals accumulate in place\n-- No GROUP BY is ever re-run, no rollup job rewrites anything: the totals\n-- are simply always up to date, and the SELECT below reads them instantly.\nCREATE TABLE sr_local_db.funnel_daily_totals_agg (\n  day DATE, country VARCHAR(2),   -- the KEY: one merged row per (day, country)\n  viewers BIGINT SUM,             -- incoming values are ADDED to the stored total\n  carters BIGINT SUM, purchasers BIGINT SUM\n) AGGREGATE KEY (day, country) DISTRIBUTED BY HASH (day, country);\n\n-- THE INGESTION MECHANISM: three Kafka consumers the database itself runs —\n-- one per raw topic, each bumping ONLY its own counter into the SAME daily row\nCREATE ROUTINE LOAD sr_local_db.funnel_viewers_agg_load ON funnel_daily_totals_agg\nCOLUMNS(event_time_raw,\n  day = str_to_date(left(event_time_raw, 10), '%Y-%m-%d'),\n  country = 'GR', viewers = 1, carters = 0, purchasers = 0)\nPROPERTIES (\"format\" = \"json\", \"max_batch_interval\" = \"5\")\nFROM KAFKA (\n  \"kafka_broker_list\" = \"redpanda:9092\",\n  \"kafka_topic\" = \"page_views\",\n  \"property.kafka_default_offsets\" = \"OFFSET_BEGINNING\"\n);\n\n-- the second job: same table, the ⟦Z:cart_events⟧ topic, only carters bumps\nCREATE ROUTINE LOAD sr_local_db.funnel_carters_agg_load ON funnel_daily_totals_agg\nCOLUMNS(event_time_raw,\n  day = str_to_date(left(event_time_raw, 10), '%Y-%m-%d'),\n  country = 'GR', viewers = 0, carters = 1, purchasers = 0)\nPROPERTIES (\"format\" = \"json\", \"max_batch_interval\" = \"5\")\nFROM KAFKA (\n  \"kafka_broker_list\" = \"redpanda:9092\",\n  \"kafka_topic\" = \"cart_events\",\n  \"property.kafka_default_offsets\" = \"OFFSET_BEGINNING\"\n);\n\n-- the third job: the ⟦Z:purchases⟧ topic, only purchasers bumps\nCREATE ROUTINE LOAD sr_local_db.funnel_purchasers_agg_load ON funnel_daily_totals_agg\nCOLUMNS(event_time_raw,\n  day = str_to_date(left(event_time_raw, 10), '%Y-%m-%d'),\n  country = 'GR', viewers = 0, carters = 0, purchasers = 1)\nPROPERTIES (\"format\" = \"json\", \"max_batch_interval\" = \"5\")\nFROM KAFKA (\n  \"kafka_broker_list\" = \"redpanda:9092\",\n  \"kafka_topic\" = \"purchases\",\n  \"property.kafka_default_offsets\" = \"OFFSET_BEGINNING\"\n);\n\n-- THE REPORTING: the chart's two series are literally these queries —\n-- the orange bars read the pre-built cells:\nSELECT day, SUM(viewers) AS viewers, SUM(carters) AS carters,\n  SUM(purchasers) AS purchasers\nFROM sr_local_db.funnel_daily_totals_agg\nGROUP BY day ORDER BY day DESC LIMIT 30\n\n-- the second series recomputes from raw events on every read:\nSELECT DATE(window_start) AS day, SUM(viewers) AS viewers,\n  SUM(carters) AS carters, SUM(purchasers) AS purchasers\nFROM sr_local_db.funnel_summary_direct\nGROUP BY day ORDER BY day DESC LIMIT 30",
    poll:30},
-  {id:"upsert-semantics", title:"Upsert semantics (PRIMARY KEY vs DUPLICATE KEY tables)",
+  {id:"upsert-semantics", dbu0:true, fresh:"realtime", cat:"Data Modeling", title:"Upsert semantics (PRIMARY KEY vs DUPLICATE KEY tables)",
    superset:"wallet-upsert-demo",
    doc:"https://docs.starrocks.io/docs/table_design/table_types/primary_key_table/",
    sub:"Same topic, two table models — events vs current state",
@@ -313,7 +355,7 @@ const FEATURE_ORDER = [
    vs:{with:"Streams become current state: sub-second point lookups by key, a second writer updating ONE column (partial update), duplicates impossible by construction.", without:"Your own consumer + upsert/MERGE logic — every ingestion client reimplements it — or append-only tables the dashboard dedups at read time: slower and lossy."},
    sql:"-- THE TABLE MODEL: PRIMARY KEY — events become CURRENT STATE.\n-- Re-sending a key REPLACES the row: the table always holds the latest\n-- version of each transaction — no INSERT can ever duplicate one.\nCREATE TABLE sr_local_db.wallet_transactions_direct_kafka (\n  transaction_id VARCHAR(64), account_id VARCHAR(32), type VARCHAR(16),\n  amount DECIMAL(38,9), status VARCHAR(16), event_time DATETIME\n) PRIMARY KEY (transaction_id) DISTRIBUTED BY HASH(transaction_id);\n\n-- THE TWIN MODEL: DUPLICATE KEY — the same topic, but EVERY event lands\n-- as its own row (append-only). Compare the counts on the page: the log\n-- holds every event; the PK table above collapses re-sent keys\n-- (status flips, corrections, reversals) into current state\nCREATE TABLE sr_local_db.wallet_transactions_log (\n  transaction_id VARCHAR(64), account_id VARCHAR(32), type VARCHAR(16),\n  amount DECIMAL(38,9), status VARCHAR(16), event_time DATETIME\n) DUPLICATE KEY (transaction_id) DISTRIBUTED BY HASH(transaction_id);\n\n-- THE SAME FIVE EVENTS, TWO RESULTS — this is the whole difference:\n--   event 1: tx_1 deposit 100 (pending)\n--   event 2: tx_2 bet 50 (pending)\n--   event 3: tx_1 status -> settled      (re-sends the tx_1 key)\n--   event 4: tx_3 win 80\n--   event 5: tx_2 status -> settled      (re-sends the tx_2 key)\n--\n--   DUPLICATE KEY log:  5 rows — tx_1 twice, tx_2 twice (every event kept)\n--   PRIMARY KEY table:  3 rows — tx_1 and tx_2 show their LATEST version\n--\n-- The log answers \"what happened?\"; the PK table answers \"what is true\n-- now?\". Same engine, same topic — the key declaration alone decides.\n\n-- HOW EVENTS GET IN: a Routine Load — a Kafka consumer job the database\n-- itself runs, loading the table in REALTIME: it consumes the topic\n-- continuously and commits a batch at least every 5s (max_batch_interval\n-- below), so rows are queryable seconds after they are produced. The ON\n-- clause is the job -> table binding: every batch lands in THAT table.\n-- This job reads the ⟦Z:wallet_transactions⟧ topic and fills\n-- wallet_transactions_direct_kafka. One job per table — the twin log\n-- table gets its own identical job below\nCREATE ROUTINE LOAD sr_local_db.wallet_direct_kafka_load\n  ON wallet_transactions_direct_kafka\nCOLUMNS(transaction_id, account_id, type, amount, status,\n  event_time_raw, event_time = str_to_date(substr(event_time_raw, 1, 26),\n  '%Y-%m-%dT%H:%i:%s.%f'))\nPROPERTIES (\"format\" = \"json\", \"max_batch_interval\" = \"5\")\nFROM KAFKA (\n  \"kafka_broker_list\" = \"redpanda:9092\",\n  \"kafka_topic\" = \"wallet_transactions\",\n  \"property.kafka_default_offsets\" = \"OFFSET_BEGINNING\"\n)\n\n-- A SECOND WRITER, SAME TABLE: a fraud-review service that knows ONLY\n-- key + status, reading a SECOND topic (⟦Z:wallet_status_updates⟧ — not the\n-- main one). This job's ON clause names the SAME table — two loads can\n-- write one table, each through its own topic, both in realtime.\n-- partial_update leaves the row's other columns UNTOUCHED: one pipeline\n-- appends transactions, another flips status, no lost columns\nCREATE ROUTINE LOAD sr_local_db.wallet_status_update_load\n  ON wallet_transactions_direct_kafka\nCOLUMNS(transaction_id, status)\nPROPERTIES (\"format\" = \"json\", \"partial_update\" = \"true\")\nFROM KAFKA (\n  \"kafka_broker_list\" = \"redpanda:9092\",\n  \"kafka_topic\" = \"wallet_status_updates\",\n  \"property.kafka_default_offsets\" = \"OFFSET_BEGINNING\"\n)\n\n-- THE TWIN'S OWN JOB: identical to the first — same topic, same column\n-- mapping — but the ON clause names the LOG table. One topic, two jobs,\n-- two tables: the ON clause alone decides where each copy lands\nCREATE ROUTINE LOAD sr_local_db.wallet_log_kafka_load\n  ON wallet_transactions_log\nCOLUMNS(transaction_id, account_id, type, amount, status,\n  event_time_raw, event_time = str_to_date(substr(event_time_raw, 1, 26),\n  '%Y-%m-%dT%H:%i:%s.%f'))\nPROPERTIES (\"format\" = \"json\", \"max_batch_interval\" = \"5\")\nFROM KAFKA (\n  \"kafka_broker_list\" = \"redpanda:9092\",\n  \"kafka_topic\" = \"wallet_transactions\",\n  \"property.kafka_default_offsets\" = \"OFFSET_BEGINNING\"\n)\n\n-- THE READS: every surface on this page, with its exact query — five in all.\n-- 1 + 2. the chart's two series — same query, different table model;\n--        the gap between the bars IS the upsert semantics:\nSELECT type, COUNT(*) AS cnt, SUM(amount) AS total_amount\nFROM sr_local_db.wallet_transactions_log GROUP BY type ORDER BY type\n\nSELECT type, COUNT(*) AS cnt, SUM(amount) AS total_amount\nFROM sr_local_db.wallet_transactions_direct_kafka GROUP BY type ORDER BY type\n\n-- 3. the log table card (every event, newest first):\nSELECT transaction_id, account_id, type, amount, status, event_time\nFROM sr_local_db.wallet_transactions_log ORDER BY event_time DESC LIMIT 10\n\n-- 4. the PK table card (current state, newest first):\nSELECT transaction_id, account_id, type, amount, status, event_time\nFROM sr_local_db.wallet_transactions_direct_kafka ORDER BY event_time DESC LIMIT 10\n\n-- 5. the partial-update proof card:\nSELECT transaction_id, type, amount, status, event_time\nFROM sr_local_db.wallet_transactions_direct_kafka\nWHERE status = 'flagged' ORDER BY event_time DESC LIMIT 10",
    poll:10},
-  {id:"unique-key", title:"UNIQUE KEY tables + scheduled refresh",
+  {id:"unique-key", dbu0:true, fresh:"near", cat:"Data Modeling", title:"UNIQUE KEY tables + scheduled refresh",
    superset:"starrocks-serving-features",
    doc:"https://docs.starrocks.io/docs/table_design/table_types/unique_key_table/",
    sub:"Whole-row REPLACE upserts, fed by a 1-minute SUBMIT TASK",
@@ -324,7 +366,7 @@ const FEATURE_ORDER = [
    vs:{with:"Declarative scheduled upsert-refresh (SUBMIT TASK) — idempotent by key, no external orchestrator.", without:"Your own scheduler plus MERGE/upsert plumbing to keep the summary current."},
    sql:"-- THE TABLE MODEL: UNIQUE KEY — re-inserting a key REPLACES the whole\n-- row (no partial-column updates, no delete-via-load: the simple model)\nCREATE TABLE sr_local_db.wallet_type_totals_unique (\n  type VARCHAR(32) NOT NULL, total DECIMAL(38,9), updated_at DATETIME\n) UNIQUE KEY (type) DISTRIBUTED BY HASH(type);\n\n-- THE SCHEDULE: the ENGINE runs the refresh — no external orchestrator.\n-- Wrapped in SUBMIT TASK wallet_type_totals_unique_refresh\n-- SCHEDULE EVERY (INTERVAL 1 MINUTE). Idempotent by key: each tick\n-- re-upserts whole rows. Its twin wallet_type_totals_agg (AGGREGATE KEY)\n-- merges at ingest instead — same result, opposite timing\nINSERT INTO wallet_type_totals_unique\nSELECT type, SUM(amount) total, now()\nFROM wallet_transactions_direct_kafka GROUP BY type\n\n-- THE READS: the page's table and the task registry, verbatim:\nSELECT type, total, updated_at\nFROM sr_local_db.wallet_type_totals_unique ORDER BY total DESC\n\nSELECT TASK_NAME, SCHEDULE, CREATOR FROM information_schema.tasks\nWHERE `DATABASE` = \'sr_local_db\'\n\n-- the chart's second series — the AGGREGATE twin (its DDL is on page 6):\nSELECT type, total_amount, event_count, last_event_time\nFROM sr_local_db.wallet_type_totals_agg ORDER BY type",
    poll:15},
-  {id:"stream-load", title:"Stream Load — HTTP ingestion, exactly-once labels",
+  {id:"stream-load", dbu0:true, fresh:"realtime", cat:"Ingestion", title:"Stream Load — HTTP ingestion, exactly-once labels",
    superset:null,
    doc:"https://docs.starrocks.io/docs/sql-reference/sql-statements/loading_unloading/STREAM_LOAD/",
    sub:"Data lands over plain HTTP — no SQL session, no database driver",
@@ -340,7 +382,7 @@ const FEATURE_ORDER = [
    poll:0,
    actions:[{kind:"stream-load", label:"Stream Load a batch",
              cap:"Landed rows + the exactly-once receipt + the rejection-ledger load (its bad row may surface a beat later) + a flexible partial update (4.2)"}]},
-  {id:"delete-via-load", title:"Delete-via-load — CDC corrections as data",
+  {id:"delete-via-load", dbu0:true, fresh:"realtime", cat:"Ingestion", title:"Delete-via-load — CDC corrections as data",
    superset:null,
    doc:"https://docs.starrocks.io/docs/loading/Load_to_Primary_Key_tables/",
    sub:"Upserts, corrections and tombstones ride in the rows — no SQL session",
@@ -354,7 +396,7 @@ const FEATURE_ORDER = [
    poll:0,
    actions:[{kind:"delete-via-load", label:"Fire a CDC tombstone",
              cap:"Upserts 3 rows, corrects one (__op=0), tombstones another (__op=1). __op is reversed from intuition: 0 upserts, 1 deletes."}]},
-  {id:"sync-rollup-mv", title:"Synchronous rollup MV (zero-lag aggregation)",
+  {id:"sync-rollup-mv", dbu0:true, fresh:"realtime", cat:"Performance", title:"Synchronous rollup MV (zero-lag aggregation)",
    superset:"wallet-upsert-demo",
    doc:"https://docs.starrocks.io/docs/sql-reference/sql-statements/materialized_view/CREATE_MATERIALIZED_VIEW/",
    sub:"An aggregate index maintained by the storage engine itself",
@@ -365,7 +407,7 @@ const FEATURE_ORDER = [
    vs:{with:"Zero-lag aggregate maintained by the engine itself — no REFRESH jobs, no staleness window, queries hit an index.", without:"Aggregate the full log at query time (cost grows with the log) or maintain a summary table with your own triggers/jobs."},
    sql:"-- THE TABLES: one base table, two aggregates over the SAME column — built\n-- by different mechanisms, compared live by the chart. The base is the\n-- DUPLICATE KEY log from page 2; the chart's TEAL bars read its twin\n-- wallet_type_totals_agg, an AGGREGATE KEY table whose column annotations\n-- ARE the merge rules: each event arrives -> total_amount SUM adds the\n-- amount, event_count SUM adds 1, last_event_time REPLACE keeps the\n-- newest — maintained by INGESTION (a Routine Load, the page 1 pattern),\n-- not by a query\nCREATE TABLE sr_local_db.wallet_type_totals_agg (\n  type VARCHAR(16),\n  total_amount DECIMAL(38,9) SUM,\n  event_count BIGINT SUM,\n  last_event_time DATETIME REPLACE\n) AGGREGATE KEY (type) DISTRIBUTED BY HASH (type);\n\n-- THE MECHANISM: a SYNCHRONOUS (rollup) MV over that base — every write\n-- updates this aggregate in lockstep; refresh IS the write; NO REFRESH\n-- statement exists. Gotcha: COUNT(*) is rejected here — COUNT(real_column)\n-- works\nCREATE MATERIALIZED VIEW mv_wallet_type_rollup AS\nSELECT type, SUM(amount) AS total_amount, COUNT(transaction_id) AS event_count,\n       MAX(event_time) AS last_event_time\nFROM sr_local_db.wallet_transactions_log GROUP BY type\n\n-- THE READS: the chart's two series, verbatim.\n-- 1. the ORANGE series: you name the BASE table — the optimizer serves the\n--    MV. A sync MV is NOT a standalone table: querying mv_wallet_type_rollup\n--    by name fails with \"Unknown table\" — that transparency is the feature\nSELECT type, SUM(amount), COUNT(transaction_id), MAX(event_time)\nFROM sr_local_db.wallet_transactions_log GROUP BY type ORDER BY type\n\n-- 2. the TEAL series: the AGGREGATE KEY twin — same numbers, maintained at\n--    ingest instead of at query-serve time\nSELECT type, total_amount, event_count, last_event_time\nFROM sr_local_db.wallet_type_totals_agg ORDER BY type",
    poll:10},
-  {id:"rewrite-rollup", title:"Transparent query rewrite — async MV over Iceberg",
+  {id:"rewrite-rollup", dbu0:true, fresh:"near", cat:"Performance", title:"Transparent query rewrite — async MV over Iceberg",
    superset:"query-rewrite-demo",
    doc:"https://docs.starrocks.io/docs/using_starrocks/async_mv/use_cases/query_rewrite_with_materialized_views/",
    sub:"Same SQL, two sessions: the optimizer picks the MV",
@@ -379,7 +421,7 @@ const FEATURE_ORDER = [
    actions:[{kind:"rewrite-explain", query:"rollup",
              label:"EXPLAIN both sessions",
              cap:"shows MaterializedView: on ON vs the IcebergScanNode on OFF"}]},
-  {id:"rewrite-join", title:"Join MV rewrite",
+  {id:"rewrite-join", dbu0:true, fresh:"near", cat:"Performance", title:"Join MV rewrite",
    superset:"query-rewrite-demo",
    doc:"https://docs.starrocks.io/docs/using_starrocks/async_mv/use_cases/query_rewrite_with_materialized_views/",
    sub:"Rewrite beyond a single table — with 'loose' consistency",
@@ -393,7 +435,7 @@ const FEATURE_ORDER = [
    actions:[{kind:"rewrite-explain", query:"join",
              label:"EXPLAIN both sessions",
              cap:"join MV substitution vs the hashed join"}]},
-  {id:"approximate-distincts", title:"Exact, BITMAP, HLL — and THETA overlap",
+  {id:"approximate-distincts", dbu0:true, fresh:"realtime", cat:"Performance", title:"Exact, BITMAP, HLL — and THETA overlap",
    superset:"funnel-dashboard",
    doc:"https://docs.starrocks.io/docs/sql-reference/sql-functions/bitmap-functions/",
    sub:"Three ways to count uniques — and when the approximation is exact",
@@ -405,7 +447,7 @@ const FEATURE_ORDER = [
    vs:{with:"Sketch aggregates (BITMAP/HLL) precomputed and merged by the engine — unique counts over any depth at dashboard speed.", without:"COUNT(DISTINCT) over the full history on every page load, or hand-rolled sketching in application code."},
    sql:"-- THE MECHANISM: sketches that MERGE — the engine pre-combines them\n-- across days, shards and MVs (COUNT DISTINCT state can't do that).\n-- BITMAP: a bitmap IS the set — exact, compact, mergeable.\n-- HLL: HyperLogLog — ~1-2% error from a FIXED-SIZE sketch\nCREATE MATERIALIZED VIEW mv_funnel_distinct_daily\nREFRESH SCHEDULE EVERY(INTERVAL 1 MINUTE) AS\nSELECT DATE(event_time) AS day,\n       BITMAP_UNION(to_bitmap(user_id)) AS viewers_bitmap,\n       HLL_UNION(hll_hash(user_id))     AS viewers_hll\nFROM sr_local_db.page_views_direct GROUP BY day;\n\n-- THE COMPARISON: one view, three answers for the same question.\n-- exact = COUNT(DISTINCT) over full history; bitmap matches it exactly;\n-- hll_error_pct shows what the approximation costs (watch 421 vs 423)\nSELECT viewers_exact, viewers_bitmap, viewers_hll, hll_error_pct\nFROM sr_local_db.funnel_distinct_comparison\n\n-- THE CHART'S TWO SERIES (per day, last 7):\n-- exact = COUNT DISTINCT recomputed on the raw table:\nSELECT DATE(event_time) AS day, COUNT(DISTINCT user_id) AS viewers\nFROM sr_local_db.page_views_direct GROUP BY day ORDER BY day DESC LIMIT 7\n\n-- bitmap + HLL read the MV's STORED sketches, merged per day — no rescan:\nSELECT day, BITMAP_UNION_COUNT(viewers_bitmap) AS viewers_bitmap,\n  HLL_UNION_AGG(viewers_hll) AS viewers_hll\nFROM sr_local_db.mv_funnel_distinct_daily GROUP BY day ORDER BY day DESC LIMIT 7\n\n-- THE THETA STORY (SR 4.2): sketches that INTERSECT — fixed-size like HLL,\n-- which cannot intersect at all. Two MVs store per-day theta sketches;\n-- the query joins them per day and intersects:\nCREATE MATERIALIZED VIEW mv_funnel_theta_viewers_daily\nREFRESH SCHEDULE EVERY(INTERVAL 1 MINUTE) AS\nSELECT DATE(event_time) AS day, ds_theta_accumulate(user_id) AS viewers_theta\nFROM sr_local_db.page_views_direct WHERE user_id IS NOT NULL GROUP BY day;\n\nCREATE MATERIALIZED VIEW mv_funnel_theta_purchasers_daily\nREFRESH SCHEDULE EVERY(INTERVAL 1 MINUTE) AS\nSELECT DATE(event_time) AS day, ds_theta_accumulate(user_id) AS purchasers_theta\nFROM sr_local_db.purchases_direct WHERE user_id IS NOT NULL GROUP BY day;\n\n-- THE OVERLAP (the second chart): ds_theta_intersect estimates 'viewed AND\n-- bought' from the two STORED sketches; the exact INTERSECT is ground truth:\nSELECT v.day,\n  ds_theta_estimate(ds_theta_intersect(v.viewers_theta, p.purchasers_theta)) AS overlap_theta,\n  e.overlap_exact\nFROM (SELECT day, viewers_theta FROM sr_local_db.mv_funnel_theta_viewers_daily) v\nJOIN (SELECT day, purchasers_theta FROM sr_local_db.mv_funnel_theta_purchasers_daily) p\n  ON v.day = p.day\nJOIN (SELECT a.day, COUNT(*) AS overlap_exact FROM (\n    SELECT DISTINCT DATE(event_time) AS day, user_id FROM sr_local_db.page_views_direct WHERE user_id IS NOT NULL\n    INTERSECT\n    SELECT DISTINCT DATE(event_time), user_id FROM sr_local_db.purchases_direct WHERE user_id IS NOT NULL\n) a GROUP BY a.day) e ON v.day = e.day\nORDER BY v.day DESC LIMIT 7",
    poll:30},
-  {id:"computed-columns", title:"Computed columns",
+  {id:"computed-columns", dbu0:true, fresh:"near", cat:"Data Modeling", title:"Computed columns",
    superset:"starrocks-serving-features",
    doc:"https://docs.starrocks.io/docs/sql-reference/sql-statements/generated_columns/",
    sub:"Rates defined once in DDL, derived automatically on write",
@@ -416,7 +458,7 @@ const FEATURE_ORDER = [
    vs:{with:"Rates defined once in DDL and derived by the engine at write time — every writer consistent, every reader guaranteed.", without:"Each producer computes the derived values itself (and can drift); readers trust app code."},
    sql:"-- THE MECHANISM: derived columns declared in the DDL — the engine\n-- computes them on every write; writers list ONLY the base columns.\n-- Every reader gets the same definition — no writer can compute a rate\n-- differently, no reader can forget it.\n-- Gotcha: the expression's explicit type (DOUBLE) is required on 4.1.7\nCREATE TABLE sr_local_db.funnel_window_stats (\n  window_start DATETIME, viewers BIGINT, carters BIGINT, purchasers BIGINT,\n  view_to_cart_rate DOUBLE AS round(carters / NULLIF(viewers,0), 2),\n  cart_to_buy_rate  DOUBLE AS round(purchasers / NULLIF(carters,0), 2)\n) PRIMARY KEY (window_start) DISTRIBUTED BY HASH (window_start);\n\n-- THE READ: the chart and the table below — the rates were derived at\n-- WRITE time; the read just selects them\nSELECT window_start, viewers, carters, purchasers,\n  view_to_cart_rate, cart_to_buy_rate\nFROM sr_local_db.funnel_window_stats ORDER BY window_start DESC LIMIT 60",
    poll:15},
-  {id:"asof-join", title:"ASOF JOIN (point-in-time lookup)",
+  {id:"asof-join", dbu0:true, cat:"SQL", title:"ASOF JOIN (point-in-time lookup)",
    superset:"starrocks-serving-features",
    doc:"https://docs.starrocks.io/docs/sql-reference/sql-statements/table_bucket_part_index/SELECT/SELECT_JOIN/",
    sub:"Attach the version of a dimension that was true at event time",
@@ -427,7 +469,7 @@ const FEATURE_ORDER = [
    vs:{with:"Point-in-time lookup is a JOIN primitive — one statement, engine-optimized.", without:"Lateral joins / window-function gymnastics per query, or app-side matching."},
    sql:"-- THE PROBLEM: a risk score per country changes over time — which\n-- version was true WHEN the event happened?\n-- THE MECHANISM: ASOF JOIN — attach the latest dimension row whose\n-- effective window contained the event (point-in-time lookup as a JOIN):\n-- the temporal condition e.event_time >= c.ts picks the latest score\n-- at-or-before the event. A regular join would multiply events across\n-- every historical score; ASOF picks exactly one — the SCD2 semantics\n-- three CTEs would fake. Gotchas: both sides must be real tables; the\n-- temporal key accepts BIGINT / DATE / DATETIME only\nSELECT DATE(e.event_time) AS day, e.country, COUNT(*) AS page_views,\n  round(AVG(c.risk_score), 4) AS avg_risk_score,\n  round(MAX(c.risk_score), 4) AS max_risk_score\nFROM (SELECT p.event_time, u.country FROM sr_local_db.page_views_direct p\n  JOIN sr_local_db.dim_users u ON p.user_id = u.user_id) e\nASOF JOIN sr_local_db.country_scores c\n  ON e.country = c.country AND e.event_time >= c.ts\nGROUP BY DATE(e.event_time), e.country\n\n-- THE VERSIONS FEED: what the ASOF picks from — each country_scores row is\n-- a published version that holds until the next ts lands (the demo\n-- republishes hourly; all six countries share each hour's score, so the\n-- GROUP BY dedupes the per-country copies). The risk chart's staircase and\n-- dots are these rows\nSELECT ts, round(risk_score, 4) AS risk_score\nFROM sr_local_db.country_scores\nGROUP BY ts, risk_score\nORDER BY ts",
    poll:30},
-  {id:"grouping-sets", title:"GROUPING SETS (one scan, every granularity)",
+  {id:"grouping-sets", dbu0:true, fresh:"realtime", cat:"SQL", title:"GROUPING SETS (one scan, every granularity)",
    superset:"starrocks-serving-features",
    doc:"https://docs.starrocks.io/docs/sql-reference/sql-functions/aggregate-functions/grouping/",
    sub:"Country totals, daily totals, the detail, and the grand total — one pass",
@@ -438,7 +480,7 @@ const FEATURE_ORDER = [
    vs:{with:"Every rollup granularity in ONE scan of the base join.", without:"Four queries — or a UNION ALL of four GROUP BYs — four scans of the expensive join."},
    sql:"-- THE MECHANISM: ONE scan, FOUR granularities. GROUPING() = 1 marks a\n-- dimension collapsed to its '(all countries)' / '(all days)' row.\n-- The four sets: per country / per day / per both / the grand total.\n-- The alternative is four queries —\n-- four scans of the expensive join. The table below shows the flags flip\n-- as rows move between levels\nSELECT COALESCE(u.country, '(all countries)') AS country,\n  COALESCE(CAST(DATE(p.event_time) AS VARCHAR), '(all days)') AS day,\n  COUNT(*) AS page_views,\n  GROUPING(u.country) AS g_country, GROUPING(DATE(p.event_time)) AS g_day\nFROM sr_local_db.page_views_direct p\n  JOIN sr_local_db.dim_users u ON p.user_id = u.user_id\nGROUP BY GROUPING SETS ((u.country), (DATE(p.event_time)),\n  (u.country, DATE(p.event_time)), ())",
    poll:30},
-  {id:"workload-groups", title:"Workload groups (BI can't starve the MVs)",
+  {id:"workload-groups", dbu0:true, cat:"Operations", title:"Workload groups (BI can't starve the MVs)",
    superset:"starrocks-serving-features",
    doc:"https://docs.starrocks.io/docs/administration/management/resource_management/resource_group/",
    sub:"Resource isolation between dashboard queries and background refresh",
@@ -449,7 +491,7 @@ const FEATURE_ORDER = [
    vs:{with:"Engine-level resource isolation: BI can't starve MV refresh, refresh can't starve BI.", without:"Shared compute — one heavy dashboard query degrades ingestion and every other dashboard."},
    sql:"-- THE ISOLATION: compute partitioned by who is asking. A CLASSIFIER\n-- pins every superset_demo login to this group (cpu_weight 80,\n-- concurrency limit 10); background MV refreshes run in their own group\n-- (default_mv_wg) — neither can starve the other.\n-- Snapshot bridge: resource_group_snapshot (SR 4.1.7 has no\n-- information_schema table for resource groups)\nCREATE RESOURCE GROUP rg_superset_demo\nTO (user='superset_demo') WITH (cpu_weight=80);\n\n-- THE READS: the chart (the snapshot bridge) and the live table, verbatim:\nSELECT group_name, cpu_weight, mem_limit, updated_at\nFROM sr_local_db.resource_group_snapshot ORDER BY group_name\n\nSHOW RESOURCE GROUPS ALL",
    poll:30},
-  {id:"python-udfs", title:"Python UDFs — user code (and AI) inside the engine",
+  {id:"python-udfs", dbu0:true, fresh:"near", cat:"AI Integration", title:"Python UDFs — user code (and AI) inside the engine",
    superset:null,
    doc:"https://docs.starrocks.io/docs/sql-reference/sql-functions/Python_UDF/",
    sub:"The engine runs YOUR Python per row, like any other function — including an LLM call",
@@ -463,7 +505,7 @@ const FEATURE_ORDER = [
    poll:0,
    actions:[{kind:"udf-probe", label:"Call the UDF now",
              cap:"SELECT sr_local_db.ai_risk(…) — fixed synthetic state, no writes; the verdict JSON + the worker round-trip time"}]},
-  {id:"llm-adjudication", title:"LLM adjudication — the RW pipeline's SR twin",
+  {id:"llm-adjudication", dbu0:true, fresh:"near", cat:"AI Integration", title:"LLM adjudication — the RW pipeline's SR twin",
    superset:null,
    sub:"Every purchase scored by an LLM — batch-scheduled, engine-orchestrated",
    blurb:[
@@ -476,7 +518,7 @@ const FEATURE_ORDER = [
    poll:10,
    actions:[{kind:"adjudicate-now", label:"Adjudicate the next purchase now",
              cap:"The newest unseen purchase → ai_risk → sr_purchase_risk_raw — exactly the INSERT the task runs, once, with timing"}]},
-  {id:"benchmark-catalog", title:"The benchmark catalog — TPC-H out of thin air",
+  {id:"benchmark-catalog", dbu0:true, cat:"Performance", title:"The benchmark catalog — TPC-H out of thin air",
    superset:null,
    doc:"https://docs.starrocks.io/docs/release_notes/release-4.2/",
    sub:"Real analytics over data that doesn't exist — the engine measured, not the pipeline",
@@ -490,7 +532,7 @@ const FEATURE_ORDER = [
    poll:0,
    actions:[{kind:"bench-query", label:"Run TPC-H Q1 now",
              cap:"The full nine-aggregate Q1, verbatim, over six million generated rows — timed"}]},
-  {id:"lake-write", title:"StarRocks writes the lake — UPDATE and MERGE INTO on Iceberg",
+  {id:"lake-write", dbu0:true, cat:"Lakehouse", title:"StarRocks writes the lake — UPDATE and MERGE INTO on Iceberg",
    superset:null,
    doc:"https://docs.starrocks.io/docs/release_notes/release-4.2/",
    sub:"The lake story completed: reads four ways, and now upsert-grade writes",
@@ -512,7 +554,7 @@ const FEATURE_ORDER = [
      "Every page up to here is self-contained StarRocks: Kafka ingestion via Routine Load, the table models, synchronous and asynchronous materialized views, transparent rewrite, distinct counts, serving — no other engine in the loop. The two pages after this gate are the exception: they read RisingWave, the demo's streaming engine, through StarRocks' external catalogs.",
      "The federated-serving page queries RisingWave LIVE over its JDBC catalog (the hot branch of the hot+cold view), and both final pages read serving views that the RW-dependent setup pass builds — so if RisingWave was never started (an SR-only start skips it on purpose), they can't render yet.",
      "The chip below polls RisingWave's health live. Start it with ⏯️ Pause/Resume RisingWave in the script runner: the resume runs the setup pass that rebuilds the missing views, and the pages fill in on their own."]},
-  {id:"federated-serving", title:"Federated hot + cold funnel serving",
+  {id:"federated-serving", dbu0:true, cat:"Federation", title:"Federated hot + cold funnel serving",
    superset:"funnel-dashboard",
    doc:"https://docs.starrocks.io/docs/data_source/catalog/jdbc_catalog/",
    sub:"One SQL surface over RisingWave (hot) and Databricks Iceberg (cold)",
@@ -523,7 +565,7 @@ const FEATURE_ORDER = [
    vs:{with:"One SQL surface over both engines — the dashboard never learns about RisingWave or Databricks; hot and cold join in one query, ~2s over 30 days of history.", without:"Two data sources stitched in application code: live queries against the streaming DB (which must stay up and hot) plus a second engine — or Databricks DBUs — for history, and that glue maintained forever."},
    sql:"-- THE MECHANISM: EXTERNAL CATALOGS — query other systems IN PLACE.\n-- `risingwave` is the HOT branch: a live Postgres-wire link into\n-- RisingWave; `databricks_uc` is the COLD branch: the lake via UC's\n-- Iceberg REST. One statement reaches both; no pipeline copies data\n-- between them\nCREATE EXTERNAL CATALOG risingwave\nPROPERTIES (\n  \"type\" = \"jdbc\",\n  \"schema_resolver\" = \"postgresql\",\n  \"jdbc_uri\" = \"jdbc:postgresql://frontend-node-0:4566/dev?binaryTransfer=false\",\n  \"driver_url\" = \"postgresql-42.7.7.jar\", \"user\" = \"root\"\n)\n-- ^ binaryTransfer=false: the Postgres driver's binary protocol\n--   intermittently misdecodes timestamps through SR's JDBC scanner\n\n-- THE CHART'S QUERIES: both read dashboard_funnel_serving — a dbt view\n-- that UNIONs the hot + cold branches (the UNION itself lives in the dbt\n-- model). The seam is data-driven: the cold branch supplies everything up\n-- to RisingWave's earliest window — no overlap, no gap\nSELECT DATE(window_start) AS day, SUM(viewers) AS viewers,\n  SUM(carters) AS carters, SUM(purchasers) AS purchasers\nFROM sr_local_db.dashboard_funnel_serving\nGROUP BY day ORDER BY day DESC LIMIT 30\n\n-- the last-hour line (second chart), same view at window grain:\nSELECT window_start, viewers, carters, purchasers\nFROM sr_local_db.dashboard_funnel_serving\nWHERE window_start >= DATE_SUB(NOW(), INTERVAL 1 HOUR)\nORDER BY window_start",
    poll:30},
-  {id:"cached-serving", title:"Live vs cached serving (a stored checkpoint MV)",
+  {id:"cached-serving", dbu0:true, cat:"Cost Reduction", title:"Live vs cached serving (a stored checkpoint MV)",
    superset:"funnel-dashboard",
    doc:"https://docs.starrocks.io/docs/using_starrocks/async_mv/use_cases/data_lake_query_acceleration_with_materialized_views/",
    sub:"The engine stores a query's RESULT in its own storage — a snapshot owns history, a live window owns the tail",
@@ -684,9 +726,22 @@ function route(){
   const linOv = document.querySelector(".lin-overlay");
   if (linOv) closeLineage(linOv);
   if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
-  hTitle.textContent = (i === 0 ? "StarRocks demo" : `${i}. ${f.title}`);
+  const hCat = document.getElementById("h-cat");
+  hCat.hidden = !f.cat;
+  if (f.cat){ hCat.textContent = f.cat; hCat.dataset.cat = f.cat; }
+  document.getElementById("h-dbu").hidden = !f.dbu0;
+  const hFresh = document.getElementById("h-fresh");
+  hFresh.hidden = !f.fresh;
+  if (f.fresh){
+    hFresh.textContent = f.fresh === "realtime" ? "Realtime" : "Near-realtime";
+    hFresh.dataset.fresh = f.fresh;
+    hFresh.title = f.fresh === "realtime"
+      ? "Streaming ingest — served seconds after the rows land"
+      : "Minute-cadence refresh (SUBMIT TASK / async MV)";
+  }
+    hTitle.textContent = (i === 0 ? "StarRocks demo" : `${i}. ${f.title}`);
   hSub.textContent = i === 0 ? f.sub : (f.sub || "");
-  hSuperset.style.visibility = f.superset ? "visible" : "hidden";
+  hSuperset.hidden = !f.superset;
   if (f.superset) hSuperset.href = `http://localhost:3002/superset/dashboard/${f.superset}/`;
   const hDocs = document.getElementById("h-docs");
   hDocs.hidden = !f.doc;
@@ -1035,6 +1090,20 @@ RENDERERS[""] = function(gen){
     const a = el("a", "feature-card");
     a.href = "#/" + f.id;
     a.appendChild(el("div", "n", String(i + 1).padStart(2, "0")));
+    if (f.cat){ const tag = el("span", "cat-tag"); tag.textContent = f.cat;
+      tag.dataset.cat = f.cat; a.appendChild(tag); }
+    const badges = el("div", "card-badges");
+    if (f.dbu0){ const dbu = el("span", "cat-tag dbu", "0 DBU");
+      dbu.title = "UC Iceberg REST + vended credentials: no Databricks compute, zero DBUs";
+      badges.appendChild(dbu); }
+    if (f.fresh){ const fr = el("span", "cat-tag fresh",
+      f.fresh === "realtime" ? "Realtime" : "Near-realtime");
+      fr.dataset.fresh = f.fresh;
+      fr.title = f.fresh === "realtime"
+        ? "Streaming ingest — served seconds after the rows land"
+        : "Minute-cadence refresh (SUBMIT TASK / async MV)";
+      badges.appendChild(fr); }
+    a.appendChild(badges);
     a.appendChild(el("div", "t", f.title));
     a.appendChild(el("div", "d", f.sub || ""));
     grid.appendChild(a);
