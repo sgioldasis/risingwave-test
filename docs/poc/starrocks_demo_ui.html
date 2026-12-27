@@ -3660,10 +3660,13 @@ const LINEAGE = {
       ["de_dev__reverse_etl_avro_source","duckdb_bridge","Postgres wire :5433"],
     ],
     surfaces: {"The live join — SR-hot ⋈ Databricks Delta (runs inside SR)":"duckdb_bridge",
-      "The chain — one SR query crosses all of it":"duckdb_bridge"},
+      "The chain — one SR query crosses all of it":"duckdb_bridge",
+      "Who can read what — Databricks tables from outside":"duckdb_bridge"},
     readMatch: {"The live join — SR-hot ⋈ Databricks Delta (runs inside SR)":
       ["bridge_demo_hot", "de_dev__reverse_etl_avro_source"],
       "The chain — one SR query crosses all of it":
+      ["bridge_demo_hot", "de_dev__reverse_etl_avro_source"],
+      "Who can read what — Databricks tables from outside":
       ["bridge_demo_hot", "de_dev__reverse_etl_avro_source"]} },
 
   "llm-adjudication": { nodes: [
