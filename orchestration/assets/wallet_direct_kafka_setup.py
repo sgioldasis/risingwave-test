@@ -16,9 +16,11 @@ and StarRocks itself.
 """
 
 import os
+import time
 
 from dagster import AssetExecutionContext, AssetKey, MetadataValue, asset
 from sqlalchemy import create_engine, text
+from sqlalchemy.exc import OperationalError
 
 from .sql_loader import load_sql
 
@@ -50,6 +52,33 @@ CREATE_STATUS_LOAD_SQL = load_sql("wallet_status_update_load", schema=SCHEMA)
 INACTIVE_ROUTINE_LOAD_STATES = {"STOPPED", "CANCELLED"}
 
 
+def _create_routine_load_with_retry(connection, context, create_sql: str,
+                                    job_name: str, attempts: int = 5,
+                                    delay_s: float = 12.0) -> None:
+    """CREATE ROUTINE LOAD during a cold start can hit FE error 5018
+    ("we only support 0*16 tasks") while the CN is still settling: the FE
+    computes schedulable slots at CREATION time and a just-started CN
+    contributes none, so a step that runs early in a cold SR-only run
+    fails while later steps succeed (seen 2026-12-27 at ~42s into a
+    ~60-90s cold stack). Existing jobs keep running; only new creations
+    race. Retry until the CN reports capacity."""
+    for attempt in range(1, attempts + 1):
+        try:
+            connection.execute(text(create_sql))
+            return
+        except OperationalError as exc:
+            errno = getattr(exc.orig, "args", [None])[0] if exc.orig else None
+            if errno == 5018 and attempt < attempts:
+                context.log.warning(
+                    "Routine Load create for %s hit FE 5018 (CN settling); "
+                    "retry %d/%d in %ss", job_name, attempt, attempts - 1,
+                    delay_s,
+                )
+                time.sleep(delay_s)
+            else:
+                raise
+
+
 def _ensure_routine_load(connection, context, job_name: str, create_sql: str) -> None:
     """Idempotently create a Routine Load job by name, recreating it if the
     latest job with that name is no longer active."""
@@ -63,7 +92,7 @@ def _ensure_routine_load(connection, context, job_name: str, create_sql: str) ->
     ).fetchone()
 
     if existing is None:
-        connection.execute(text(create_sql))
+        _create_routine_load_with_retry(connection, context, create_sql, job_name)
         context.log.info("Created Routine Load job %s.%s", SCHEMA, job_name)
     elif existing[0] in INACTIVE_ROUTINE_LOAD_STATES:
         context.log.info(
@@ -72,7 +101,7 @@ def _ensure_routine_load(connection, context, job_name: str, create_sql: str) ->
             "isn't active)",
             SCHEMA, job_name, existing[0],
         )
-        connection.execute(text(create_sql))
+        _create_routine_load_with_retry(connection, context, create_sql, job_name)
         context.log.info("Recreated Routine Load job %s.%s", SCHEMA, job_name)
     elif existing[0] == "PAUSED":
         # StarRocks pauses a Routine Load on ANY single consumer error (e.g.

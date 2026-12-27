@@ -1188,6 +1188,50 @@ def _action_adjudicate_now(_body):
                                     if reused else ""))}}
 
 
+def _build_dbt_models():
+    """The dbt integration from the project's own manifest: every model
+    (name, materialization, dependencies) joined with live SR state --
+    does the object exist, what kind, how many rows. dbt owns the DDL;
+    this is the proof the DAG and the database agree."""
+    import json as _json
+    mf = REPO / "dbt_starrocks" / "target" / "manifest.json"
+    models = []
+    if mf.exists():
+        man = _json.loads(mf.read_text())
+        id2name = {uid: n["name"] for uid, n in man["nodes"].items()
+                   if n.get("resource_type") == "model"}
+        for uid, node in sorted(man["nodes"].items(),
+                                key=lambda kv: kv[1]["name"]):
+            if node.get("resource_type") != "model":
+                continue
+            models.append({"name": node["name"],
+                           "materialized": node["config"].get("materialized"),
+                           "deps": [id2name.get(d, d) for d in
+                                    node["depends_on"]["nodes"]],
+                           "path": node.get("path")})
+    t = _query("SELECT table_name, table_type FROM information_schema.tables "
+               "WHERE table_schema = 'sr_local_db'")
+    sr = {r[0]: r[1] for r in t["rows"]}
+    try:
+        mv = _query("SELECT name FROM information_schema.materialized_views")
+        mv_names = {r[0] for r in mv["rows"]}
+    except Exception:
+        mv_names = set()
+    out = []
+    for m in models:
+        kind = ("MATERIALIZED VIEW" if m["name"] in mv_names
+                else sr.get(m["name"]))
+        rows = None
+        if kind and m["materialized"] in ("table", "materialized_view"):
+            try:
+                rows = _query(f"SELECT COUNT(*) FROM sr_local_db."
+                              f"`{m['name']}`")["rows"][0][0]
+            except Exception:
+                rows = None
+        out.append({**m, "sr_kind": kind, "rows": rows})
+    return {"models": out}
+
+
 def _build_ai_verdicts():
     """The SR AI twin's verdict stream (sql/ai_risk_sr_demo.sql): every
     purchase the SUBMIT TASK has scored, with the verdict unpacked into the
@@ -1675,6 +1719,7 @@ ENDPOINTS = {
     "health": (15, _build_health),
     "overview": (15, _build_overview),
     "ai/verdicts": (10, _build_ai_verdicts),
+    "dbt/models": (30, _build_dbt_models),
     "benchmark/overview": (600, _build_benchmark_overview),
     "lake-write/state": (10, _build_lake_write_state),
     "funnel/stages": (5, _build_funnel_stages),

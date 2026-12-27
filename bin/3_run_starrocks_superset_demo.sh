@@ -172,13 +172,14 @@ python3 scripts/setup_cloudbeaver.py \
 fi
 
 # System One adapter (:8011) for the AI Risk demo: RisingWave's ai_risk UDF
-# calls it per purchase; it bridges to the LLM gateway (token from env /
+# calls it per purchase AND the SR twin's sr_purchase_risk_adjudicate task
+# calls it every 10s — it bridges to the LLM gateway (token from env /
 # .env / ~/.claude/settings.json, never RisingWave). Port-guarded + supervised;
 # detached like the producers so the runner's cleanup can't take it down.
 # (8010 is the starrocks container's published Arrow Flight port.)
-if [ "$NO_RW" = "1" ]; then
-    log "⚠️  systemone-adapter skipped (SR-only start): the AI Risk UDF lives in RisingWave"
-elif lsof -ti :8011 -sTCP:LISTEN >/dev/null 2>&1; then
+# NOT skipped on SR-only starts: the SR twin needs it too (2026-12-27 — an
+# SR-only start left it down and the verdict table stayed empty).
+if lsof -ti :8011 -sTCP:LISTEN >/dev/null 2>&1; then
     log "✅ systemone-adapter already running (AI Risk demo)."
 else
     log "=== Starting the systemone-adapter (AI Risk demo, :8011) ==="

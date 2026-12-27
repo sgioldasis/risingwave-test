@@ -64,11 +64,19 @@ body{
 #head .title .t-line{display:flex;align-items:center;gap:9px;min-width:0}
 #head .title .sub{font-size:12px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex-shrink:1;margin-left:2px}
 #head a.superset[hidden]{display:none}
-#head a.superset,#head button.refresh{
+#head button.refresh{
   font-size:12px;padding:6px 11px;border-radius:8px;border:1px solid var(--card-border);
   background:rgba(255,255,255,.04);color:var(--muted);text-decoration:none;cursor:pointer;
 }
-#head a.superset:hover,#head button.refresh:hover{color:var(--active);border-color:var(--active)}
+/* the docs/superset links are LINKS, not badges — quiet text that
+   underlines on hover, so the badge row doesn't read as five pills
+   (user catch 2026-12-27) */
+#head a.superset{
+  font-size:12px;padding:6px 2px;border:none;background:none;color:var(--muted);
+  text-decoration:none;cursor:pointer;
+}
+#head button.refresh:hover{color:var(--active);border-color:var(--active)}
+#head a.superset:hover{color:var(--active)}
 #stage{max-width:1180px;margin:0 auto;padding:18px 16px 60px}
 .card{
   background:linear-gradient(180deg,rgba(255,255,255,.05),rgba(255,255,255,.02)),var(--card);
@@ -220,6 +228,7 @@ button.act .cap{display:block;font-size:11px;color:var(--muted);font-weight:400}
   font:700 10px/1 ui-monospace,monospace;letter-spacing:.04em;
   border:1px solid var(--cat,#8b8a85);border-radius:999px;
   padding:5px 10px;color:var(--cat,#f1efe8);white-space:nowrap}
+.cat.dbt{--cat:#ff694b;box-shadow:0 0 10px rgba(255,105,75,.35)}
 .cat::before,.cat-tag::before{content:"";width:6px;height:6px;border-radius:50%;
   background:var(--cat,#8b8a85)}
 .cat[data-cat="Performance"]{--cat:#ef9f27}
@@ -250,8 +259,7 @@ button.act .cap{display:block;font-size:11px;color:var(--muted);font-weight:400}
   <button class="nav" id="prev" title="Previous feature (←)">◀</button>
   <button class="nav" id="next" title="Next feature (→)">▶</button>
   <div class="title"><div class="t-line"><h1 id="h-title">StarRocks demo</h1></div><span class="sub" id="h-sub"></span></div>
-  <div class="mid-col"><span class="badge-group"><span class="cat" id="h-cat" hidden></span><span class="cat fresh" id="h-fresh" hidden></span><span class="cat dbu" id="h-dbu" hidden title="Databricks access via UC\'s Iceberg REST + vended credentials: metadata + storage reads only — no warehouse, no cluster, zero DBUs">0 DBU</span></span>
-  <a class="superset" id="h-docs" target="_blank" rel="noopener" hidden>📖 StarRocks docs ↗</a></div>
+  <div class="mid-col"><span class="badge-group"><span class="cat dbt" id="h-dbt" hidden title="Declared and built by the dbt-starrocks project (dbt build)">DBT Integration</span><span class="cat" id="h-cat" hidden></span><span class="cat fresh" id="h-fresh" hidden></span><span class="cat dbu" id="h-dbu" hidden title="Databricks access via UC's Iceberg REST + vended credentials: metadata + storage reads only — no warehouse, no cluster, zero DBUs">0 DBU</span></span><a class="superset" id="h-docs" target="_blank" rel="noopener" hidden>📖 StarRocks docs ↗</a></div>
   <a class="superset" id="h-superset" target="_blank" href="http://localhost:3002">Open in Superset ↗</a>
   <span class="live" id="h-live" hidden title="live stream from /api/stream"><i></i>LIVE</span>
   <button class="refresh" id="h-refresh">↻ refresh</button>
@@ -490,6 +498,14 @@ const FEATURE_ORDER = [
      "The bars show the snapshot table the demo maintains; the table underneath is SHOW RESOURCE GROUPS ALL — the cluster's live truth (note the classifiers column: that's the pinning rule)."],
    vs:{with:"Engine-level resource isolation: BI can't starve MV refresh, refresh can't starve BI.", without:"Shared compute — one heavy dashboard query degrades ingestion and every other dashboard."},
    sql:"-- THE ISOLATION: compute partitioned by who is asking. A CLASSIFIER\n-- pins every superset_demo login to this group (cpu_weight 80,\n-- concurrency limit 10); background MV refreshes run in their own group\n-- (default_mv_wg) — neither can starve the other.\n-- Snapshot bridge: resource_group_snapshot (SR 4.1.7 has no\n-- information_schema table for resource groups)\nCREATE RESOURCE GROUP rg_superset_demo\nTO (user='superset_demo') WITH (cpu_weight=80);\n\n-- THE READS: the chart (the snapshot bridge) and the live table, verbatim:\nSELECT group_name, cpu_weight, mem_limit, updated_at\nFROM sr_local_db.resource_group_snapshot ORDER BY group_name\n\nSHOW RESOURCE GROUPS ALL",
+   poll:30},
+  {id:"dbt-integration", dbu0:true, dbtBuilt:true, cat:"Data Modeling", title:"dbt integration — the models own the DDL",
+   superset:null,
+   doc:"https://github.com/StarRocks/dbt-starrocks",
+   sub:"22 dbt models — tables, views and MVs — declared in one DAG, built straight into StarRocks",
+   blurb:[
+     "Everything on the pages around this one started life as a dbt model: dbt-starrocks compiles plain SQL files with {{ config(...) }} blocks into StarRocks DDL — AGGREGATE KEY and UNIQUE KEY tables, views, and asynchronous MVs with schedules — and ships them in one `dbt build`. The DAG is the documentation: this page reads the project's own manifest.json (22 models: 8 tables, 7 views, 7 materialized views) and joins it with the live database, so you can see that what dbt DECLARES and what StarRocks RUNS are the same objects, row counts included.",
+     "Two things make this integration more than a formality. First, dbt owns the DDL: since the wallet tables moved into dbt_starrocks/models, the engine-specific table models (their keys, their aggregate columns) are versioned, diffable SQL — the setup job's dbt step rebuilds them idempotently. Second, the DAG is queryable: each node below is clickable in spirit — its dependencies are the edges, its materialization is the color, and its row count is live from the engine."],
    poll:30},
   {id:"python-udfs", dbu0:true, fresh:"near", cat:"AI Integration", title:"Python UDFs — user code (and AI) inside the engine",
    superset:null,
@@ -735,6 +751,7 @@ function route(){
   hCat.hidden = !f.cat;
   if (f.cat){ hCat.textContent = f.cat; hCat.dataset.cat = f.cat; }
   document.getElementById("h-dbu").hidden = !f.dbu0;
+  document.getElementById("h-dbt").hidden = !f.dbtBuilt;
   const hFresh = document.getElementById("h-fresh");
   hFresh.hidden = !f.fresh;
   if (f.fresh){
@@ -1743,6 +1760,53 @@ RENDERERS["approximate-distincts"] = function(gen){
           fill: C.muted, fontSize: 10}},
       ]}],
     });
+  });
+};
+
+RENDERERS["dbt-integration"] = function(gen){
+  stage.innerHTML = "";
+  blurbCard(stage, FE("dbt-integration").blurb, FE("dbt-integration").vs);
+  const div = chartCard(stage, "The DAG — 22 models, colored by materialization");
+  const tbl = el("div"); stage.appendChild(tbl);
+  get("/api/dbt/models").then(p => {
+    if (gen !== routeGen) return;
+    if (chartError(div, p)) return;
+    const models = p.models || [];
+    // the lineage modal gets the REAL DAG once the payload lands: one node
+    // per model (ids = model names, so the modal's DDL lookup finds each
+    // model's own SQL file), edges from the manifest's depends_on
+    LINEAGE["dbt-integration"] = {
+      nodes: models.map(m => ({id: m.name, label: m.name, type: "T",
+        sub: m.materialized + (m.rows != null ? " — " + m.rows + " rows" : ""),
+        ly: 0})),
+      edges: models.flatMap(m => m.deps.map(d => [d, m.name])),
+      surfaces: {"The DAG — 22 models, colored by materialization":
+        "wallet_transactions_direct_kafka"},
+      readMatch: {"The DAG — 22 models, colored by materialization":
+        ["wallet_transactions_direct_kafka"]},
+    };
+    const MAT_COLOR = {table: C.amber, view: C.teal, materialized_view: C.purple};
+    const nodes = models.map(m => ({name: m.name,
+      itemStyle: {color: MAT_COLOR[m.materialized] || C.dim},
+      symbolSize: 26 + Math.min(30, m.deps.length * 8),
+      label: {show: true, color: C.text, fontSize: 10}}));
+    const links = [];
+    models.forEach(m => m.deps.forEach(d => links.push({source: d, target: m.name,
+      lineStyle: {color: "rgba(255,255,255,.14)"}})));
+    mount(div, {
+      tooltip: {trigger: "item", formatter: q => q.dataType === "node"
+        ? q.name + " — " + q.data.mat + "<br>" + q.data.sr : ""},
+      series: [{type: "graph", layout: "force", roam: true,
+        force: {repulsion: 240, edgeLength: 70, gravity: 0.08},
+        draggable: true, top: 8, bottom: 8,
+        nodes: nodes.map((n, i) => ({...n,
+          mat: models[i].materialized,
+          sr: models[i].sr_kind || "not built (RW-dependent?)"})),
+        links}]});
+    tableCard(tbl, "Every model, live — dbt declares, StarRocks runs", {
+      columns: ["model", "dbt materialization", "in StarRocks", "rows"],
+      rows: models.map(m => [m.name, m.materialized,
+        m.sr_kind || "not built (RW-dependent?)", m.rows])}, 30);
   });
 };
 
@@ -3268,6 +3332,23 @@ const merge = (...parts) => ({
 });
 
 const LINEAGE = {
+  // the DAG page's lineage: the build path itself — model files -> dbt
+  // build -> the SR objects every other page reads
+  "dbt-integration": {
+    nodes: [
+      {id:"dbt_models", label:"dbt_starrocks/models/*.sql", type:"Z",
+       sub:"22 plain SQL files — AGGREGATE/UNIQUE keys + MV schedules declared as {{ config(...) }}", ly:0},
+      {id:"dbt_build", label:"dbt build (starrocks_unified_dbt_assets)", type:"L",
+       sub:"the Dagster step: dbt-starrocks compiles the DAG and ships the DDL to StarRocks, idempotently", ly:1},
+      {id:"dbt_sr_objects", label:"8 tables · 7 views · 7 MVs", type:"T",
+       sub:"the objects the engine runs — the table above lists each one, live", ly:2},
+    ],
+    edges: [["dbt_models","dbt_build"], ["dbt_build","dbt_sr_objects"]],
+    surfaces: {"The DAG — 22 models, colored by materialization":"dbt_sr_objects"},
+    readMatch: {"The DAG — 22 models, colored by materialization":
+      ["dbt_sr_objects"]},
+  },
+
   "ingest-aggregates": { ...merge(_FB), nodes: merge(_FB).nodes.concat([
       {id:"funnel_viewers_agg_load", label:"funnel_viewers_agg_load", type:"L", sub:"Routine Load over page_views — aggregates maintained AT INGEST", ly:1},
       {id:"funnel_carters_agg_load", label:"funnel_carters_agg_load", type:"L", sub:"Routine Load over cart_events", ly:1},
@@ -3949,6 +4030,17 @@ liveSource.onmessage = e => {
   try { window.dispatchEvent(new CustomEvent("live-snapshot", {detail: JSON.parse(e.data)})); }
   catch { /* a malformed frame is dropped; the next one supersedes it */ }
 };
+
+// docs/superset links: Zen renders target=_blank anchors as a floating
+// pad over the tour (user catch 2026-12-27) — force a plain new tab
+for (const a of document.querySelectorAll("#head a.superset")) {
+  a.addEventListener("click", e => {
+    if (a.href && !a.hidden) {
+      e.preventDefault();
+      window.open(a.href, "_blank", "noopener");
+    }
+  });
+}
 
 /* --------------------------------------------------------------- boot */
 

@@ -75,7 +75,10 @@ const RiskTab = () => {
     const [error, setError] = useState(false);
     const [lastFetch, setLastFetch] = useState(null);
     const [flaggedOnly, setFlaggedOnly] = useState(false);
-    const [source, setSource] = useState('rw');
+    // SR first and default — its verdicts exist even with RisingWave down
+    // (the SUBMIT TASK adjudications live in StarRocks), so the tab that
+    // always works should greet the user (user catch 2026-12-27)
+    const [source, setSource] = useState('sr');
     const meta = SOURCE_META[source];
 
     const fetchRisk = () => {
@@ -116,8 +119,8 @@ const RiskTab = () => {
                     {/* The engine toggle: same adapter contract, two schedulers */}
                     <div style={{ display: 'flex', marginLeft: 'auto', gap: 0, border: '1px solid rgba(255,255,255,0.12)', borderRadius: 999, overflow: 'hidden' }}>
                         {[
-                            { id: 'rw', text: '⚡ RisingWave — streaming' },
-                            { id: 'sr', text: '🪨 StarRocks — task' },
+                            { id: 'sr', logo: '/logos/starrocks.svg', text: '— task' },
+                            { id: 'rw', logo: '/logos/risingwave.svg', text: '— streaming' },
                         ].map((t) => (
                             <button key={t.id} onClick={() => setSource(t.id)}
                                 style={{
@@ -126,6 +129,9 @@ const RiskTab = () => {
                                     background: source === t.id ? (t.id === 'rw' ? 'rgba(167,139,250,0.25)' : 'rgba(0,204,150,0.22)') : 'transparent',
                                     color: source === t.id ? (t.id === 'rw' ? '#a78bfa' : '#00cc96') : 'rgba(255,255,255,0.45)',
                                 }}>
+                                {t.logo && <img src={t.logo} alt=""
+                                    style={{ height: 13, marginRight: 6,
+                                        verticalAlign: '-2px' }} />}
                                 {t.text}
                             </button>
                         ))}

@@ -47,6 +47,7 @@ from dagster import AssetExecutionContext, MetadataValue, asset
 from sqlalchemy import create_engine, text
 
 from .sql_loader import load_sql
+from .wallet_direct_kafka_setup import _create_routine_load_with_retry
 
 SCHEMA = "sr_local_db"
 TABLE = "funnel_daily_totals_agg"
@@ -115,10 +116,10 @@ def _ensure_routine_load(connection, context, job_name: str, create_sql: str) ->
     ).fetchone()
 
     if existing is None:
-        connection.execute(text(create_sql))
+        _create_routine_load_with_retry(connection, context, create_sql, job_name)
         context.log.info("Created/recreated Routine Load job %s.%s", SCHEMA, job_name)
     elif existing[0] in INACTIVE_ROUTINE_LOAD_STATES:
-        connection.execute(text(create_sql))
+        _create_routine_load_with_retry(connection, context, create_sql, job_name)
         context.log.info("Created/recreated Routine Load job %s.%s", SCHEMA, job_name)
     elif existing[0] == "PAUSED":
         # StarRocks pauses a Routine Load on ANY single consumer error (e.g.
