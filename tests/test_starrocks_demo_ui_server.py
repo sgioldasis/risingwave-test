@@ -88,6 +88,63 @@ def set_failure(fake_sr, pattern, exc):
     fake_sr.results[pattern] = exc
 
 
+# ------------------------------------------------------------------ live hero
+
+
+class TestFunnelStages:
+    def test_stages_builds_totals_from_the_direct_summary(self, fake_sr):
+        set_result(fake_sr, "SUM(viewers)", ["v", "c", "p"],
+                   [(1200, 300, 90)])
+        set_result(fake_sr, "INTERVAL 1 HOUR", ["window_start", "events"],
+                   [["2026-12-27 09:00:00", 12], ["2026-12-27 09:01:00", 8]])
+        payload = server._build_funnel_stages()
+        assert payload["rows"] == [[1200, 300, 90]]
+        assert payload["columns"] == ["viewers", "carters", "purchasers"]
+        assert payload["meta"]["series"] == [["2026-12-27 09:00:00", 12],
+                                             ["2026-12-27 09:01:00", 8]]
+
+    def test_stages_sql_touches_only_the_direct_summary(self):
+        import inspect
+        sql = inspect.getsource(server)
+        assert "sr_local_db.funnel_summary_direct" in sql
+        # the hero's counts are the raw (non-aggregate) summary, not a served MV
+        assert "dashboard_funnel_serving" not in sql.split("_STAGES_SQL")[1].split(")")[0]
+
+    def test_stream_snapshot_survives_sr_failure(self, fake_sr, monkeypatch):
+        set_failure(fake_sr, "SUM(viewers)", RuntimeError("2003 (HY000)"))
+        monkeypatch.setattr(server, "_STREAM_SNAP_AT", 0.0, raising=False)
+        server._STREAM_SNAPSHOT.clear()
+        snap = server._stream_snapshot()
+        assert "error" in snap and snap["funnel" if False else "ts"] == snap["ts"]
+        assert "funnel" not in snap
+
+    def test_stream_snapshot_caches_within_two_seconds(self, fake_sr, monkeypatch):
+        set_result(fake_sr, "SUM(viewers)", ["v", "c", "p"], [(1, 2, 3)])
+        set_result(fake_sr, "INTERVAL 1 HOUR", ["window_start", "events"], [])
+        monkeypatch.setattr(server, "_STREAM_SNAP_AT", 0.0, raising=False)
+        server._STREAM_SNAPSHOT.clear()
+        before = len(fake_sr.calls)
+        server._stream_snapshot()
+        mid = len(fake_sr.calls)
+        server._stream_snapshot()
+        assert len(fake_sr.calls) == mid  # cached: no new queries
+        assert mid > before
+
+
+class TestStreamRoute:
+    def test_sse_handler_and_route_exist(self):
+        assert hasattr(server.DemoUIHandler, "_serve_stream")
+        import inspect
+        src = inspect.getsource(server.DemoUIHandler.do_GET)
+        assert '"/api/stream"' in src
+
+    def test_three_js_is_served_from_the_vendored_module(self):
+        import inspect
+        src = inspect.getsource(server.DemoUIHandler.do_GET)
+        assert "/js/three.module.js" in src
+        assert (server.JS_DIR / "three.module.js").exists()
+
+
 # ------------------------------------------------------------------ SQL shapes
 
 

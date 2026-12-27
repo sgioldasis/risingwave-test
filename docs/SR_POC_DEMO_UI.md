@@ -15,6 +15,22 @@ around); each feature's header links its 📖 StarRocks docs page. Pages do not
 auto-refresh — data updates on navigation or via the ↻ button, which forces a
 refetch (the header shows whether a payload came from the server's TTL cache).
 
+## The overview hero (live)
+
+The overview opens with a three.js particle funnel: events pour through a tube
+whose radii narrow by the real conversion (page → cart → purchase), stage rings
+pulse when rows land, and the chips carry the actual counts with conversion
+percentages — straight from `sr_local_db.funnel_summary_direct`. Drag to orbit,
+scroll to zoom; `prefers-reduced-motion` renders one static frame.
+
+The data arrives over **SSE** (`/api/stream`): one server thread snapshots the
+stage totals at most every 2s (never per tab — no listeners means no queries)
+and every open tab gets the same frame; the header's **LIVE** dot shows the
+stream state (green = connected, gray = falling back to polling). The stream
+feeds only the hero — the feature pages keep their no-auto-refresh behaviour
+(2026-12-20) and their ↻ buttons. While StarRocks is down the stream pushes
+honest error frames and the hero keeps its last numbers.
+
 ## The tour
 
 | # | Page | What it teaches | Source dashboard |

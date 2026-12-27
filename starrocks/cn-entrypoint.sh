@@ -125,6 +125,20 @@ python_envs = /opt/pyenv
 EOF
 done
 
+# Load-process memory headroom (demo addition 2026-12-27): the rewrite-join
+# page's dim_users model inserts 100M generated rows in ONE statement, and on
+# the 12GB VM the default load budget (30% of mem_limit, soft ~3.2GB) killed
+# the load in ~5s ("memory limit exceeded ... load_process_max_memory_hard_
+# limit_ratio"). 45% widens the soft limit so flush keeps up with the burst.
+# Runtime ADMIN SET/HTTP update_config don't exist on the 4.2.1 CN, so this
+# is the only lever — restart the CN to apply.
+for _conf in /opt/starrocks/cn/conf/be.conf /opt/starrocks/cn/conf/cn.conf; do
+  grep -q 'load_process_max_memory_limit_percent' "$_conf" || cat >> "$_conf" <<'EOF'
+
+load_process_max_memory_limit_percent = 45
+EOF
+done
+
 # --- Arrow Flight SQL (spike 2026-11-10, mirrors fe-entrypoint.sh): the FE
 # proxies DoGet result batches to the CN's own Flight service. Without this
 # port the proxy fails with "port out of range:-1". Only reachable inside the

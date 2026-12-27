@@ -27,6 +27,7 @@ import base64
 import json
 import math
 import os
+import queue
 import random
 import socket
 import subprocess
@@ -1341,12 +1342,90 @@ ACTIONS = {
     "uc-append": _action_uc_append,
 }
 
+# ------------------------------------------------------------- live stream
+
+_STAGES_SQL = (
+    "SELECT COALESCE(SUM(viewers), 0), COALESCE(SUM(carters), 0), "
+    "COALESCE(SUM(purchasers), 0) FROM sr_local_db.funnel_summary_direct")
+_SERIES_SQL = (
+    "SELECT window_start, viewers + carters + purchasers AS events "
+    "FROM sr_local_db.funnel_summary_direct "
+    "WHERE window_start >= DATE_SUB(NOW(), INTERVAL 1 HOUR) "
+    "ORDER BY window_start")
+
+
+def _build_funnel_stages():
+    """The overview hero's data: the three funnel stage counts straight from
+    the direct (raw) summary, plus the last hour of combined events so the
+    hero can pulse when new rows land. One endpoint, two cheap aggregates."""
+    totals = _query(_STAGES_SQL)
+    series = _query(_SERIES_SQL)
+    row = totals["rows"][0] if totals["rows"] else (0, 0, 0)
+    return {"columns": ["viewers", "carters", "purchasers"],
+            "rows": [list(row)],
+            "meta": {"series_columns": series["columns"],
+                     "series": series["rows"],
+                     "took_ms": totals["took_ms"]}}
+
+
+_STREAM_LOCK = threading.Lock()
+_STREAM_CLIENTS: set = set()      # one queue.Queue per open EventSource
+_STREAM_SNAPSHOT: dict = {}
+_STREAM_SNAP_AT = 0.0
+
+
+def _stream_snapshot():
+    """Build the SSE payload at most every 2s no matter how many clients
+    listen; an SR failure becomes a small error frame, never a 500 — the
+    client keeps its last good numbers."""
+    global _STREAM_SNAPSHOT, _STREAM_SNAP_AT
+    now = time.monotonic()
+    with _STREAM_LOCK:
+        if now - _STREAM_SNAP_AT < 2.0:
+            return _STREAM_SNAPSHOT
+    try:
+        totals = _query(_STAGES_SQL)
+        series = _query(_SERIES_SQL)
+        v, c, p = (totals["rows"][0] if totals["rows"] else (0, 0, 0))
+        snap = {"ts": int(time.time()),
+                "funnel": {"viewers": v, "carters": c, "purchasers": p},
+                "series": series["rows"]}
+    except Exception as exc:
+        snap = {"ts": int(time.time()), "error": str(exc).split(". ")[0][:120]}
+    with _STREAM_LOCK:
+        _STREAM_SNAPSHOT, _STREAM_SNAP_AT = snap, now
+    return snap
+
+
+def _stream_poller():
+    """One query cadence for everyone: while at least one client listens,
+    snapshot every 2s and fan out; when nobody listens, do nothing."""
+    while True:
+        time.sleep(2.0)
+        with _STREAM_LOCK:
+            clients = list(_STREAM_CLIENTS)
+        if not clients:
+            continue
+        body = json.dumps(_stream_snapshot()).encode()
+        for q in clients:
+            try:
+                q.put_nowait(body)
+            except queue.Full:
+                pass  # a slow tab drops the tick; the next one supersedes it
+
+
+def _start_stream_poller():
+    threading.Thread(target=_stream_poller, daemon=True,
+                     name="demo-ui-sse-poller").start()
+
+
 ENDPOINTS = {
     "health": (15, _build_health),
     "overview": (15, _build_overview),
     "ai/verdicts": (10, _build_ai_verdicts),
     "benchmark/overview": (600, _build_benchmark_overview),
     "lake-write/state": (10, _build_lake_write_state),
+    "funnel/stages": (5, _build_funnel_stages),
     "funnel/serving": (60, _build_funnel_serving),
     "funnel/cached-vs-live": (60, _build_cached_vs_live),
     "funnel/agg-vs-direct": (30, _build_agg_vs_direct),
@@ -1389,6 +1468,34 @@ class DemoUIHandler(BaseHTTPRequestHandler):
         self._send(code, "application/json",
                    json.dumps(payload).encode())
 
+    def _serve_stream(self):
+        """Server-sent events for the live hero: one thread per open tab,
+        snapshots fanned out by the shared poller, a comment ping every 15s
+        so nothing in the loopback path closes an idle stream."""
+        q = queue.Queue(maxsize=8)
+        with _STREAM_LOCK:
+            _STREAM_CLIENTS.add(q)
+        try:
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Connection", "keep-alive")
+            self.end_headers()
+            self.wfile.write(b"retry: 3000\n\n")
+            self.wfile.flush()
+            while True:
+                try:
+                    body = q.get(timeout=15)
+                except queue.Empty:
+                    body = b": ping"
+                self.wfile.write(b"data: " + body + b"\n\n")
+                self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            pass  # the tab closed; the poller simply forgets this queue
+        finally:
+            with _STREAM_LOCK:
+                _STREAM_CLIENTS.discard(q)
+
     def do_GET(self):  # noqa: N802 — BaseHTTPRequestHandler API
         path = self.path.split("?", 1)[0]
         if path == "/":
@@ -1416,6 +1523,12 @@ class DemoUIHandler(BaseHTTPRequestHandler):
             # vendored highlight.js — colors the Example SQL blocks
             return self._send(200, "application/javascript",
                               (JS_DIR / "highlight.min.js").read_bytes())
+        elif path == "/js/three.module.js":
+            # the same vendored three.js module build the 3D reverse-ETL page
+            # uses — the overview hero's particle funnel, offline-capable like
+            # every other vendored asset here
+            return self._send(200, "application/javascript",
+                              (JS_DIR / "three.module.js").read_bytes())
         elif path == "/js/echarts.min.js":
             self._send(200, "application/javascript",
                        (JS_DIR / "echarts.min.js").read_bytes())
@@ -1427,6 +1540,8 @@ class DemoUIHandler(BaseHTTPRequestHandler):
                               (JS_DIR / "europe_demo.json").read_bytes())
         elif path == "/favicon.ico":
             self._send(200, "image/svg+xml", FAVICON.encode())
+        elif path == "/api/stream":
+            return self._serve_stream()
         elif path.startswith("/api/"):
             name = path[len("/api/"):]
             entry = ENDPOINTS.get(name)
@@ -1503,6 +1618,7 @@ def main():
     except OSError:
         server = ThreadingHTTPServer(("127.0.0.1", PORT_SERVE), DemoUIHandler)
     server.daemon_threads = True
+    _start_stream_poller()
     print(f"StarRocks demo UI: http://localhost:{PORT_SERVE} "
           f"(SR {HOST}:{PORT})", flush=True)
     try:

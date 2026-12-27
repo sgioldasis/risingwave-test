@@ -184,6 +184,20 @@ button.act .cap{display:block;font-size:11px;color:var(--muted);font-weight:400}
 .sql span.topicval .hljs-string, .sql .hljs-string .topicval {color:#ff6b6b}
 .sql .rwsql {display:block;background:rgba(139,92,246,.08);
   box-shadow:inset 3px 0 0 #a78bfa;padding-left:8px;margin-left:-8px}
+.hero{position:relative;height:290px;margin:4px 0 10px;
+  background:rgba(31,30,29,.55);border:1px solid #444441;border-radius:12px;overflow:hidden}
+.hero canvas{position:absolute;inset:0;display:block}
+.hero-chips{position:absolute;left:12px;top:10px;display:flex;gap:8px;flex-wrap:wrap;pointer-events:none}
+.hero-chip{background:rgba(31,30,29,.88);border:1px solid #444441;border-radius:8px;
+  padding:5px 10px;font:600 11px/1.35 ui-monospace,monospace;color:#f1efe8}
+.hero-chip small{display:block;font-weight:500;color:#8b8a85;font-size:10px}
+.hero-cap{position:absolute;right:12px;bottom:8px;font:500 10px/1.4 ui-monospace,monospace;
+  color:#8b8a85;pointer-events:none}
+.live{display:inline-flex;align-items:center;gap:5px;font:700 10px/1 ui-monospace,monospace;
+  color:#f1efe8;border:1px solid #444441;border-radius:999px;padding:5px 9px;margin-right:6px}
+.live i{width:7px;height:7px;border-radius:50%;background:#8b8a85}
+.live.ok i{background:#5fd39a;animation:pulse 1.6s infinite}
+@keyframes pulse{0%,100%{opacity:1}50%{opacity:.35}}
 </style>
 </head>
 <body>
@@ -194,6 +208,7 @@ button.act .cap{display:block;font-size:11px;color:var(--muted);font-weight:400}
   <div class="title"><h1 id="h-title">StarRocks demo</h1><div class="sub" id="h-sub"></div></div>
   <a class="superset" id="h-docs" target="_blank" rel="noopener" hidden>📖 StarRocks docs ↗</a>
   <a class="superset" id="h-superset" target="_blank" href="http://localhost:3002">Open in Superset ↗</a>
+  <span class="live" id="h-live" hidden title="live stream from /api/stream"><i></i>LIVE</span>
   <button class="refresh" id="h-refresh">↻ refresh</button>
 </div>
 <div id="stage"></div>
@@ -989,6 +1004,11 @@ RENDERERS[""] = function(gen){
   ]);
   const grid = el("div", "grid"); stage.appendChild(grid);
   const kpiRow = el("div"); stage.insertBefore(kpiRow, grid);
+  // the 3D funnel hero (the three.js module below mounts itself into this
+  // container; counts come from /api/stream, the stages endpoint on fallback)
+  const hero = el("div", "hero");
+  hero.id = "funnel-hero";
+  stage.insertBefore(hero, kpiRow);
 
   const feats = FEATURE_ORDER.slice(1);
   feats.forEach((f, i) => {
@@ -3452,9 +3472,187 @@ function cardHeader(card, title){
   card.appendChild(h);
 }
 
+/* ------------------------------------------------- live stream (SSE) */
+
+// Feeds ONLY the overview hero: the feature pages keep the no-auto-refresh
+// behaviour (2026-12-20) — the stream just hands snapshots to whoever asks.
+const liveDot = document.getElementById("h-live");
+const liveSource = new EventSource("/api/stream");
+liveSource.onopen = () => { liveDot.hidden = false; liveDot.className = "live ok"; };
+liveSource.onerror = () => { liveDot.hidden = false; liveDot.className = "live bad"; };
+liveSource.onmessage = e => {
+  try { window.dispatchEvent(new CustomEvent("live-snapshot", {detail: JSON.parse(e.data)})); }
+  catch { /* a malformed frame is dropped; the next one supersedes it */ }
+};
+
 /* --------------------------------------------------------------- boot */
 
 route();
 </script>
+<script type="module">
+// The overview hero: the e-commerce funnel as a physical tube. Particles
+// (events) flow from the wide page ring down through cart to purchase; the
+// tube narrows by the real conversion and the rings pulse when rows land.
+// Counts are real - funnel_summary_direct via /api/stream, /api/funnel/stages
+// on fallback. Mounts only while #funnel-hero exists (the overview route).
+import * as THREE from "/js/three.module.js";
+
+const REDUCED = matchMedia("(prefers-reduced-motion: reduce)").matches;
+const AMBER = 0xef9f27, TEAL = 0x7fb5a8, PURPLE = 0xa78bfa, PALE = 0xf1efe8;
+const H = 1.15, GAP = 0.06;
+let mounted = null;
+
+function mount(container){
+  const renderer = new THREE.WebGLRenderer({antialias: true, alpha: true});
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+  renderer.setSize(container.clientWidth, container.clientHeight);
+  renderer.setClearColor(0x000000, 0);
+  container.appendChild(renderer.domElement);
+  const scene = new THREE.Scene();
+  const camera = new THREE.PerspectiveCamera(42, container.clientWidth / container.clientHeight, 0.1, 60);
+  scene.add(new THREE.AmbientLight(PALE, 0.75));
+  const key = new THREE.PointLight(AMBER, 1.5);
+  key.position.set(2.5, 3.5, 3); scene.add(key);
+
+  // orbit: drag yaws/pitches, wheel zooms - same feel as the 3D reverse-ETL page
+  let yaw = 0.65, pitch = 0.16, dist = 7.1, drag = false, px = 0, py = 0;
+  const dom = renderer.domElement;
+  dom.style.cursor = "grab";
+  dom.addEventListener("pointerdown", e => { drag = true; px = e.clientX; py = e.clientY; dom.style.cursor = "grabbing"; dom.setPointerCapture(e.pointerId); });
+  dom.addEventListener("pointermove", e => { if (!drag) return;
+    yaw += (e.clientX - px) * 0.006; pitch = Math.max(-0.5, Math.min(1.0, pitch + (e.clientY - py) * 0.004));
+    px = e.clientX; py = e.clientY; });
+  const stop = () => { drag = false; dom.style.cursor = "grab"; };
+  dom.addEventListener("pointerup", stop); dom.addEventListener("pointercancel", stop);
+  dom.addEventListener("wheel", e => { e.preventDefault();
+    dist = Math.max(3.6, Math.min(12, dist + e.deltaY * 0.004)); }, {passive: false});
+
+  // the funnel: three open-ended tube sections, radii driven by real counts
+  let radii = [1.5, 1.5, 1.5, 1.5];
+  const tubes = [], rings = [];
+  const tubeMat = () => new THREE.MeshBasicMaterial({color: AMBER, transparent: true,
+    opacity: 0.06, side: THREE.DoubleSide, depthWrite: false});
+  for (let i = 0; i < 3; i++){
+    const mesh = new THREE.Mesh(new THREE.CylinderGeometry(1, 1, H, 72, 1, true), tubeMat());
+    mesh.position.y = (1 - i) * (H + GAP) - H / 2;
+    scene.add(mesh); tubes.push(mesh);
+    const ring = new THREE.Mesh(new THREE.TorusGeometry(1, 0.018, 10, 96),
+      new THREE.MeshBasicMaterial({color: [TEAL, PURPLE, AMBER][i], transparent: true, opacity: 0.85}));
+    ring.rotation.x = Math.PI / 2;
+    ring.position.y = mesh.position.y + H / 2 + 0.01;
+    scene.add(ring); rings.push(ring);
+  }
+  const pulse = [0, 0, 0];
+
+  // particles: spawn on the top ring, descend to the ring their stage share says
+  const N = 900;
+  const pos = new Float32Array(N * 3), col = new Float32Array(N * 3);
+  const P = Array.from({length: N}, () => ({a: Math.random() * Math.PI * 2, y: 2 * H * Math.random(),
+    s: 0.16 + Math.random() * 0.22, d: 0, r: 1.5}));
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute("position", new THREE.BufferAttribute(pos, 3));
+  geo.setAttribute("color", new THREE.BufferAttribute(col, 3));
+  const points = new THREE.Points(geo, new THREE.PointsMaterial({
+    size: 0.045, vertexColors: true, transparent: true, opacity: 0.9, depthWrite: false}));
+  scene.add(points);
+
+  // chips (real numbers, HTML overlay) + caption
+  const chips = document.createElement("div");
+  chips.className = "hero-chips";
+  chips.innerHTML = '<span class="hero-chip">-<small>page</small></span>' +
+    '<span class="hero-chip">-<small>cart</small></span>' +
+    '<span class="hero-chip">-<small>purchase</small></span>';
+  container.appendChild(chips);
+  const cap = document.createElement("div");
+  cap.className = "hero-cap";
+  cap.textContent = "funnel_summary_direct · drag to orbit · scroll to zoom";
+  container.appendChild(cap);
+
+  let counts = null, lastSig = "";
+  const fmt = n => Number(n).toLocaleString("en-US");
+  function applyCounts(f){
+    if (!f) return;
+    counts = f;
+    const conv1 = f.viewers > 0 ? f.carters / f.viewers : 0;
+    const conv2 = f.viewers > 0 ? f.purchasers / f.viewers : 0;
+    radii = [1.5,
+             Math.max(0.8, 1.5 * Math.pow(Math.max(conv1, 0.02), 0.32)),
+             Math.max(0.45, 1.5 * Math.pow(Math.max(conv2, 0.02), 0.32)), 0.45];
+    tubes.forEach((t, i) => { t.geometry.dispose();
+      t.geometry = new THREE.CylinderGeometry(radii[i], radii[i + 1], H, 72, 1, true); });
+    rings.forEach((r, i) => { r.geometry.dispose();
+      r.geometry = new THREE.TorusGeometry(radii[i], 0.018, 10, 96); });
+    P.forEach(p => { p.d = Math.random() < conv2 ? 2 : (Math.random() < conv1 / Math.max(conv2, 1e-9) ? 1 : 0); });
+    const sig = [f.viewers, f.carters, f.purchasers].join();
+    if (sig !== lastSig){ lastSig = sig;
+      pulse[0] = 1; if (f.carters > 0) pulse[1] = 1; if (f.purchasers > 0) pulse[2] = 1; }
+    const [a, b, c2] = chips.children;
+    a.firstChild.textContent = fmt(f.viewers);
+    b.firstChild.textContent = fmt(f.carters) + " · " + (conv1 * 100).toFixed(1) + "%";
+    c2.firstChild.textContent = fmt(f.purchasers) + " · " + (conv2 * 100).toFixed(1) + "%";
+  }
+  fetch("/api/funnel/stages").then(r => r.json()).then(p => {
+    if (!p.error && p.rows && p.rows[0]) applyCounts({viewers: p.rows[0][0], carters: p.rows[0][1], purchasers: p.rows[0][2]});
+  }).catch(() => {});
+  window.addEventListener("live-snapshot", e => { if (e.detail && e.detail.funnel) applyCounts(e.detail.funnel); });
+
+  const ringY = i => (1 - i) * (H + GAP) - H / 2 + H / 2 + 0.01;
+  const clock = new THREE.Clock();
+  let raf = 0;
+  function frame(){
+    if (!document.body.contains(container)){ disposeAll(); return; }
+    const dt = Math.min(clock.getDelta(), 0.05), t = clock.elapsedTime;
+    for (let i = 0; i < N; i++){
+      const p = P[i];
+      p.y -= p.s * dt; p.a += dt * 0.9;
+      const bottom = ringY(p.d) - 0.02;
+      if (p.y <= bottom){
+        pulse[p.d] = Math.min(1, pulse[p.d] + 0.5);
+        p.y = 1.75 * H; p.a = Math.random() * Math.PI * 2;
+        p.s = 0.16 + Math.random() * 0.22;
+      }
+      // radius: interpolate the tube profile from spawn radius to dest radius
+      const top = 1.75 * H, u = 1 - Math.max(0, Math.min(1, (p.y - bottom) / (top - bottom)));
+      const seg = Math.min(2, Math.floor(u * 3)), local = u * 3 - seg;
+      p.r = radii[seg] + (radii[seg + 1] - radii[seg]) * local;
+      const j = i * 3;
+      pos[j] = Math.cos(p.a) * p.r; pos[j + 1] = p.y; pos[j + 2] = Math.sin(p.a) * p.r;
+      const bright = p.d === 2 ? 1 : (p.d === 1 ? 0.8 : 0.55);
+      col[j] = bright; col[j + 1] = bright * 0.62; col[j + 2] = bright * 0.15;
+    }
+    geo.attributes.position.needsUpdate = true;
+    geo.attributes.color.needsUpdate = true;
+    rings.forEach((r, i) => { pulse[i] = Math.max(0, pulse[i] - dt * 1.6);
+      const s = 1 + pulse[i] * 0.25; r.scale.setScalar(s);
+      r.material.opacity = 0.5 + 0.5 * pulse[i] + 0.12 * Math.sin(t * 2 + i); });
+    camera.position.set(Math.cos(yaw) * Math.cos(pitch) * dist,
+      Math.sin(pitch) * dist + 0.4, Math.sin(yaw) * Math.cos(pitch) * dist);
+    camera.lookAt(0, 0.3, 0);
+    renderer.render(scene, camera);
+    if (!REDUCED) raf = requestAnimationFrame(frame);
+  }
+  function disposeAll(){
+    if (raf) cancelAnimationFrame(raf);
+    renderer.dispose(); geo.dispose();
+    tubes.forEach(t => t.geometry.dispose()); rings.forEach(r => r.geometry.dispose());
+    mounted = null;
+  }
+  renderer.render(scene, camera);
+  if (!REDUCED) raf = requestAnimationFrame(frame);
+  mounted = {disposeAll};
+}
+
+function unmount(){ if (mounted) mounted.disposeAll(); }
+
+const ensure = () => {
+  const c = document.getElementById("funnel-hero");
+  if (c && !mounted) mount(c);
+  else if (!c && mounted) unmount();
+};
+// the overview usually renders BEFORE this module runs — check now, then watch
+ensure();
+new MutationObserver(ensure).observe(document.getElementById("stage"), {childList: true});
+</script>
 </body>
 </html>
+

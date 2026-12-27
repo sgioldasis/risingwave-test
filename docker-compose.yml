@@ -1408,7 +1408,11 @@ services:
     deploy:
       resources:
         limits:
-          memory: 5G
+          # 2026-12-27: the 100M-row dim_users generate (single INSERT..SELECT,
+          # the rewrite-join page's cost story) needs ~4.6GB of pipeline memory
+          # — a 5G cgroup capped the process limit below it ("Memory of process
+          # exceed limit ... Used: 4611874280, Limit: 4348654387")
+          memory: 7G
         reservations:
           memory: 3G
     networks:
