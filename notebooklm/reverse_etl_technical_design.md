@@ -1597,3 +1597,27 @@ boot recreates the database without touching volume-preserving starts.
   The meta-lesson: when two numbers on one screen can be read as agreeing, they must agree —
   by construction where possible, by a true caption always, because a caption that explains
   the wrong relationship costs a round of trust.
+- The badge round (2026-12-27) turned the demo UI into a categorized, value-tagged shelf —
+  and its real lesson is that a UI debate about pixels was a debate about CLAIMS. The user
+  asked for category badges ('Cost Reduction', 'Performance', 'AI Integration') and got a
+  nine-category taxonomy where the interesting decisions were the EXCLUSIONS: the RisingWave
+  gate gets no badge (a divider is not a capability), cached-serving gets no freshness claim
+  (it is deliberately stale — that is its lesson), and the ASOF page's hourly score versions
+  earn nothing between Realtime and nothing. The 0-DBU badge started scoped to the four
+  features that touch Databricks data, then the user reframed it: 'all our reports read
+  Databricks tables (which costs DBUs) — if we introduce SR don't we avoid that?' — so the
+  badge widened to every feature (every SR-served report replaces a warehouse read), while
+  the tooltip keeps the mechanism for the four pages with a real lake interaction: UC's
+  Iceberg REST with vended credentials is control-plane + storage reads, never compute.
+  Freshness got the same honesty treatment — Realtime only where the path is streaming-fed,
+  Near-realtime for minute-cadence tasks and MVs, silence elsewhere. The header alignment
+  took six rounds and ended with the USER's structural sketch winning over every nudge:
+  two columns — the two-line title block (title, pills, sub under it) and a centered widget
+  column — plus a middle column that spaces the badge group from the docs button. Two CSS
+  traps cost real rounds: the `hidden` attribute loses to any explicit `display` (a pill and
+  a link each rendered through their own display rule after being hidden — the fix is one
+  `[hidden]{display:none}` per offending class), and `visibility:hidden` preserves layout
+  space, which is why an invisible 'Open in Superset' link was shoving the live buttons
+  around. And the economics question that started it — 'when we read Databricks through SR
+  do we burn DBUs?' — is answered by the catalog's own type: iceberg/rest, never JDBC-to-
+  warehouse; SHOW CREATE CATALOG is the ground truth, read it before theorizing about billing.
