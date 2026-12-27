@@ -1733,3 +1733,33 @@ boot recreates the database without touching volume-preserving starts.
   on the load's fast path. The round's meta-lesson: a question a demo audience asks twice is
   a missing feature in the page, and demo labels must name a thing by its role in the story,
   not its wire format.
+- The bridge round (2026-12-27) turned three days of "can anyone read pure Delta" archaeology
+  into demo page 15. The wall: UC's REST door is Iceberg-shaped, so a pure-Delta table
+  (columnMapping, identityColumns, catalogManaged) is invisible to SR — and SR's JDBC layer
+  whitelists databases, so DuckDB's own JDBC driver LOADS but every query dies "not support
+  yet": being on the classpath is not speaking the house dialect. The bridge is ONE host DuckDB
+  process wearing two hats — Delta Sharing client (the OSS client SR and Trino both lack) and
+  Postgres-wire server (duckflight) — with SR reaching it through the vendored pgjdbc, the exact
+  combination the RisingWave catalog already proves. The trick that skipped TLS: Docker
+  Desktop's host.docker.internal dials the host's LOOPBACK, which is exactly duckflight's
+  plaintext rule. Views over delta_share_read() re-execute per query, so SR always reads the
+  share's LATEST version; the share's own listing drives view creation (de_dev__<table> — a
+  name must carry its identity into every surface it appears in: SR catalogs, CloudBeaver
+  trees, lineage graphs), and typewidening tables skip only their own bind, staying readable
+  on their Iceberg face. The SR-hot twin went into the startup applier — a page-payload seed
+  is a fallback, not a lifecycle. And the wall held exactly where it should: Delta Sharing is
+  a READ protocol with no commit path, so the write side stays on UC; the bridge's value is
+  being the live read the write paths can never be.
+- The collision round (2026-12-27) was two memory hogs introduced by a scheduler. On a cold
+  start, dim_users' 100M-row insert and the rollup MV's sync refresh started 0.2s apart under
+  dbt's threads, and together they blew the CN's process limit (6.128 vs 6.088GB) — the only
+  failed model of 20, and a RACE, meaning a retry would have passed and hidden it. The tell
+  was the dbt.log timestamps: before calling a memory failure transient noise, read when each
+  node actually ran. The fix is a dbt resource-ordering edge — "-- depends_on:" exists for
+  exactly this — serializing the heavy backfill after the heavy load for ~25s of cold-start
+  cost. The same session's VPN gap added the network twin: the opensharing endpoint is NOT
+  VPN-immune the way the main Databricks endpoints are — a gap flips its egress to a
+  non-ACLed IP and share reads deny; when a share read fails, check the VPN state before
+  blaming the token. And the classified-error messages now carry the raw exception tail,
+  because a message that paraphrases the cause can paraphrase it wrong — the page said
+  "token may be stale" while the ACL was denying the IP.
