@@ -1621,3 +1621,38 @@ boot recreates the database without touching volume-preserving starts.
   around. And the economics question that started it — 'when we read Databricks through SR
   do we burn DBUs?' — is answered by the catalog's own type: iceberg/rest, never JDBC-to-
   warehouse; SHOW CREATE CATALOG is the ground truth, read it before theorizing about billing.
+- The live-tick round (2026-12-27) turned the feature pages from static snapshots into live
+  views without breaking their no-polling contract. The SSE stream already fed the hero, so
+  the payload grew per-page slices (badges.pages) derived from the engine's own objects —
+  per-type PK/log counts, the UNIQUE/AGGREGATE twins, rollup rows, the verdict stream — and
+  each page registers a small tick handler that repaints its chart from the snapshot and
+  removes itself when its DOM does. The pulse came with it: pulseBars flashes the marks whose
+  values moved (fresh-green border and shadow, 700ms revert), and it ended up on EVERY form —
+  bars, polar bars, treemap country blocks, histogram bands, donut slices — because the user
+  audited page by page and asked "I don't see a pulse" until they all agreed. The tick tables
+  followed the same agreement logic: a chart ticking next to a frozen table is a lie in
+  progress, so pages 3, 6, 12 and 15 repaint their tables from the same snapshot under a
+  "— live" title, and page 6's payload grew event_count/last_event_time so its table could
+  tick without a second query. Two silent killers cost the debugging rounds: mount()'s
+  few-points auto-labeler stamps full-precision numbers onto any bar series left unlabeled
+  (the ghost was in the framework, not the config), and the CDP probes kept "proving" tables
+  broken because innerText returns CSS-uppercased text — the tables were ticking all along.
+- The numbers round (2026-12-27) was four chart forms each refusing labels until the right
+  form was found. The polar UNIQUE-vs-AGGREGATE chart ate three rounds: full-precision labels
+  collided with radial ticks, tip labels rendered rotated along the radius, and Chrome's
+  heuristic cache made each fix LOOK unfixed — the honest end state is compact numbers inside
+  one series, radial ticks off, and the twin table carrying both twins' exact values. The
+  radar was the deep one: with a negative indicator minimum, the reversal vertex lands at the
+  chart's geometric CENTER, so its label reads as "on the 0" no matter how it is styled — the
+  user caught it twice — and the fix was never styling but FORM: first values folded into the
+  spoke names at the rim, then the radar replaced outright by diverging horizontal bars where
+  the reversal extends LEFT of a visible zero line and both twins label their bars with the
+  identical number, making the page's point (rewrite and ingest maintenance agree) literal.
+  The histogram's band colors turned out to have been gray forever — per-band colors passed
+  as an ARRAY are silently ignored by ECharts; only a color function renders. Money columns
+  got one rule at the tableCard layer (name-based: amount/total/price → 2 decimals with
+  separators, probabilities excluded) so every table in the app rounds the same way, and the
+  treemap's zoom breadcrumb — which drew "RO › 2026-12-27" INSIDE a block and read as a stray
+  date — went off. The meta-lesson: when a number is hard to place, the chart form IS the
+  bug; no label styling survives a geometry that puts the value in the wrong place, and a
+  color that "should work" but doesn't render deserves a screenshot before a theory.
