@@ -1543,3 +1543,35 @@ boot recreates the database without touching volume-preserving starts.
   ones: '647 ms' beside 'high_risk' read as a second risk score — say 'ms round trip'; and one
   legend cannot key two encodings — the urgency bars dropped the team's teal for neutral gray,
   leaving amber to mean 'the salient answer' in both panels.
+- The demo UI's charts got their impressive-moment round (2026-12-27), and it started with a
+  rejection that set the terms: two Visualize-skill 3D lessons (a rewrite-mechanism deep-dive
+  and a seven-station tour, both through the full evidence pipeline) were built and then
+  deleted — 'complicated to navigate and not clear what's going on'. The lesson the user's own
+  demo UI already knew: one page per feature with plain explanations beats guided machinery.
+  What survived into :4003 is the ONE place 3D is semantically honest — the e-commerce funnel
+  IS a shape: a three.js particle funnel hero on the overview (events pour through a tube whose
+  radii narrow by the REAL conversion, stage rings pulse when rows land, chips carry the actual
+  counts with percentages), reusing the already-vendored three.module.js rather than adding a
+  second copy, drag-orbit + scroll-zoom like the 3D reverse-ETL page, one static frame under
+  prefers-reduced-motion. Data arrives over SSE (/api/stream): one server thread snapshots the
+  stage totals at most every 2s regardless of subscriber count (no listeners = no queries; slow
+  tabs drop ticks), every open tab gets the same frame, and the header LIVE dot shows stream
+  state. The stream feeds ONLY the hero — the feature pages keep the no-auto-refresh rule
+  (2026-12-20). Two mount lessons: a MutationObserver only sees changes AFTER it starts (the
+  overview usually renders before the module — check once immediately), and while SR is down
+  the stream pushes honest error frames while the hero holds its last numbers.
+- The setup job's dim_users failure (2026-12-27) was a two-layer memory lesson about the same
+  100M-row single-statement INSERT the rewrite-join story needs. Layer one: the CN's load
+  budget — default 30% of mem_limit (~1.2GB soft on a 4GB container) — killed the load in ~5s
+  ('memory limit exceeded ... load_process_max_memory_hard_limit_ratio'); fixed with
+  load_process_max_memory_limit_percent = 45 as a guarded append in cn-entrypoint.sh (the
+  file's own pattern, durable across recreates) — and the dead ends matter: ADMIN SET BACKEND
+  CONFIG is a syntax error on SR 4.2.1 and the BE HTTP show_config/update_config routes 404;
+  information_schema.be_configs is the readable truth. Layer two: the retry then failed with
+  'Memory of process exceed limit. Used: 4611874280, Limit: 4348654387' — the QUERY pipeline
+  materializing 100M rows needs ~4.6GB, more than the CN's 5GB cgroup allowed its process
+  limit (4.35GB). The compose deploy limit went 5G → 7G (MemLimit now 5.67GB) and the same
+  single statement passed untouched — the statement's cost is the demo's story, so the fix had
+  to widen the envelope, not shrink the workload. Diagnostic chain that worked: the dbt error
+  names the model, docker logs dagster-webserver | grep STEP_FAILURE names the SQL, SHOW
+  COMPUTE NODES carries the FE's view of MemLimit, be_configs the live config.
