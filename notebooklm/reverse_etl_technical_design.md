@@ -1575,3 +1575,25 @@ boot recreates the database without touching volume-preserving starts.
   to widen the envelope, not shrink the workload. Diagnostic chain that worked: the dbt error
   names the model, docker logs dagster-webserver | grep STEP_FAILURE names the SQL, SHOW
   COMPUTE NODES carries the FE's view of MemLimit, be_configs the live config.
+- The live hero's first day produced four honesty catches in a row (2026-12-27), each one a
+  user screenshot. The KPI auto-update appended instead of replaced — a repaint that doesn't
+  clear stacks one strip per poll, and four rows of slowly-growing counts read as four
+  different metrics. The hero counted funnel_summary_direct's windowed-DISTINCT users while
+  the KPI strip counted raw rows, AND the two were sampled seconds apart (hero on the 2s SSE
+  tick, KPIs on a 15s poll) while the producer wrote ~10 rows/s — windowed-distinct is always
+  ≤ raw, so 395-vs-389 with the hero ON TOP was the timing lie, not a semantic one. The fix is
+  agreement by construction, not by explanation: the hero counts the same raw rows the KPI
+  strip counts (page_views_direct / cart_events_direct / purchases_direct), and the KPI strip
+  rides the SAME SSE snapshot as the hero — one query moment feeds both, the 15s poll demoted
+  to stream-down fallback. A wrong label then beat the bug: the explanatory note called
+  funnel_summary_direct 'RisingWave funnel windows' when it is an RW-FREE SR view over the
+  direct-Kafka tables (the model's own header says so) — the user spent a round chasing an RW
+  dependency that did not exist, and the overview is in fact SR-only end to end (SR up =
+  everything works). The wallet pair's gap moves BOTH ways and the note had told only one
+  direction: wallet_transactions is PRIMARY KEY current state (RisingWave's sink upserts into
+  it, re-sent keys collapse, tombstones delete — pages 2 and 5; with RW down it stalls) while
+  wallet_transactions_direct_kafka is the DUPLICATE log that keeps every event, so PK-below-log
+  after a delete demo and PK-stalled-while-log-grows with RW down are both the design talking.
+  The meta-lesson: when two numbers on one screen can be read as agreeing, they must agree —
+  by construction where possible, by a true caption always, because a caption that explains
+  the wrong relationship costs a round of trust.
