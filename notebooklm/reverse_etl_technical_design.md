@@ -1762,4 +1762,13 @@ boot recreates the database without touching volume-preserving starts.
   non-ACLed IP and share reads deny; when a share read fails, check the VPN state before
   blaming the token. And the classified-error messages now carry the raw exception tail,
   because a message that paraphrases the cause can paraphrase it wrong — the page said
-  "token may be stale" while the ACL was denying the IP.
+  "token may be stale" while the ACL was denying the IP. The round's epilogue asked whether
+  Power BI (and MotherDuck) change the picture, and the answer sharpened the page: Power BI's
+  first-party sharing connector rides the SAME wire — zero DBUs, the syncs' bill proves it —
+  but IMPORT mode plus a no-pushdown endpoint makes "incremental" refresh incremental in name
+  only, and at billions of rows raw fact-grain import dies on model ceilings and hours-long
+  whole-table re-pulls. That is not a Power BI gap; NO BI tool queries the fact grain — they
+  read summaries, which is precisely what SR's serving layer produces. The page now teaches
+  the boundary of its own trick: the bridge is the live-read door for StarRocks, Power BI is
+  the supported BI door, and BOTH consume aggregates — never serve the fact grain out of the
+  lake; serve the rollup.
