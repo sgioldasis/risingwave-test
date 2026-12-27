@@ -92,34 +92,38 @@ def set_failure(fake_sr, pattern, exc):
 
 
 class TestFunnelStages:
-    def test_stages_builds_totals_from_the_direct_summary(self, fake_sr):
-        set_result(fake_sr, "SUM(viewers)", ["v", "c", "p"],
+    def test_stages_count_raw_rows_matching_the_kpis(self, fake_sr):
+        set_result(fake_sr, "page_views_direct) AS page", ["page", "cart", "purchase"],
                    [(1200, 300, 90)])
         set_result(fake_sr, "INTERVAL 1 HOUR", ["window_start", "events"],
                    [["2026-12-27 09:00:00", 12], ["2026-12-27 09:01:00", 8]])
         payload = server._build_funnel_stages()
         assert payload["rows"] == [[1200, 300, 90]]
-        assert payload["columns"] == ["viewers", "carters", "purchasers"]
+        assert payload["columns"] == ["page", "cart", "purchase"]
         assert payload["meta"]["series"] == [["2026-12-27 09:00:00", 12],
                                              ["2026-12-27 09:01:00", 8]]
 
-    def test_stages_sql_touches_only_the_direct_summary(self):
+    def test_stages_and_kpis_read_the_same_tables(self):
         import inspect
         sql = inspect.getsource(server)
-        assert "sr_local_db.funnel_summary_direct" in sql
-        # the hero's counts are the raw (non-aggregate) summary, not a served MV
-        assert "dashboard_funnel_serving" not in sql.split("_STAGES_SQL")[1].split(")")[0]
+        stages = sql.split("_STAGES_SQL = (")[1].split("_KPI_SQL")[0]
+        # the hero counts raw rows — the KPI row's own page_views_direct — so
+        # the two can never disagree (user catches, 2026-12-27)
+        assert "COUNT(*) FROM sr_local_db.page_views_direct" in stages
+        assert "funnel_summary_direct" not in stages
+        assert "COUNT(*) FROM sr_local_db.page_views_direct" in sql.split("_KPI_SQL = (")[1]
 
-    def test_stream_snapshot_survives_sr_failure(self, fake_sr, monkeypatch):
-        set_failure(fake_sr, "SUM(viewers)", RuntimeError("2003 (HY000)"))
+    def test_stream_snapshot_carries_kpis_and_survives_sr_failure(self, fake_sr, monkeypatch):
+        set_failure(fake_sr, "page_views_direct) AS page", RuntimeError("2003 (HY000)"))
         monkeypatch.setattr(server, "_STREAM_SNAP_AT", 0.0, raising=False)
         server._STREAM_SNAPSHOT.clear()
         snap = server._stream_snapshot()
-        assert "error" in snap and snap["funnel" if False else "ts"] == snap["ts"]
-        assert "funnel" not in snap
+        assert "error" in snap and snap["ts"] == snap["ts"]
+        assert "funnel" not in snap and "kpis" not in snap
 
     def test_stream_snapshot_caches_within_two_seconds(self, fake_sr, monkeypatch):
-        set_result(fake_sr, "SUM(viewers)", ["v", "c", "p"], [(1, 2, 3)])
+        set_result(fake_sr, "page_views_direct) AS page", ["page", "cart", "purchase"], [(1, 2, 3)])
+        set_result(fake_sr, "wallet_transactions) AS wallet", ["a", "b", "c", "d"], [(1, 2, 3, 4)])
         set_result(fake_sr, "INTERVAL 1 HOUR", ["window_start", "events"], [])
         monkeypatch.setattr(server, "_STREAM_SNAP_AT", 0.0, raising=False)
         server._STREAM_SNAPSHOT.clear()

@@ -197,6 +197,9 @@ button.act .cap{display:block;font-size:11px;color:var(--muted);font-weight:400}
   color:#f1efe8;border:1px solid #444441;border-radius:999px;padding:5px 9px;margin-right:6px}
 .live i{width:7px;height:7px;border-radius:50%;background:#8b8a85}
 .live.ok i{background:#5fd39a;animation:pulse 1.6s infinite}
+.kpi .v.flash{animation:kpi-flash 1.2s}
+@keyframes kpi-flash{0%{color:#ef9f27}100%{color:inherit}}
+.kpi-note{font:500 10.5px/1.5 ui-monospace,monospace;color:#8b8a85;margin:2px 0 10px}
 @keyframes pulse{0%,100%{opacity:1}50%{opacity:.35}}
 </style>
 </head>
@@ -1009,6 +1012,23 @@ RENDERERS[""] = function(gen){
   const hero = el("div", "hero");
   hero.id = "funnel-hero";
   stage.insertBefore(hero, kpiRow);
+  // the hero and the KPI row read the SAME SR objects at two grains: the hero
+  // counts funnel windows (funnel_summary_direct — an RW-free SR view over the
+  // direct-Kafka raw tables: distinct users per minute), the KPIs count raw
+  // source rows. Windowed-distinct ≤ raw rows, and the two wallet KPIs differ
+  // because the Stream Load demo's rows land via HTTP (page 4's lesson).
+  // Getting this caption WRONG (it said "RisingWave funnel windows" until the
+  // user caught the discrepancy it invented — 2026-12-27) is worse than no
+  // caption: the hero is SR-only and stays up whenever SR is.
+  const kpiNote = el("div", "kpi-note",
+    "All numbers read StarRocks only, from the same live snapshot: the hero " +
+    "and the KPI row count the same raw rows. The two wallet KPIs are two " +
+    "TABLE MODELS over the same topic, so their gap moves both ways by " +
+    "design: wallet_transactions is PRIMARY KEY current state (RisingWave's " +
+    "sink upserts into it — re-sent keys collapse, tombstones delete rows: " +
+    "pages 2 and 5; with RW down it stalls), while the Routine Load log " +
+    "keeps every event.");
+  stage.insertBefore(kpiNote, kpiRow);
 
   const feats = FEATURE_ORDER.slice(1);
   feats.forEach((f, i) => {
@@ -1036,15 +1056,61 @@ RENDERERS[""] = function(gen){
   paintHealth();
   setInterval(() => { if (!document.hidden && gen === routeGen) paintHealth(); }, 15000);
 
-  get("/api/overview").then(o => {
-    if (gen !== routeGen || o.error) return;
+  let lastKpis = null;
+  function paintKpiVals(vals){
+    kpiRow.innerHTML = "";  // repaint replaces — must never stack rows
     kpi(kpiRow, [
-      ["page_views_direct", o.rows.find(r => r[0] === "page_views_direct")[1]],
-      ["wallet_transactions", o.rows.find(r => r[0] === "wallet_transactions")[1]],
-      ["wallet via Routine Load", o.rows.find(r => r[0] === "wallet_transactions_direct_kafka")[1]],
-      ["funnel windows", o.rows.find(r => r[0] === "funnel_window_stats")[1]],
+      ["page_views_direct", vals[0]],
+      ["wallet_transactions", vals[1]],
+      ["wallet via Routine Load", vals[2]],
+      ["funnel windows", vals[3]],
     ]);
+    // a value that changed since the last paint flashes once (CSS .v.flash)
+    if (lastKpis){
+      kpiRow.querySelectorAll(".kpi .v").forEach((v, i) => {
+        if (String(vals[i]) !== String(lastKpis[i])){
+          v.classList.add("flash");
+          setTimeout(() => v.classList.remove("flash"), 1200);
+        }
+      });
+    }
+    lastKpis = vals;
+  }
+  function paintKpisFromSnapshot(k){
+    // the SAME snapshot the hero paints from — one moment, one truth
+    if (gen !== routeGen || !k) return;
+    paintKpiVals([k.page_views, k.wallet, k.wallet_rl, k.funnel_windows]);
+  }
+  function paintKpisFromOverview(o){
+    if (gen !== routeGen || o.error) return;
+    const keys = ["page_views_direct", "wallet_transactions",
+      "wallet_transactions_direct_kafka", "funnel_window_stats"];
+    paintKpiVals(keys.map(k => {
+      const row = o.rows.find(r => r[0] === k);
+      return row ? row[1] : "—";
+    }));
+  }
+  // primary: the SSE stream (same snapshot as the hero); fallback: the
+  // 15s overview poll when the stream is down
+  const onLiveKpi = e => paintKpisFromSnapshot(e.detail && e.detail.kpis);
+  window.addEventListener("live-snapshot", onLiveKpi);
+  get("/api/overview").then(paintKpisFromOverview);
+  // the overview's KPI strip follows the health dots' precedent: quiet 15s
+  // re-poll while THIS route is open (2026-12-20's no-auto-refresh governs
+  // the feature pages; a state strip going stale under a live hero reads as
+  // broken — user ask 2026-12-27)
+  const kpiTimer = setInterval(() => {
+    if (document.hidden || gen !== routeGen) return;
+    get("/api/overview").then(paintKpis);
+  }, 15000);
+  // drop the timer when the overview unmounts (route() clears #stage's children)
+  const kpiObs = new MutationObserver(() => {
+    if (!document.body.contains(kpiRow)){
+      clearInterval(kpiTimer); kpiObs.disconnect();
+      window.removeEventListener("live-snapshot", onLiveKpi);
+    }
   });
+  kpiObs.observe(stage, {childList: true});
 };
 
 const BUSY_MESSAGES = {
@@ -3565,7 +3631,7 @@ function mount(container){
   container.appendChild(chips);
   const cap = document.createElement("div");
   cap.className = "hero-cap";
-  cap.textContent = "funnel_summary_direct · drag to orbit · scroll to zoom";
+  cap.textContent = "raw direct-Kafka rows (SR only) · drag to orbit · scroll to zoom";
   container.appendChild(cap);
 
   let counts = null, lastSig = "";
@@ -3573,8 +3639,8 @@ function mount(container){
   function applyCounts(f){
     if (!f) return;
     counts = f;
-    const conv1 = f.viewers > 0 ? f.carters / f.viewers : 0;
-    const conv2 = f.viewers > 0 ? f.purchasers / f.viewers : 0;
+    const conv1 = f.page > 0 ? f.cart / f.page : 0;
+    const conv2 = f.page > 0 ? f.purchase / f.page : 0;
     radii = [1.5,
              Math.max(0.8, 1.5 * Math.pow(Math.max(conv1, 0.02), 0.32)),
              Math.max(0.45, 1.5 * Math.pow(Math.max(conv2, 0.02), 0.32)), 0.45];
@@ -3583,16 +3649,16 @@ function mount(container){
     rings.forEach((r, i) => { r.geometry.dispose();
       r.geometry = new THREE.TorusGeometry(radii[i], 0.018, 10, 96); });
     P.forEach(p => { p.d = Math.random() < conv2 ? 2 : (Math.random() < conv1 / Math.max(conv2, 1e-9) ? 1 : 0); });
-    const sig = [f.viewers, f.carters, f.purchasers].join();
+    const sig = [f.page, f.cart, f.purchase].join();
     if (sig !== lastSig){ lastSig = sig;
       pulse[0] = 1; if (f.carters > 0) pulse[1] = 1; if (f.purchasers > 0) pulse[2] = 1; }
     const [a, b, c2] = chips.children;
-    a.firstChild.textContent = fmt(f.viewers);
-    b.firstChild.textContent = fmt(f.carters) + " · " + (conv1 * 100).toFixed(1) + "%";
-    c2.firstChild.textContent = fmt(f.purchasers) + " · " + (conv2 * 100).toFixed(1) + "%";
+    a.firstChild.textContent = fmt(f.page);
+    b.firstChild.textContent = fmt(f.cart) + " · " + (conv1 * 100).toFixed(1) + "%";
+    c2.firstChild.textContent = fmt(f.purchase) + " · " + (conv2 * 100).toFixed(1) + "%";
   }
   fetch("/api/funnel/stages").then(r => r.json()).then(p => {
-    if (!p.error && p.rows && p.rows[0]) applyCounts({viewers: p.rows[0][0], carters: p.rows[0][1], purchasers: p.rows[0][2]});
+    if (!p.error && p.rows && p.rows[0]) applyCounts({page: p.rows[0][0], cart: p.rows[0][1], purchase: p.rows[0][2]});
   }).catch(() => {});
   window.addEventListener("live-snapshot", e => { if (e.detail && e.detail.funnel) applyCounts(e.detail.funnel); });
 

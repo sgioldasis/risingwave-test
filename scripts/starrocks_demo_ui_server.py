@@ -1344,9 +1344,21 @@ ACTIONS = {
 
 # ------------------------------------------------------------- live stream
 
+# The hero and the KPI row must agree BY CONSTRUCTION: both count raw rows
+# from the same SR tables (the funnel view's distinct-users-per-window always
+# sits below the raw count, and reading the two at different moments on a
+# live producer made them disagree — user catches, 2026-12-27). One row of
+# raw counts + the last hour of window events for the hero's pulse.
 _STAGES_SQL = (
-    "SELECT COALESCE(SUM(viewers), 0), COALESCE(SUM(carters), 0), "
-    "COALESCE(SUM(purchasers), 0) FROM sr_local_db.funnel_summary_direct")
+    "SELECT (SELECT COUNT(*) FROM sr_local_db.page_views_direct) AS page, "
+    "(SELECT COUNT(*) FROM sr_local_db.cart_events_direct) AS cart, "
+    "(SELECT COUNT(*) FROM sr_local_db.purchases_direct) AS purchase")
+_KPI_SQL = (
+    "SELECT (SELECT COUNT(*) FROM sr_local_db.page_views_direct) AS page_views, "
+    "(SELECT COUNT(*) FROM sr_local_db.wallet_transactions) AS wallet, "
+    "(SELECT COUNT(*) FROM sr_local_db.wallet_transactions_direct_kafka) "
+    "AS wallet_rl, "
+    "(SELECT COUNT(*) FROM sr_local_db.funnel_window_stats) AS funnel_windows")
 _SERIES_SQL = (
     "SELECT window_start, viewers + carters + purchasers AS events "
     "FROM sr_local_db.funnel_summary_direct "
@@ -1355,13 +1367,13 @@ _SERIES_SQL = (
 
 
 def _build_funnel_stages():
-    """The overview hero's data: the three funnel stage counts straight from
-    the direct (raw) summary, plus the last hour of combined events so the
-    hero can pulse when new rows land. One endpoint, two cheap aggregates."""
+    """The overview hero's data: the three funnel stage counts as raw rows of
+    the direct-Kafka tables (the same numbers the KPI row shows), plus the
+    last hour of combined events so the hero can pulse when new rows land."""
     totals = _query(_STAGES_SQL)
     series = _query(_SERIES_SQL)
     row = totals["rows"][0] if totals["rows"] else (0, 0, 0)
-    return {"columns": ["viewers", "carters", "purchasers"],
+    return {"columns": ["page", "cart", "purchase"],
             "rows": [list(row)],
             "meta": {"series_columns": series["columns"],
                      "series": series["rows"],
@@ -1385,10 +1397,14 @@ def _stream_snapshot():
             return _STREAM_SNAPSHOT
     try:
         totals = _query(_STAGES_SQL)
+        kpis = _query(_KPI_SQL)
         series = _query(_SERIES_SQL)
         v, c, p = (totals["rows"][0] if totals["rows"] else (0, 0, 0))
+        k = kpis["rows"][0] if kpis["rows"] else (0, 0, 0, 0)
         snap = {"ts": int(time.time()),
-                "funnel": {"viewers": v, "carters": c, "purchasers": p},
+                "funnel": {"page": v, "cart": c, "purchase": p},
+                "kpis": {"page_views": k[0], "wallet": k[1],
+                         "wallet_rl": k[2], "funnel_windows": k[3]},
                 "series": series["rows"]}
     except Exception as exc:
         snap = {"ts": int(time.time()), "error": str(exc).split(". ")[0][:120]}

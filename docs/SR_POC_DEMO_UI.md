@@ -14,14 +14,24 @@ Navigate with ⌂ (home), the ◀ ▶ buttons or the **←/→ arrow keys** (bot
 around); each feature's header links its 📖 StarRocks docs page. Pages do not
 auto-refresh — data updates on navigation or via the ↻ button, which forces a
 refetch (the header shows whether a payload came from the server's TTL cache).
+The overview's state strips are the exception: the health dots re-poll quietly
+every 15s while the overview is open, and so do its KPI counters (2026-12-27 —
+a state strip going stale under a live hero reads as broken); feature pages
+keep the no-auto-refresh rule.
 
 ## The overview hero (live)
 
 The overview opens with a three.js particle funnel: events pour through a tube
 whose radii narrow by the real conversion (page → cart → purchase), stage rings
 pulse when rows land, and the chips carry the actual counts with conversion
-percentages — straight from `sr_local_db.funnel_summary_direct`. Drag to orbit,
-scroll to zoom; `prefers-reduced-motion` renders one static frame.
+percentages — raw rows of the direct-Kafka tables (`page_views_direct`,
+`cart_events_direct`, `purchases_direct`), the SAME numbers the KPI strip
+below shows, delivered in the same SSE snapshot so the two can never disagree
+(user catches 2026-12-27: windowed-distinct vs raw rows read at different
+moments looked like a bug). Everything the hero and the KPI strip read is
+StarRocks-only: SR up = the overview works, RisingWave not required. Drag to
+orbit, scroll to zoom;
+`prefers-reduced-motion` renders one static frame.
 
 The data arrives over **SSE** (`/api/stream`): one server thread snapshots the
 stage totals at most every 2s (never per tab — no listeners means no queries)
