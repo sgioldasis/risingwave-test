@@ -1656,3 +1656,33 @@ boot recreates the database without touching volume-preserving starts.
   date — went off. The meta-lesson: when a number is hard to place, the chart form IS the
   bug; no label styling survives a geometry that puts the value in the wrong place, and a
   color that "should work" but doesn't render deserves a screenshot before a theory.
+- The self-heal round (2026-12-27) was two cold-start races wearing the same coat. The 5018:
+  a Routine Load created early in an SR-only cold start failed with "we only support 0*16
+  tasks" because the FE computes schedulable slots at CREATE time and the just-starting CN
+  contributes none — while seven existing loads kept running, because slots are only checked
+  on creation. The fix is a bounded retry on that one errno in the shared _ensure_routine_load
+  helper (5 attempts, 12s apart), with FROM_FAILURE re-execution as the cure for steps that
+  already failed. The second race was an ASSUMPTION: the SR-only start skipped the System One
+  adapter on the stale belief that "the AI Risk UDF lives in RisingWave" — but the SR twin's
+  10-second SUBMIT TASK calls the same adapter, so the verdict table sat empty with the
+  producer running. Lesson: a skip-log line is a hypothesis about what a component needs;
+  verify it against the component that breaks, not the one that starts.
+- The dbt round (2026-12-27) added the missing page: the integration that built everything
+  else. The manifest.json is the ground truth — 22 models joined with live SR state, where
+  "not built (RW-dependent?)" is the honest row for the closure an SR-only start cannot
+  rebuild. The lineage modal got the real DAG (one node per model, ids = model names, edges
+  from depends_on) so the modal's own DDL lookup finds each model's SQL file — the payload
+  ASSIGNS the lineage at fetch time because the modal reads the registry at open time. The
+  badge wanted to be first and orange and called "DBT Integration", and the docs link wanted
+  to stop looking like a badge — which exposed the best bug of the round: a leftover
+  half-open span from an earlier edit silently swallowed the docs link, and the browser's
+  recovery styled its SIBLINGS. When a restyle "doesn't apply", check the DOM's structure
+  before the CSS — a broken element upstream wears the blame of everything downstream.
+- The Zen round (2026-12-27) is the reminder that not every bug is in the page: external
+  docs links kept opening as a floating panel over the tour through THREE page-side fixes
+  (target=_blank, window.open, a Settings toggle) — the culprit was Zen's Glance, rendering
+  external links as previews on top of the current tab. The engine toggle got the real logos
+  and learned that asset names lie (the colored StarRocks logo was the file called
+  dark_logo.svg; the one called starrocks-logo.svg was white-only), and the AI Risk tab now
+  greets with the engine that always works — StarRocks first, RisingWave second — because
+  the default tab should be the one that survives the start mode you just used.
