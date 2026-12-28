@@ -1807,3 +1807,26 @@ boot recreates the database without touching volume-preserving starts.
   says. And the runbook's renumbering left three stale page references
   behind; a table renumber is a diff that must be audited against its own
   cross-references.
+- The self-audit round (2026-12-28) turned the demo's own UI against itself.
+  Page 2 compared two objects but defined only one — the twin's CREATE VIEW
+  went in verified against the live SHOW CREATE VIEW (document what runs,
+  not what the model file intends). Seven lineage surface keys had drifted
+  from their card titles, so seven pages' 🧬 opened a graph with no focus, an
+  empty read pane and a floating read node — the 🧬 button closes over the
+  CREATION-TIME title (cardHeader's closure), which made the rewrite pages'
+  data-rewritten headers permanently unmatchable; the checker is now a
+  static audit of every surfaces/readMatch key against real card titles.
+  The twin-funnels graph's two read feeds converged into one corridor ("the
+  two sources are not clear") — fixed with per-entry readLabels, opposite
+  bows pinned to the origin node (index parity would flip when edges
+  change), and a post-layout align that snaps a sink onto the read node's
+  column, width-independent. Then the page's own claim broke live:
+  "identical numbers" showed 3,082 vs 3,086 — two minutes later 3,136 vs
+  3,134, the drift had FLIPPED direction. The cause is structural: the two
+  sides are fed by two independent consumers of the same topic, and a
+  snapshot catches their offset gap; a live probe proved SR 4.2.1 rejects
+  mapping kafka_offset into a Routine Load, so stream-position alignment is
+  unavailable. The page got an honest caveat instead of a fake claim, and
+  the design question it forces is the next round's work: identical numbers
+  at all times require reading the same stream through ONE consumer —
+  comparing two live consumers compares offsets, not data.

@@ -382,10 +382,10 @@ const _FEATURE_DECL = [
    sub:"Aggregation paid at ingest instead of at query time",
    blurb:[
      "The ingestion mechanics — the Routine Load consumer the database itself runs — live on their own page (Kafka ingestion). This page is about what the storage engine does with those rows: the AGGREGATE KEY table model. You declare aggregates in the DDL (viewers BIGINT SUM) and the engine maintains them as each Kafka batch lands — aggregation paid at ingest, never at query time.",
-     "The chart compares the two cost models on the same math: funnel_daily_totals_agg (AGGREGATE KEY, fed by three Routine Loads over the raw event topics) answers instantly from pre-aggregated cells; its twin funnel_summary_direct recomputes 1-minute windows from the raw events on every read — identical numbers, opposite cost profile. The bars carry their values: watch both agree.",
+     "The chart compares the two cost models on the same math: funnel_daily_totals_agg (AGGREGATE KEY, fed by three Routine Loads over the raw event topics) answers instantly from pre-aggregated cells; its twin funnel_summary_direct recomputes 1-minute windows from the raw events on every read — identical numbers, opposite cost profile. One honest caveat the live chart shows: the two sides are fed by two INDEPENDENT consumers of the same topics (funnel_viewers_agg_load vs page_views_direct_load), so mid-stream a snapshot catches their committed offsets a few rows apart — the drift flips direction as each load commits (3,082 vs 3,086, then 3,136 vs 3,134 within minutes). At rest — both loads at lag 0 — the totals agree. The bars carry their values: watch both sides run neck and neck.",
      "This is the table model behind chart 17 of the funnel dashboard — the one that stays fast no matter how many days pile up."],
    vs:{with:"The storage engine maintains the daily aggregate as rows land — dashboards read pre-built cells at any history depth, no scheduled jobs, no consumer code.", without:"You write and operate your own Kafka consumer + dedup + aggregation job writing summary rows somewhere — and keep that pipeline correct forever as history grows."},
-   sql:"-- THE TABLE MODEL: the type annotation IS the merge rule. A row is keyed\n-- by (day, country); when a new value arrives for a key that already\n-- exists, the engine does NOT insert a second row — it ADDS the incoming\n-- value into the stored one (plain BIGINT would REPLACE; BIGINT SUM\n-- ACCUMULATES). One key (a day, GR) as the three jobs below land batches:\n--   viewers job writes 1  ->  row: viewers=1\n--   carters job writes 1  ->  SAME row grows: viewers=1, carters=1\n--   viewers job writes 1  ->  SAME row grows: viewers=2, carters=1\n--   … all day long        ->  the day's totals accumulate in place\n-- No GROUP BY is ever re-run, no rollup job rewrites anything: the totals\n-- are simply always up to date, and the SELECT below reads them instantly.\nCREATE TABLE sr_local_db.funnel_daily_totals_agg (\n  day DATE, country VARCHAR(2),   -- the KEY: one merged row per (day, country)\n  viewers BIGINT SUM,             -- incoming values are ADDED to the stored total\n  carters BIGINT SUM, purchasers BIGINT SUM\n) AGGREGATE KEY (day, country) DISTRIBUTED BY HASH (day, country);\n\n-- THE INGESTION MECHANISM: three Kafka consumers the database itself runs —\n-- one per raw topic, each bumping ONLY its own counter into the SAME daily row\nCREATE ROUTINE LOAD sr_local_db.funnel_viewers_agg_load ON funnel_daily_totals_agg\nCOLUMNS(event_time_raw,\n  day = str_to_date(left(event_time_raw, 10), '%Y-%m-%d'),\n  country = 'GR', viewers = 1, carters = 0, purchasers = 0)\nPROPERTIES (\"format\" = \"json\", \"max_batch_interval\" = \"5\")\nFROM KAFKA (\n  \"kafka_broker_list\" = \"redpanda:9092\",\n  \"kafka_topic\" = \"page_views\",\n  \"property.kafka_default_offsets\" = \"OFFSET_BEGINNING\"\n);\n\n-- the second job: same table, the ⟦Z:cart_events⟧ topic, only carters bumps\nCREATE ROUTINE LOAD sr_local_db.funnel_carters_agg_load ON funnel_daily_totals_agg\nCOLUMNS(event_time_raw,\n  day = str_to_date(left(event_time_raw, 10), '%Y-%m-%d'),\n  country = 'GR', viewers = 0, carters = 1, purchasers = 0)\nPROPERTIES (\"format\" = \"json\", \"max_batch_interval\" = \"5\")\nFROM KAFKA (\n  \"kafka_broker_list\" = \"redpanda:9092\",\n  \"kafka_topic\" = \"cart_events\",\n  \"property.kafka_default_offsets\" = \"OFFSET_BEGINNING\"\n);\n\n-- the third job: the ⟦Z:purchases⟧ topic, only purchasers bumps\nCREATE ROUTINE LOAD sr_local_db.funnel_purchasers_agg_load ON funnel_daily_totals_agg\nCOLUMNS(event_time_raw,\n  day = str_to_date(left(event_time_raw, 10), '%Y-%m-%d'),\n  country = 'GR', viewers = 0, carters = 0, purchasers = 1)\nPROPERTIES (\"format\" = \"json\", \"max_batch_interval\" = \"5\")\nFROM KAFKA (\n  \"kafka_broker_list\" = \"redpanda:9092\",\n  \"kafka_topic\" = \"purchases\",\n  \"property.kafka_default_offsets\" = \"OFFSET_BEGINNING\"\n);\n\n-- THE REPORTING: the chart's two series are literally these queries —\n-- the orange bars read the pre-built cells:\nSELECT day, SUM(viewers) AS viewers, SUM(carters) AS carters,\n  SUM(purchasers) AS purchasers\nFROM sr_local_db.funnel_daily_totals_agg\nGROUP BY day ORDER BY day DESC LIMIT 30\n\n-- the second series recomputes from raw events on every read:\nSELECT DATE(window_start) AS day, SUM(viewers) AS viewers,\n  SUM(carters) AS carters, SUM(purchasers) AS purchasers\nFROM sr_local_db.funnel_summary_direct\nGROUP BY day ORDER BY day DESC LIMIT 30",
+   sql:"-- THE TABLE MODEL: the type annotation IS the merge rule. A row is keyed\n-- by (day, country); when a new value arrives for a key that already\n-- exists, the engine does NOT insert a second row — it ADDS the incoming\n-- value into the stored one (plain BIGINT would REPLACE; BIGINT SUM\n-- ACCUMULATES). One key (a day, GR) as the three jobs below land batches:\n--   viewers job writes 1  ->  row: viewers=1\n--   carters job writes 1  ->  SAME row grows: viewers=1, carters=1\n--   viewers job writes 1  ->  SAME row grows: viewers=2, carters=1\n--   … all day long        ->  the day's totals accumulate in place\n-- No GROUP BY is ever re-run, no rollup job rewrites anything: the totals\n-- are simply always up to date, and the SELECT below reads them instantly.\nCREATE TABLE sr_local_db.funnel_daily_totals_agg (\n  day DATE, country VARCHAR(2),   -- the KEY: one merged row per (day, country)\n  viewers BIGINT SUM,             -- incoming values are ADDED to the stored total\n  carters BIGINT SUM, purchasers BIGINT SUM\n) AGGREGATE KEY (day, country) DISTRIBUTED BY HASH (day, country);\n\n-- THE INGESTION MECHANISM: three Kafka consumers the database itself runs —\n-- one per raw topic, each bumping ONLY its own counter into the SAME daily row\nCREATE ROUTINE LOAD sr_local_db.funnel_viewers_agg_load ON funnel_daily_totals_agg\nCOLUMNS(event_time_raw,\n  day = str_to_date(left(event_time_raw, 10), '%Y-%m-%d'),\n  country = 'GR', viewers = 1, carters = 0, purchasers = 0)\nPROPERTIES (\"format\" = \"json\", \"max_batch_interval\" = \"5\")\nFROM KAFKA (\n  \"kafka_broker_list\" = \"redpanda:9092\",\n  \"kafka_topic\" = \"page_views\",\n  \"property.kafka_default_offsets\" = \"OFFSET_BEGINNING\"\n);\n\n-- the second job: same table, the ⟦Z:cart_events⟧ topic, only carters bumps\nCREATE ROUTINE LOAD sr_local_db.funnel_carters_agg_load ON funnel_daily_totals_agg\nCOLUMNS(event_time_raw,\n  day = str_to_date(left(event_time_raw, 10), '%Y-%m-%d'),\n  country = 'GR', viewers = 0, carters = 1, purchasers = 0)\nPROPERTIES (\"format\" = \"json\", \"max_batch_interval\" = \"5\")\nFROM KAFKA (\n  \"kafka_broker_list\" = \"redpanda:9092\",\n  \"kafka_topic\" = \"cart_events\",\n  \"property.kafka_default_offsets\" = \"OFFSET_BEGINNING\"\n);\n\n-- the third job: the ⟦Z:purchases⟧ topic, only purchasers bumps\nCREATE ROUTINE LOAD sr_local_db.funnel_purchasers_agg_load ON funnel_daily_totals_agg\nCOLUMNS(event_time_raw,\n  day = str_to_date(left(event_time_raw, 10), '%Y-%m-%d'),\n  country = 'GR', viewers = 0, carters = 0, purchasers = 1)\nPROPERTIES (\"format\" = \"json\", \"max_batch_interval\" = \"5\")\nFROM KAFKA (\n  \"kafka_broker_list\" = \"redpanda:9092\",\n  \"kafka_topic\" = \"purchases\",\n  \"property.kafka_default_offsets\" = \"OFFSET_BEGINNING\"\n);\n\n-- THE QUERY-TIME TWIN: funnel_summary_direct — the other side of this\n-- page's comparison. A plain VIEW (a dbt model, materialized='view'):\n-- nothing is stored and nothing is maintained — every read re-derives the\n-- 1-minute windows from the RAW landed tables, with per-window DISTINCT\n-- users (the LEFT JOIN chain keeps windows where a step had no users).\n-- Same shape as the AGGREGATE table's result — this is what \"query-time\"\n-- costs: the full scan + join re-runs per read, where the table above\n-- answered from stored cells.\nCREATE VIEW sr_local_db.funnel_summary_direct AS\nWITH p AS (\n    SELECT date_trunc('minute', event_time) AS window_start, user_id\n    FROM sr_local_db.page_views_direct GROUP BY 1, 2\n),\nc AS (\n    SELECT date_trunc('minute', event_time) AS window_start, user_id\n    FROM sr_local_db.cart_events_direct GROUP BY 1, 2\n),\npur AS (\n    SELECT date_trunc('minute', event_time) AS window_start, user_id\n    FROM sr_local_db.purchases_direct GROUP BY 1, 2\n),\nstats AS (\n    SELECT p.window_start,\n        count(DISTINCT p.user_id)   AS viewers,\n        count(DISTINCT c.user_id)   AS carters,\n        count(DISTINCT pur.user_id) AS purchasers\n    FROM p\n    LEFT JOIN c   ON p.window_start = c.window_start   AND p.user_id = c.user_id\n    LEFT JOIN pur ON p.window_start = pur.window_start AND p.user_id = pur.user_id\n    GROUP BY p.window_start\n)\nSELECT window_start, date_add(window_start, INTERVAL 1 MINUTE) AS window_end,\n  'GR' AS country, viewers, carters, purchasers,\n  round(coalesce(carters / nullif(viewers, 0), 0), 2)   AS view_to_cart_rate,\n  round(coalesce(purchasers / nullif(carters, 0), 0), 2) AS cart_to_buy_rate\nFROM stats\n\n\n-- THE REPORTING: the chart's two series are literally these queries —\n-- the orange bars read the pre-built cells:\nSELECT day, SUM(viewers) AS viewers, SUM(carters) AS carters,\n  SUM(purchasers) AS purchasers\nFROM sr_local_db.funnel_daily_totals_agg\nGROUP BY day ORDER BY day DESC LIMIT 30\n\n-- the second series recomputes from raw events on every read:\nSELECT DATE(window_start) AS day, SUM(viewers) AS viewers,\n  SUM(carters) AS carters, SUM(purchasers) AS purchasers\nFROM sr_local_db.funnel_summary_direct\nGROUP BY day ORDER BY day DESC LIMIT 30",
    poll:30},
   {id:"kafka-ingestion", dbu0:true, fresh:"realtime", cat:"Ingestion",
    value:{perf:3,dev:4,rti:5,ai:1},
@@ -3811,8 +3811,16 @@ const LINEAGE = {
       ["cart_events","funnel_carters_agg_load"], ["funnel_carters_agg_load","funnel_daily_totals_agg"],
       ["purchases","funnel_purchasers_agg_load"], ["funnel_purchasers_agg_load","funnel_daily_totals_agg"],
     ]),
-    surfaces: {"Daily totals — AGGREGATE KEY (ingest) vs direct view (query-time)":"funnel_daily_totals_agg"},
-    readMatch: {"Daily totals — AGGREGATE KEY (ingest) vs direct view (query-time)": ["funnel_daily_totals_agg", "funnel_summary_direct"]} },
+    // the key IS the card title — surfKey matches exactly (case-insensitive);
+    // the old "Daily totals" title died when the chart became the twin funnels
+    // the AGGREGATE feed gets the label; the view's feed needs none once
+    // align drops it straight above the read — a vertical drop from a node
+    // sitting directly overhead is its own label (a chip there rotated into
+    // both nodes' text)
+    readLabels: {funnel_daily_totals_agg: "read 1 — the AGGREGATE table"},
+    align: {funnel_summary_direct: "__read__"},
+    surfaces: {"Twin funnels — the latest day, computed two ways (ingest ◀ | ▶ query-time)":"funnel_daily_totals_agg"},
+    readMatch: {"Twin funnels — the latest day, computed two ways (ingest ◀ | ▶ query-time)": ["funnel_daily_totals_agg", "funnel_summary_direct"]} },
 
   "upsert-semantics": { ...merge(_WB),
     surfaces: {
@@ -3998,9 +4006,9 @@ const LINEAGE = {
       {id:"funnel_summary_historical", label:"funnel_summary_historical", type:"T", sub:"Databricks-managed Iceberg table on your own storage", ly:1},
       {id:"mv_funnel_daily_country_rollup", label:"mv_funnel_daily_country_rollup", type:"V", sub:"async MV over the Iceberg table — transparent rewrite redirects matching queries here", ly:2},
     ], edges: [["databricks_uc","funnel_summary_historical"], ["funnel_summary_historical","mv_funnel_daily_country_rollup"]],
-    surfaces: {"The data — identical: daily viewers, ON (MV) vs OFF (raw scan)":"mv_funnel_daily_country_rollup",
+    surfaces: {"Daily viewers — ON (MV) vs OFF (raw scan)":"mv_funnel_daily_country_rollup",
                "The cost — one query's elapsed, per refresh":"mv_funnel_daily_country_rollup"},
-    readMatch: {"The data — identical: daily viewers, ON (MV) vs OFF (raw scan)": ["funnel_summary_historical"],
+    readMatch: {"Daily viewers — ON (MV) vs OFF (raw scan)": ["funnel_summary_historical"],
                 "The cost — one query's elapsed, per refresh": ["funnel_summary_historical"]},
     readNote: "The read never names the MV — transparent query rewrite swaps it in at PLAN time (the SQL text never changes; that's what the ~33ms vs ~172ms measures). Click the MV node for its CREATE."},
 
@@ -4009,9 +4017,9 @@ const LINEAGE = {
       {id:"mv_funnel_country_daily", label:"mv_funnel_country_daily", type:"V", sub:"join MV — rewrite needs query_rewrite_consistency='loose'", ly:3},
     ]), edges: [["page_views","page_views_direct_load"], ["page_views_direct_load","page_views_direct"],
       ["page_views_direct","mv_funnel_country_daily"], ["dim_users","mv_funnel_country_daily"]],
-    surfaces: {"The data — identical: daily page views, ON (MV) vs OFF (raw scan)":"mv_funnel_country_daily",
+    surfaces: {"Daily page views — ON (MV) vs OFF (raw scan)":"mv_funnel_country_daily",
                "The cost — one query's elapsed, per refresh":"mv_funnel_country_daily"},
-    readMatch: {"The data — identical: daily page views, ON (MV) vs OFF (raw scan)": ["page_views_direct"],
+    readMatch: {"Daily page views — ON (MV) vs OFF (raw scan)": ["page_views_direct"],
                 "The cost — one query's elapsed, per refresh": ["page_views_direct"]},
     readNote: "The read never names the MV — transparent query rewrite swaps it in at PLAN time (the SQL text never changes; that's what the elapsed comparison measures). Click the MV node for its CREATE."},
 
@@ -4025,7 +4033,7 @@ const LINEAGE = {
       ["page_views_direct","mv_funnel_distinct_daily"], ["page_views_direct","funnel_distinct_comparison"],
       ["mv_funnel_distinct_daily","funnel_distinct_comparison"],
       ["page_views_direct","mv_funnel_theta_viewers_daily"], ["purchases_direct","mv_funnel_theta_purchasers_daily"]],
-    surfaces: {"Unique viewers per day — exact vs bitmap vs HLL":"funnel_distinct_comparison",
+    surfaces: {"How wrong is each engine? — error vs exact COUNT DISTINCT, per day":"funnel_distinct_comparison",
       "The funnel overlap — viewers ∩ purchasers (Theta vs exact)":"mv_funnel_theta_viewers_daily"},
     readMatch: {"The funnel overlap — viewers ∩ purchasers (Theta vs exact)": ["mv_funnel_theta_viewers_daily", "mv_funnel_theta_purchasers_daily"]} },
 
@@ -4036,7 +4044,7 @@ const LINEAGE = {
       ["funnel_summary_direct","fws_task"], ["fws_task","funnel_window_stats"],
     ]),
     surfaces: {
-      "Conversion rates per 1-minute window (derived columns)":"funnel_window_stats",
+      "Derived conversion rates — per 1-minute window":"funnel_window_stats",
       "Latest windows (newest first)":"funnel_window_stats"} },
 
   "asof-join": { nodes: _FB.nodes.filter(n => ["page_views","page_views_direct_load","page_views_direct"].includes(n.id)).concat([
@@ -4069,8 +4077,8 @@ const LINEAGE = {
     ], edges: [["snapshot_writer","resource_group_snapshot"]],
     surfaces: {
       "CPU weight per resource group (snapshot)":"resource_group_snapshot",
-      "SHOW RESOURCE GROUPS ALL (live)":"rg_superset_demo"},
-    readMatch: {"SHOW RESOURCE GROUPS ALL (live)": ["SHOW RESOURCE GROUPS"]} },
+      "CPU weight per resource group (snapshot)":"rg_superset_demo"},
+    readMatch: {"CPU weight per resource group (snapshot)": ["SHOW RESOURCE GROUPS"]} },
 
   "federated-serving": { nodes: [
       {id:"risingwave", label:"risingwave", type:"C", sub:"external catalog — a live Postgres-wire link into RisingWave (JDBC)", ly:0},
@@ -4083,7 +4091,7 @@ const LINEAGE = {
       ["databricks_uc","funnel_summary_historical"], ["funnel_summary_historical","dashboard_funnel_serving"],
     ],
     surfaces: {
-      "Daily funnel — hot + cold, one view":"dashboard_funnel_serving",
+      "The funnel as a river — event volume flowing through time":"dashboard_funnel_serving",
       "Daily totals (newest first)":"dashboard_funnel_serving"} },
 
   "cached-serving": { nodes: merge(_FB).nodes.concat([
@@ -4210,10 +4218,15 @@ function openLineage(title){
                      sub: "the SELECT this surface runs — click to show it", ly: 0 };
   const readEdges = [];
   if (root) {
-    readEdges.push([root, "__read__"]);
+    // the feeds of the read node: labeled per-entry (readLabels) when two
+    // sources descend into the same corridor and the lines read as one —
+    // the twin-funnels catch: "the two sources are not clear"
+    const rl = L.readLabels || {};
+    readEdges.push([root, "__read__", rl[root] || ""]);
     readNames.forEach(nm => {
       const src = L.nodes.find(x => x.label === nm);
-      if (src && src.id !== root) readEdges.push([src.id, "__read__"]);
+      if (src && src.id !== root)
+        readEdges.push([src.id, "__read__", rl[src.id] || ""]);
     });
   }
   /* a readMatch source that is NOT on the root's ancestor chain still
@@ -4269,6 +4282,13 @@ function openLineage(title){
     });
     yCur += rows.length * (rowH + gapY) + layerGap;
   }
+  // per-entry alignment: snap a node onto another node's column AFTER
+  // layout (width-independent) — a sink that feeds the read reads best
+  // directly above it (user ask: "can you move funnel_summary_direct
+  // to the left" — the narrow-row stagger had pushed it right)
+  Object.entries(L.align || {}).forEach(([id, to]) => {
+    if (pos[id] && pos[to]) pos[id].x = pos[to].x;
+  });
   const totalH = Math.max(yCur - layerGap + 10, 130);
   div.style.height = totalH + "px";
   const chartNodes = allNodes.map(n => {
@@ -4297,13 +4317,24 @@ function openLineage(title){
   [[0, 0], [innerW, totalH]].forEach(([px, py], i) =>
     chartNodes.push({ id: "__pin" + i + "__", name: "", x: px, y: py,
                       symbolSize: 0.01, itemStyle: { opacity: 0 }, label: { show: false } }));
-  const chartLinks = L.edges.concat(root ? readEdges : []).map(([f, t, lbl]) => {
+  const chartLinks = L.edges.concat(root ? readEdges : []).map(([f, t, lbl], i) => {
     const dim = !(keep.has(f) && keep.has(t));
+    // two feeds into the read node converge into one corridor (twin-funnels
+    // catch: "the two sources are not clear") — bow them APART in opposite
+    // directions and give each label a chip so the lines stay distinct
+    const isFeed = t === "__read__";
     return {
       source: f, target: t,
-      lineStyle: { color: "#6a675f", width: 1.4, curveness: 0, opacity: dim ? 0.18 : 0.9 },
+      lineStyle: { color: isFeed ? "#8a867c" : "#6a675f", width: isFeed ? 1.7 : 1.4,
+                   // sign by origin (index parity would flip when edges change):
+                   // the root feed bows high; a short feed bows gently so its
+                   // mid-line label stays in the gap, off the read node's text
+                   curveness: isFeed ? (f === root ? 0.3 : 0.14) : 0,
+                   opacity: dim ? 0.18 : 0.9 },
       edgeSymbol: ["none", "arrow"], edgeSymbolSize: 9,
-      label: lbl ? { show: !dim, formatter: lbl, fontSize: 10, color: "#9a978d" } : undefined,
+      label: lbl ? { show: !dim, formatter: lbl, fontSize: 10, color: "#b5b2a9",
+                     backgroundColor: "rgba(38,36,31,.92)", padding: [1, 5, 1, 5],
+                     borderRadius: 3 } : undefined,
     };
   });
   _linChart = echarts.init(div, null, { renderer: "canvas" });
