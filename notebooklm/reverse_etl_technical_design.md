@@ -1772,3 +1772,38 @@ boot recreates the database without touching volume-preserving starts.
   the boundary of its own trick: the bridge is the live-read door for StarRocks, Power BI is
   the supported BI door, and BOTH consume aggregates — never serve the fact grain out of the
   lake; serve the rollup.
+- The tour round (2026-12-28) reorganized 22 flat pages into 7 chapters after
+  the user asked to sort "by value" — and defining value took four attempts:
+  time saved, then capability expansion, then realtime enablement, then the
+  final four-factor rubric (development time saved, performance gains,
+  realtime-ingestion enablement, AI enablement). The lesson: a ranking is
+  only as good as the factor definition underneath it, and the user will
+  keep sharpening the definition until it names what they actually weigh.
+  Chapters put Realtime ingestion first and AI last ("I think ai should be
+  last"), each page wears a chapter eyebrow ABOVE its title (a heading, not
+  a badge), and a single CHAPTERS declaration is the tour's source of truth.
+  The round's new page is the Kafka ingestion health panel, and its bugs were
+  all vocabulary: SHOW ROUTINE LOAD unqualified dies "No database selected"
+  (qualify FROM sr_local_db), SR 4.2 renamed the columns (OffsetLag, not
+  Lag; DbName, not DatabaseName — project by header name and degrade), and
+  Progress/Lag arrive as JSON to format server-side. The UI engineering
+  catches compound into a small doctrine: tableCard APPENDS a card per call,
+  so a polling page must drop the last tick's card or stale tables stack and
+  the top one reads old (the chart ran ahead of the table it sits above —
+  user catch); document.hidden pauses the poll by convention, so a CDP-driven
+  headless verifier sees nothing until bringToFront; mount() re-inits
+  ECharts, repaints go through setOption; a pulse glows only the values that
+  CHANGED since the last paint (glow everything and it is noise; the poll
+  uses ?force=1 so a tick never serves the TTL cache). Per-topic colors are
+  assigned by NAME, never by rank — a topic that overtakes another must not
+  steal its color — the legend swatch needs the series-level color (per-dot
+  colors don't feed it), a 10% background wash read as gray for the darker
+  hues so the topic NAME wears the full color instead ("table colors are
+  washed out"), and offset labels cross the next gridline as values climb,
+  so each number rides an opaque chip. Lineage for the page merged the two
+  existing bases into the full topic→load→target graph, and readMatch had to
+  name the LOADS: topics appear in no SQL statement, so the read pane sat
+  empty — a read surface must point at something the SQL block actually
+  says. And the runbook's renumbering left three stale page references
+  behind; a table renumber is a diff that must be audited against its own
+  cross-references.
