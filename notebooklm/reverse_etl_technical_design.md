@@ -1885,3 +1885,18 @@ boot recreates the database without touching volume-preserving starts.
   with the same weight as the data — and a demo table that exists only
   after its button is pressed needs its empty state designed, not
   classified.
+- The credential-claim round (2026-12-28) was one question with a lesson
+  bigger than its diff: "is it safe with no DB credentials in the client?"
+  The stream-load blurb's "no DB credentials" read as "no authentication" —
+  and a reader who assumes that is right to push. The claim's truth: the
+  client holds no database IDENTITY (no driver, no SQL session), but HTTP
+  Basic still rides every request, and the safety story is the blast
+  radius — a stream load can only land rows into the table named in its
+  path (no SELECT, no JOIN, no DROP, no arbitrary SQL), which a SQL-session
+  client could do. The blurb now answers its own objection: credentials
+  exist (Basic, not a database identity), surface = one table, and the
+  posture line (production: load-only user over TLS; demo: root over the
+  internal Docker network, so plaintext never leaves it). The lesson: a
+  "no X" security claim must name the layer authentication moved TO, or
+  the reader fills the gap with "none" — negative claims need their
+  positive counterpart stated.
