@@ -1862,3 +1862,26 @@ boot recreates the database without touching volume-preserving starts.
   sync rollup answers only through its base table). The lesson generalizes:
   identical twins need one consumer AND one snapshot AND one measure —
   and the engine's cheapest guarantee is the one you don't have to refresh.
+- The lazy-table round (2026-12-28) caught the error classifier lying —
+  honestly. The stream-load page's tables are created by its ACTION (CREATE
+  IF NOT EXISTS on first click), not by the setup pass, so a fresh page's
+  contract query raised "unknown table"; the global classifier saw it,
+  probed RisingWave, found it down, and blamed the RW-dependent setup pass
+  — on a page whose data is pure StarRocks. The classifier's logic was
+  fine; the invariant its caller broke is that only UNRECOVERABLE states
+  may escape a builder. Recoverable ones ("no data yet") must be answered
+  by the builder itself — the _demo_table_rows pattern, applied one builder
+  later than it should have been. The fix rippled twice more: the
+  hint→click→chart path needed a container restore (the error path wipes
+  the chart div's height, so the remount drew a 0-height chart — a
+  wipe-and-return must be paired with a restore on the way back in), and
+  the tables' row washes turned out to be gated on the last click's batch
+  ("I don't see colors in the tables" after any reload) — colors now follow
+  the row's own label, matching the chart's series: clean = teal, the
+  broken-row batch's good rows = amber, the ledger's kept-rejections = red.
+  Verified with RW down: invite before the click, receipts and the full
+  three-bar contract chart after it, the red bar lighting up when the
+  ledger's lazy sync landed. The lesson: an error message is a UI contract
+  with the same weight as the data — and a demo table that exists only
+  after its button is pressed needs its empty state designed, not
+  classified.

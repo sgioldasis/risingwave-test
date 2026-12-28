@@ -3017,6 +3017,9 @@ RENDERERS["stream-load"] = function(gen){
     get("/api/demo/load-contract" + (force ? "?force=1" : "")).then(p => {
       if (gen !== routeGen) return;
       if (chartError(cDiv, p)) return;
+      // a previous error wiped this container (chartError sets height:auto)
+      // — restore it or the mount below draws a 0-height chart
+      cDiv.style.height = "";
       const groups = toGroups(p.labels || []);
       groups.forEach((g, i) => { LOAD_NAMES[g.label] = "Load " + (i + 1) + "a";
         LOAD_NAMES[g.label + "-rej"] = "Load " + (i + 1) + "b"; });
@@ -3079,8 +3082,13 @@ RENDERERS["stream-load"] = function(gen){
       .sort((x, y) => (x.k[0] - y.k[0]) || (x.k[1] - y.k[1]))
       .map(x => x.r);
     tableCard(tbl, "Latest landed rows", {...p, rows}, 10,
-      r => (lastLabel && r.label === nameOf(lastLabel + "-rej")) ? "hl-teal"
-        : (lastLabel && r.label === nameOf(lastLabel)) ? "hl" : null);
+      // semantic AND persistent: the wash follows the row's own label, not
+      // the last click — after a reload the colors stay (user: "I don't
+      // see colors in the tables"). Classes match the chart's series:
+      // broken-row batch = amber, clean = teal (hl-teal renders amber and
+      // hl renders teal — the class names predate the chart's palette)
+      r => r.label && r.label.endsWith("has a broken row")
+        ? "hl-teal" : "hl");
     // the receipt can return a beat before the batch is SELECT-visible —
     // retry until it shows up (a fixed +1s refresh raced it, seen live)
     if (lastLabel && attempts > 0 &&
@@ -3112,8 +3120,9 @@ RENDERERS["stream-load"] = function(gen){
         .map(x => x.r);
       tableCard(rej, "The rejection ledger — what SR kept when it said no",
         {...p, rows: lrows}, 10,
-        r => (lastLabel && r.load_label === nameOf(lastLabel + "-rej"))
-          ? "hl-red" : null);
+        // every row here IS a kept-rejection — the red wash is the row's
+        // meaning, always on (matches the chart's red series)
+        () => "hl-red");
     });
   loadLedger();
   refreshRows();

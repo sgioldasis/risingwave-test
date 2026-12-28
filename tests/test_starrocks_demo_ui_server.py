@@ -576,6 +576,30 @@ class TestActionSafety:
         # the lazily-syncing capture is called out so the page can say so
         assert "LAZY" in src or "lazy" in src
 
+    def test_load_contract_lazy_table_gets_the_invite_not_the_rw_blame(
+            self, fake_sr):
+        # stream_load_demo exists only after the action's first click; the
+        # unknown-table must NOT reach _classify_error, which (RW down)
+        # blames the RW-dependent setup pass on a pure-StarRocks page
+        set_failure(fake_sr, "stream_load_demo",
+                    RuntimeError("Unknown table 'sr_local_db.stream_load_demo'"))
+        p = server._build_load_contract()
+        assert p["labels"] == []
+        assert "Stream load two batches" in p["error"]
+        assert "RisingWave" not in p["error"]
+
+    def test_load_contract_groups_by_base_label(self, fake_sr):
+        set_result(fake_sr, "stream_load_demo", ["base", "clean", "mal", "at"],
+                   [["sr_demo_ui_1", 3, 0, "2026-12-28 10:00:00"],
+                    ["sr_demo_ui_2", 2, 0, "2026-12-28 10:01:00"]])
+        set_result(fake_sr, "rejected_records", ["base", "n"],
+                   [["sr_demo_ui_2", 1]])
+        p = server._build_load_contract()
+        assert [g["label"] for g in p["labels"]] == ["sr_demo_ui_1",
+                                                     "sr_demo_ui_2"]
+        assert p["labels"][1]["rejected"] == 1
+        assert p["labels"][0]["rejected"] == 0
+
     def test_delete_action_never_truncates(self, monkeypatch):
         monkeypatch.setattr(server, "_stream_load",
                             lambda *a: {"Status": "Success"})

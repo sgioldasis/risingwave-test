@@ -234,6 +234,7 @@ the block, it renders).
 | Page 22 red, page 23 works | RisingWave down after a full-stack build — the federated view can't resolve its hot branch; the cached view was built for exactly this. If RW never started (SR-only), both sit behind the gate (21) |
 | Pages 7/15/16 show "is the VPN on?" | The Databricks-cold branch needs the UC catalog → VPN |
 | Stream-load action errors about docker | The `superset` container must be running (the curl executes inside it) |
+| Stream-load cards read "appears once you press …" | Normal before the first click — the demo tables are created by the actions, not the setup; the cards invite instead of erroring |
 | MV refresh "not ready" | It can take up to ~2 min; check `/tmp/starrocks_demo_ui.log` |
 | Port 4003 busy | `lsof -ti :4003` — the UI is already running, or kill the stale process |
 

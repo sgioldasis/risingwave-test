@@ -982,13 +982,25 @@ def _build_load_contract():
     label + a -rej malformed twin): clean rows landed, the malformed
     twin's good rows landed, and the row SR kept-rejected. Grouped by the
     BASE label server-side so same-second ties can't split a pair."""
-    landed = _query(
-        "SELECT CASE WHEN label LIKE '%-rej' "
-        "THEN SUBSTR(label, 1, LENGTH(label) - 4) ELSE label END AS base, "
-        "SUM(CASE WHEN label LIKE '%-rej' THEN 0 ELSE 1 END) AS clean, "
-        "SUM(CASE WHEN label LIKE '%-rej' THEN 1 ELSE 0 END) AS mal, "
-        "MIN(loaded_at) AS at "
-        "FROM sr_local_db.stream_load_demo GROUP BY base ORDER BY MIN(loaded_at)")
+    # the demo table is created lazily by the stream-load ACTION (CREATE IF
+    # NOT EXISTS on first click) — before that it doesn't exist, and letting
+    # "unknown table" reach _classify_error made it probe RW and blame RW's
+    # setup pass on a page whose data is pure StarRocks (live: RW paused →
+    # "RisingWave isn't running" on this card)
+    try:
+        landed = _query(
+            "SELECT CASE WHEN label LIKE '%-rej' "
+            "THEN SUBSTR(label, 1, LENGTH(label) - 4) ELSE label END AS base, "
+            "SUM(CASE WHEN label LIKE '%-rej' THEN 0 ELSE 1 END) AS clean, "
+            "SUM(CASE WHEN label LIKE '%-rej' THEN 1 ELSE 0 END) AS mal, "
+            "MIN(loaded_at) AS at "
+            "FROM sr_local_db.stream_load_demo GROUP BY base ORDER BY MIN(loaded_at)")
+    except Exception as exc:  # noqa: BLE001
+        if "unknown table" in str(exc).lower() or "5502" in str(exc):
+            return {"labels": [], "error": "The contract chart appears once you "
+                    "press 'Stream load two batches' above — each click lands a "
+                    "labeled batch and this card reads its receipts."}
+        raise
     try:
         rej = _query(
             "SELECT CASE WHEN load_label LIKE '%-rej' "
