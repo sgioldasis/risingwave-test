@@ -936,3 +936,38 @@ def test_duckdb_bridge_down_names_the_launcher(fake_sr, monkeypatch):
     assert out["meta"]["bridge_listening"] is False
     assert "bin/4_run_duckbridge.sh" in out["error"]
     assert not any("de_dev__reverse_etl" in sql for sql in fake_sr.calls)
+
+
+# ------------------------------------------------------- kafka ingestion
+
+def test_kafka_ingestion_projects_by_header(fake_sr):
+    """SHOW ROUTINE LOAD columns vary across versions — the builder
+    projects by header name and keeps only sr_local_db jobs."""
+    set_result(fake_sr, "SHOW ROUTINE LOAD",
+               ["Id", "Name", "DbName", "TableName", "State",
+                "DataSourceProperties", "Progress", "OffsetLag"],
+               [(1, "funnel_viewers_agg_load", "sr_local_db",
+                 "funnel_viewers_agg", "RUNNING",
+                 '{"topic":"page_views"}', '{"0":"771"}', '{"0":"0"}'),
+                (2, "other_db_job", "other_db", "other_tbl", "RUNNING",
+                 '{"topic":"x"}', '{"0":"1"}', '{"0":"5"}'),
+                (3, "lagged_load", "sr_local_db", "lagged_tbl", "PAUSED",
+                 '{"topic":"y"}', '{"0":"9"}', '{"0":"120"}')])
+    out = server._build_kafka_ingestion()
+    assert out["rows"][0] == ["funnel_viewers_agg_load", "page_views",
+                              "funnel_viewers_agg", "RUNNING", "p0:771", "0"]
+    assert out["rows"][1] == ["lagged_load", "y", "lagged_tbl", "PAUSED",
+                              "p0:9", "120"]
+    assert "RUNNING = healthy" in out["meta"]["note"]
+
+
+def test_kafka_ingestion_survives_odd_columns(fake_sr):
+    """A missing/odd column (Lag absent, malformed props) degrades to an
+    empty cell instead of erroring the page."""
+    set_result(fake_sr, "SHOW ROUTINE LOAD",
+               ["Name", "State", "DataSourceProperties"],
+               [("wallet_type_totals_agg_load", "PAUSED", "not-json")])
+    out = server._build_kafka_ingestion()
+    assert out["rows"] == [["wallet_type_totals_agg_load", "not-json",
+                            "", "PAUSED", "", ""]]
+    assert out.get("error") is None

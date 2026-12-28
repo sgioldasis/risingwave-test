@@ -920,6 +920,67 @@ def _build_load_contract():
                        for r in landed["rows"]]}
 
 
+def _build_kafka_ingestion():
+    """The Routine Load health panel (Kafka ingestion page): every load
+    the demo runs with live STATE, topic, progress and lag. SHOW ROUTINE
+    LOAD's column set varies across versions -- project by header name
+    and degrade gracefully: a missing column becomes an empty cell; the
+    page's error card only fires on connection failures."""
+    # FROM is required: unqualified SHOW ROUTINE LOAD fails with
+    # "No database selected" (the server connection has no default db)
+    p = _query("SHOW ROUTINE LOAD FROM sr_local_db", read_timeout=15)
+    cols = p["columns"]
+
+    def idx(*names):
+        for n in names:
+            if n in cols:
+                return cols.index(n)
+        return None
+
+    i_name, i_state = idx("Name"), idx("State")
+    i_props, i_prog = idx("DataSourceProperties"), idx("Progress")
+    # SR 4.2: OffsetLag = rows behind the topic's high watermark (the real
+    # lag; older versions had a "Lag" column that Kafka sources left empty)
+    i_lag = idx("OffsetLag", "Lag")
+    i_db = idx("DbName", "DatabaseName")
+    i_tbl = idx("TableName")
+    rows = []
+    for r in p["rows"]:
+        if i_db is not None and r[i_db] != "sr_local_db":
+            continue
+        topic = ""
+        if i_props is not None and i_props < len(r):
+            try:
+                topic = json.loads(r[i_props]).get("topic", "")
+            except Exception:
+                topic = str(r[i_props])[:60]
+        prog = ""
+        if i_prog is not None and i_prog < len(r):
+            try:
+                prog = ", ".join(f"p{k}:{v}" for k, v in
+                                 json.loads(r[i_prog]).items())
+            except Exception:
+                prog = str(r[i_prog])[:40]
+        lag = ""
+        if i_lag is not None and i_lag < len(r):
+            try:
+                lag = str(sum(int(v) for v in
+                              json.loads(r[i_lag]).values()))
+            except Exception:
+                lag = str(r[i_lag])[:20]
+        rows.append([r[i_name] if i_name is not None else "",
+                     topic,
+                     r[i_tbl] if i_tbl is not None else "",
+                     r[i_state] if i_state is not None else "",
+                     prog, lag])
+    return {"columns": ["job", "topic", "target", "state", "progress", "lag"],
+            "rows": rows,
+            "meta": {"note": "RUNNING = healthy; PAUSED is auto-resumed by "
+                             "the start script (CN-outage self-heal); the "
+                             "cold-start NEEDS_SCHEDULE failure is the "
+                             "CN-settling race (bounded retry in the loader)"}}
+
+
 BRIDGE_HOPS = ["SR FE (:9030)", "duckdb-bridge (:5433, Postgres wire)",
                "DuckDB delta-sharing ext", "Databricks OpenSharing (delta face)"]
 
@@ -1852,6 +1913,7 @@ ENDPOINTS = {
     "demo/load-rejections": (10, _build_load_rejections),
     "demo/load-contract": (5, _build_load_contract),
     "demo/duckdb-bridge": (5, _build_duckdb_bridge),
+    "demo/kafka-ingestion": (10, _build_kafka_ingestion),
     "demo/delete-rows": (10, _build_delete_rows),
     "demo/delete-history": (5, _build_delete_history),
 }
