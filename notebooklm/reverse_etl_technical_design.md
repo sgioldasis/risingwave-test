@@ -1900,3 +1900,18 @@ boot recreates the database without touching volume-preserving starts.
   "no X" security claim must name the layer authentication moved TO, or
   the reader fills the gap with "none" — negative claims need their
   positive counterpart stated.
+- The zero-refresh round (2026-12-28) put the sync-rollup mechanism's WHY
+  on page 6, where the claim lived without its proof. "Zero lag, zero
+  refresh" is structural, not a performance trick: there are no two copies
+  to reconcile. The MV is an index inside the base table, and every insert
+  applies its aggregate delta (SUM += value, COUNT += 1, MAX = max) in the
+  load's own transaction — the raw row and the aggregate advance on ONE
+  timeline, atomically. An async MV must re-run a query to discover what
+  changed (that is what a REFRESH is); a rollup never re-discovers
+  anything — each arriving row hands the engine its own update: O(row)
+  during ingest instead of O(history) after the fact. The recurring shape
+  of these rounds: a claim the page makes must survive the reader's "why?"
+  — the same requirement that put the day-expression mechanism on page 2
+  and the credential story on page 3. Descriptions illustrate features;
+  mechanisms justify claims; a page that states a property without its
+  cause is an assertion, not a demo.
