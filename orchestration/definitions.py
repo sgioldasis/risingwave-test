@@ -64,6 +64,7 @@ from .assets.wallet_direct_kafka_setup import (
 from .assets.wallet_sync_mv_setup import wallet_transactions_log_setup
 from .assets.wallet_agg_key_setup import wallet_type_totals_agg
 from .assets.funnel_agg_key_setup import funnel_daily_totals_agg
+from .assets.funnel_sync_mv_setup import funnel_sync_mvs
 from . import defs as reverse_etl_yaml_defs  # not `defs`: that is the Definitions below
 from .assets import reverse_etl_jobotron as jobotron_assets
 from .assets.jobotron_partition_sync import jobotron_dynamic_partition_sync
@@ -738,6 +739,7 @@ _MODERN_DASHBOARD_SELECTION = (
     )
     | AssetSelection.assets(starrocks_unified_dbt_assets)
     | AssetSelection.assets(funnel_daily_totals_agg)
+    | AssetSelection.assets(funnel_sync_mvs)
     | AssetSelection.assets(funnel_events_direct_kafka)
     # Serving-features demo data side (computed-columns table, ASOF feed,
     # UNIQUE KEY table, superset_demo user + workload group) -- discovered
@@ -834,6 +836,7 @@ starrocks_demo_setup_sr_only_job = define_asset_job(
     selection=(
         AssetSelection.assets(starrocks_unified_dbt_assets) - _SR_ONLY_EXCLUDED
         | AssetSelection.assets(funnel_daily_totals_agg)
+        | AssetSelection.assets(funnel_sync_mvs)
         | AssetSelection.assets(funnel_events_direct_kafka)
         | AssetSelection.assets(starrocks_feature_demo_setup)
         | AssetSelection.assets(

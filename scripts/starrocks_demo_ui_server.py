@@ -468,20 +468,103 @@ def _build_cached_vs_live():
 
 
 def _build_agg_vs_direct():
-    agg = _query(
-        "SELECT day, SUM(viewers) AS viewers, SUM(carters) AS carters, "
-        "SUM(purchasers) AS purchasers "
-        "FROM sr_local_db.funnel_daily_totals_agg "
-        "GROUP BY day ORDER BY day DESC LIMIT 30")
-    direct = _query(
+    """Twin funnels: the day's funnel computed two ways — identical at all
+    times BY CONSTRUCTION. Both sides read ONE consumer's data: the
+    ingest-maintained side is served by the day-grain sync rollups over the
+    raw tables (engine-maintained in the raw load's own transaction), the
+    query-time side recomputes the same event counts from the raw tables
+    (DATE()-shaped, so the rollups do not serve it) — and the chart's
+    numbers come from ONE statement, so both sides share a query snapshot. The old comparison read the AGGREGATE KEY table
+    (funnel_daily_totals_agg), whose three INDEPENDENT Kafka consumers
+    carry an offset gap: a snapshot caught 3,082 vs 3,086, then 3,136 vs
+    3,134 — the drift flipped direction. Comparing two live consumers
+    compares offsets, not data."""
+    # the two cost chips time each side separately, best of 3 (a single
+    # shot at demo scale is mostly scheduler noise — the _rewrite_pair
+    # convention); the CHART's numbers come from the aligned single
+    # statement below
+    ingest_sql = (
+        "SELECT COALESCE(v.day, c.day, p.day) AS day, "
+        "v.views AS viewers, c.carts AS carters, p.purchases AS purchasers "
+        "FROM (SELECT date_trunc('day', event_time) AS day, "
+        "  COUNT(event_time) AS views FROM sr_local_db.page_views_direct "
+        "  GROUP BY date_trunc('day', event_time)) v "
+        "LEFT JOIN (SELECT date_trunc('day', event_time) AS day, "
+        "  COUNT(event_time) AS carts FROM sr_local_db.cart_events_direct "
+        "  GROUP BY date_trunc('day', event_time)) c ON v.day = c.day "
+        "LEFT JOIN (SELECT date_trunc('day', event_time) AS day, "
+        "  COUNT(event_time) AS purchases FROM sr_local_db.purchases_direct "
+        "  GROUP BY date_trunc('day', event_time)) p ON v.day = p.day "
+        "ORDER BY day DESC LIMIT 30")
+    # the TIMED read = the serving view's recompute — what a dashboard
+    # without the rollup actually runs (the per-minute-window funnel). The
+    # chart's IDENTITY construction below keeps the raw event counts (same
+    # measure as the rollup cells; the view's per-window DISTINCT undercounts
+    # on within-minute repeats — seen live, carters 1246 vs 1244).
+    direct_sql = (
         "SELECT DATE(window_start) AS day, SUM(viewers) AS viewers, "
         "SUM(carters) AS carters, SUM(purchasers) AS purchasers "
         "FROM sr_local_db.funnel_summary_direct "
         "GROUP BY day ORDER BY day DESC LIMIT 30")
-    return {"columns": agg["columns"],
-            "rows": agg["rows"],
+    agg = min((_query(ingest_sql) for _ in range(3)),
+              key=lambda r: r["took_ms"])
+    direct = min((_query(direct_sql) for _ in range(3)),
+                 key=lambda r: r["took_ms"])
+    aligned = _query(
+        "SELECT COALESCE(v.day, d.day) AS day, "
+        "v.views AS viewers, v.carts AS carters, v.purchases AS purchasers, "
+        "d.viewers AS viewers_direct, d.carters AS carters_direct, "
+        "d.purchasers AS purchasers_direct "
+        "FROM (SELECT COALESCE(v.day, c.day, p.day) AS day, "
+        "  v.views AS views, c.carts AS carts, p.purchases AS purchases "
+        "  FROM (SELECT date_trunc('day', event_time) AS day, "
+        "    COUNT(event_time) AS views FROM sr_local_db.page_views_direct "
+        "    GROUP BY date_trunc('day', event_time)) v "
+        "  LEFT JOIN (SELECT date_trunc('day', event_time) AS day, "
+        "    COUNT(event_time) AS carts FROM sr_local_db.cart_events_direct "
+        "    GROUP BY date_trunc('day', event_time)) c ON v.day = c.day "
+        "  LEFT JOIN (SELECT date_trunc('day', event_time) AS day, "
+        "    COUNT(event_time) AS purchases FROM sr_local_db.purchases_direct "
+        "    GROUP BY date_trunc('day', event_time)) p ON v.day = p.day) v "
+        "FULL OUTER JOIN (SELECT COALESCE(pv.day, ce.day, pu.day) AS day, "
+        "  pv.views AS viewers, ce.carts AS carters, "
+        "  pu.purchases AS purchasers "
+        "  FROM (SELECT DATE(event_time) AS day, COUNT(event_time) AS views "
+        "    FROM sr_local_db.page_views_direct GROUP BY DATE(event_time)) pv "
+        "  LEFT JOIN (SELECT DATE(event_time) AS day, "
+        "    COUNT(event_time) AS carts "
+        "    FROM sr_local_db.cart_events_direct "
+        "    GROUP BY DATE(event_time)) ce ON pv.day = ce.day "
+        "  LEFT JOIN (SELECT DATE(event_time) AS day, "
+        "    COUNT(event_time) AS purchases "
+        "    FROM sr_local_db.purchases_direct "
+        "    GROUP BY DATE(event_time)) pu ON pv.day = pu.day) d "
+        "ON v.day = d.day "
+        "ORDER BY day DESC LIMIT 30")
+    if aligned.get("error"):
+        # the aligned read is the chart's source of truth — surface its
+        # failure instead of silently falling back to sk_elapsed sides
+        return {"columns": ["day", "viewers", "carters", "purchasers"],
+                "rows": [], "error": aligned["error"],
+                "meta": {"agg_took_ms": agg["took_ms"], "direct": direct}}
+    rows = [[r[0], r[1], r[2], r[3]] for r in aligned["rows"]]
+    drows = [[r[0], r[4], r[5], r[6]] for r in aligned["rows"]]
+    # the ms ratio flips at demo scale (planning overhead dominates both
+    # reads — 2.3x one payload, 0.5x the next); the STABLE quantification
+    # of the rollup's advantage is scan size: cells vs every event, and
+    # the contrast grows with history
+    cells = len(rows) * 3
+    events = sum(int(r[1]) + int(r[2]) + int(r[3]) for r in drows)
+    return {"columns": ["day", "viewers", "carters", "purchasers"],
+            "rows": rows,
             "meta": {"agg_took_ms": agg["took_ms"],
-                     "direct": direct}}
+                     "cells_scanned": cells, "events_scanned": events,
+                     "identity": "one consumer, one snapshot — identical "
+                                 "by construction",
+                     "direct": {"columns": ["day", "viewers", "carters",
+                                            "purchasers"],
+                                "rows": drows,
+                                "took_ms": direct["took_ms"]}}}
 
 
 def _build_distincts():
@@ -1570,11 +1653,37 @@ _STAGES_SQL = (
     "SELECT (SELECT COUNT(*) FROM sr_local_db.page_views_direct) AS page, "
     "(SELECT COUNT(*) FROM sr_local_db.cart_events_direct) AS cart, "
     "(SELECT COUNT(*) FROM sr_local_db.purchases_direct) AS purchase")
-_LATEST_AGG_SQL = ("SELECT day, viewers, carters, purchasers "
-    "FROM sr_local_db.funnel_daily_totals_agg ORDER BY day DESC LIMIT 1")
-_LATEST_DIRECT_SQL = ("SELECT DATE(window_start) AS day, SUM(viewers) AS viewers, "
-    "SUM(carters) AS carters, SUM(purchasers) AS purchasers "
-    "FROM sr_local_db.funnel_summary_direct GROUP BY day "
+# the stream's twin-funnel tick reads BOTH paths in ONE aligned statement
+# (sync-rollup cells + raw recompute, one snapshot) — reading the AGGREGATE
+# KEY table here reintroduced the two-consumer drift the payload fixed
+# (its SSE values drifted 3,082-vs-3,086-style live)
+_LATEST_ALIGNED_SQL = (
+    "SELECT COALESCE(v.day, d.day) AS day, "
+    "v.views AS viewers, v.carts AS carters, v.purchases AS purchasers, "
+    "d.viewers AS viewers_direct, d.carters AS carters_direct, "
+    "d.purchasers AS purchasers_direct "
+    "FROM (SELECT COALESCE(v.day, c.day, p.day) AS day, "
+    "  v.views AS views, c.carts AS carts, p.purchases AS purchases "
+    "  FROM (SELECT date_trunc('day', event_time) AS day, "
+    "    COUNT(event_time) AS views FROM sr_local_db.page_views_direct "
+    "    GROUP BY date_trunc('day', event_time)) v "
+    "  LEFT JOIN (SELECT date_trunc('day', event_time) AS day, "
+    "    COUNT(event_time) AS carts FROM sr_local_db.cart_events_direct "
+    "    GROUP BY date_trunc('day', event_time)) c ON v.day = c.day "
+    "  LEFT JOIN (SELECT date_trunc('day', event_time) AS day, "
+    "    COUNT(event_time) AS purchases FROM sr_local_db.purchases_direct "
+    "    GROUP BY date_trunc('day', event_time)) p ON v.day = p.day) v "
+    "FULL OUTER JOIN (SELECT COALESCE(pv.day, ce.day, pu.day) AS day, "
+    "  pv.views AS viewers, ce.carts AS carters, pu.purchases AS purchasers "
+    "  FROM (SELECT DATE(event_time) AS day, COUNT(event_time) AS views "
+    "    FROM sr_local_db.page_views_direct GROUP BY DATE(event_time)) pv "
+    "  LEFT JOIN (SELECT DATE(event_time) AS day, COUNT(event_time) AS carts "
+    "    FROM sr_local_db.cart_events_direct GROUP BY DATE(event_time)) ce "
+    "    ON pv.day = ce.day "
+    "  LEFT JOIN (SELECT DATE(event_time) AS day, "
+    "    COUNT(event_time) AS purchases "
+    "    FROM sr_local_db.purchases_direct GROUP BY DATE(event_time)) pu "
+    "    ON pv.day = pu.day) d ON v.day = d.day "
     "ORDER BY day DESC LIMIT 1")
 _KPI_SQL = (
     "SELECT (SELECT COUNT(*) FROM sr_local_db.page_views_direct) AS page_views, "
@@ -1688,23 +1797,19 @@ def _lake_catalog_kind():
 
 def _latest_funnel_day():
     """Page 1's twin funnels tick from the stream: the latest day's stage
-    totals from both computation paths (the aggregate table and the direct
-    view), so the chart can move without a full page re-fetch."""
+    totals from both computation paths, read in ONE aligned statement (the
+    sync-rollup cells and the raw recompute share a snapshot) so the live
+    tick cannot reintroduce the two-consumer drift the payload fixed."""
     out = {"agg": None, "direct": None}
     try:
-        a = _query(_LATEST_AGG_SQL)
+        a = _query(_LATEST_ALIGNED_SQL)
         if a["rows"]:
             r = a["rows"][0]
-            out["agg"] = {"day": str(r[0]), "viewers": r[1],
+            day = str(r[0])
+            out["agg"] = {"day": day, "viewers": r[1],
                           "carters": r[2], "purchasers": r[3]}
-    except Exception:
-        pass
-    try:
-        d = _query(_LATEST_DIRECT_SQL)
-        if d["rows"]:
-            r = d["rows"][0]
-            out["direct"] = {"day": str(r[0]), "viewers": r[1],
-                             "carters": r[2], "purchasers": r[3]}
+            out["direct"] = {"day": day, "viewers": r[4],
+                             "carters": r[5], "purchasers": r[6]}
     except Exception:
         pass
     return out

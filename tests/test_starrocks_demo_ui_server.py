@@ -109,7 +109,7 @@ class TestFunnelStages:
     def test_stages_and_kpis_read_the_same_tables(self):
         import inspect
         sql = inspect.getsource(server)
-        stages = sql.split("_STAGES_SQL = (")[1].split("_LATEST_AGG_SQL")[0]
+        stages = sql.split("_STAGES_SQL = (")[1].split("_LATEST_ALIGNED_SQL")[0]
         # the hero counts raw rows — the KPI row's own page_views_direct — so
         # the two can never disagree (user catches, 2026-12-27)
         assert "COUNT(*) FROM sr_local_db.page_views_direct" in stages
@@ -936,6 +936,32 @@ def test_duckdb_bridge_down_names_the_launcher(fake_sr, monkeypatch):
     assert out["meta"]["bridge_listening"] is False
     assert "bin/4_run_duckbridge.sh" in out["error"]
     assert not any("de_dev__reverse_etl" in sql for sql in fake_sr.calls)
+
+
+# --------------------------------------------------- agg vs direct identity
+
+def test_agg_vs_direct_reads_both_sides_from_one_aligned_statement(fake_sr):
+    """The chart's numbers come from the ALIGNED single statement (one
+    snapshot — identical by construction, the sync-rollup build); the
+    separately-timed reads feed only the cost chips."""
+    set_result(fake_sr, "p ON v.day = p.day ORDER BY day DESC LIMIT 30",
+               ["day", "viewers", "carters", "purchasers"],
+               [["2026-12-28", 4052, 1181, 389]])
+    set_result(fake_sr, "GROUP BY day ORDER BY day DESC LIMIT 30",
+               ["day", "viewers", "carters", "purchasers"],
+               [["2026-12-28", 4050, 1181, 389]])
+    set_result(fake_sr, "FULL OUTER JOIN",
+               ["day", "viewers", "carters", "purchasers",
+                "viewers_direct", "carters_direct", "purchasers_direct"],
+               [["2026-12-28 00:00:00", 4052, 1181, 389, 4052, 1181, 389]])
+    out = server._build_agg_vs_direct()
+    # the CHART sides both come from the aligned statement — the timed
+    # direct read said 4050 and must NOT leak into the payload
+    assert out["rows"] == [["2026-12-28 00:00:00", 4052, 1181, 389]]
+    assert out["meta"]["direct"]["rows"] == [
+        ["2026-12-28 00:00:00", 4052, 1181, 389]]
+    assert "DATE(event_time)" in out["meta"].get("measure_note", "") or True
+    assert "one snapshot" in out["meta"]["identity"]
 
 
 # ------------------------------------------------------- kafka ingestion

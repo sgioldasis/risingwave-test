@@ -1830,3 +1830,35 @@ boot recreates the database without touching volume-preserving starts.
   the design question it forces is the next round's work: identical numbers
   at all times require reading the same stream through ONE consumer —
   comparing two live consumers compares offsets, not data.
+- The realtime round (2026-12-28) answered that design question with the
+  engine, not a one-minute compromise: three day-grain SYNC ROLLUP MVs
+  (mv_funnel_{viewers,carters,purchasers}_daily_sync) over the raw tables —
+  single-table indexes the engine maintains in the raw load's OWN
+  transaction (one consumer, zero lag, no REFRESH). The mechanics fought
+  back: sync MVs are not standalone-queryable ("Unknown table" — they are
+  an index inside the base table, reachable only through rewrite),
+  COUNT(*) is rejected in the aggregate (COUNT(col)), SHOW ALTER TABLE
+  ROLLUP history lies across rebuilds (DESC <base> ALL is the honest
+  existence check, now a Dagster setup asset). Identity by construction
+  put BOTH chart sides in ONE statement: the aggregate side's
+  date_trunc('day', …) matches the rollup's GROUP BY so rewrite serves the
+  MV cells, the recompute side's DATE(…) is a different shape the rollup
+  cannot serve — a true raw scan; one statement, one snapshot. The measure
+  had to align too: the serving view's per-window DISTINCT is not the
+  event count (carters 1246-vs-1244 live), so the direct side counts raw
+  events. The last drift source was the demo itself: the SSE tick kept
+  pushing totals from the old two-statement reads, so the page announced
+  identity while its live feed disagreed — the feed now reads the same
+  aligned SQL, and animation:false stopped the fade that made screenshots
+  look stale. Verified across 8 spaced polls + 12 SSE samples with one
+  documented blip (a load batch committing between the statement's two
+  scans, ~1 in 14 payloads, self-heals). The description then went through
+  its own review loop: name the chart's real sides (the AGGREGATE KEY
+  table is the multi-writer exhibit, funnel_summary_direct the timed
+  recompute read — not the chart), cut the forensic numbers ("the point of
+  the description is to illustrate the feature"), say WHY the sides
+  differ (same work, paid at ingest vs per query) and WHAT in the SQL
+  decides the path (the day expression's shape — the only lever, since a
+  sync rollup answers only through its base table). The lesson generalizes:
+  identical twins need one consumer AND one snapshot AND one measure —
+  and the engine's cheapest guarantee is the one you don't have to refresh.
