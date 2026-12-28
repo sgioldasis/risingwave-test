@@ -1915,3 +1915,32 @@ boot recreates the database without touching volume-preserving starts.
   and the credential story on page 3. Descriptions illustrate features;
   mechanisms justify claims; a page that states a property without its
   cause is an assertion, not a demo.
+- The one-consumer-theorem round (2026-12-28) applied page 2's invariant
+  to its sibling page. Page 6's chart compared the sync MV against the
+  AGGREGATE KEY twin — two ingest-maintained mechanisms fed by two
+  independent Routine Load consumers — so every snapshot caught their
+  offset gap: a rolling few-seconds drift that flips direction and never
+  settles while the producer runs (four probes, four different
+  footprints). The construction that removes it ports cleanly: the chart
+  now reads ONE consumer two ways in ONE statement — the bare
+  SUM(amount) per type that the rollup serves (EXPLAIN: rollup:
+  mv_wallet_type_rollup, and the scan output IS the pre-aggregated
+  column sum(mv_sum_amount)) vs SUM(amount + 0), a different aggregate
+  input the rollup cannot serve (EXPLAIN: rollup:
+  wallet_transactions_log) — identical by construction, the zero-lag
+  claim proven live instead of asserted under an asterisk. The design
+  principle that chose it: a FEATURE page demonstrates the feature, not
+  an ingestion artifact — the offset-gap lesson belongs to the Kafka
+  page, where the lag column tells it. And the concept-vs-construction
+  distinction answered "isn't this page 2?": the CONSTRUCTION (one
+  consumer, one snapshot, one measure) is the demo family's shared
+  invariant — the only drift-free shape — while the FEATURES differ
+  (page 2: the AGGREGATE KEY table model; page 6: the MV object, its
+  rewrite transparency, its COUNT(*) and Unknown-table gotchas). The
+  lineage was rebuilt with the redesign: the MV node is the surface, the
+  read never names it (rewrite swaps in at plan time — a readNote now
+  says so, mirroring the rewrite pages), the twin's branch renders
+  dimmed, and a stale surface key that matched no card ("Base-table
+  aggregate — served by the sync MV") left with the old chart. A twin
+  kept for its merge-rules lesson does not need a live chart; a drift
+  kept for honesty does not belong on the page whose claim it contradicts.

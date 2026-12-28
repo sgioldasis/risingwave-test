@@ -645,16 +645,31 @@ def _build_wallet_sync_mv():
     # BASE table and the optimizer serves the aggregate from the MV — that
     # transparency is the feature. (The Superset chart reads the base table
     # too; only SHOW MATERIALIZED VIEWS sees the MV object itself.)
-    mv_base = _query(
-        "SELECT type, SUM(amount) AS total_amount, "
-        "COUNT(transaction_id) AS event_count, "
-        "MAX(event_time) AS last_event_time "
-        "FROM sr_local_db.wallet_transactions_log GROUP BY type ORDER BY type")
-    agg = _query(
-        "SELECT type, total_amount, event_count, last_event_time "
-        "FROM sr_local_db.wallet_type_totals_agg ORDER BY type")
-    return {"columns": mv_base["columns"], "rows": mv_base["rows"],
-            "meta": {"aggregate_key": agg}}
+    #
+    # The chart's two sides read ONE consumer's data in ONE statement
+    # (page 2's construction): the MV side groups by the bare column —
+    # EXPLAIN: rollup: mv_wallet_type_rollup — and the recompute side sums
+    # the expression amount + 0, a different aggregate input the rollup
+    # cannot serve — EXPLAIN: rollup: wallet_transactions_log. The old
+    # comparison (the AGGREGATE KEY twin) is fed by its OWN Routine Load
+    # consumer, so any snapshot of the two tables catches their offset gap
+    # — a rolling few-seconds drift (page 2's lesson: comparing two live
+    # consumers compares offsets, not data). Identical by construction
+    # needs one consumer, one snapshot, one measure.
+    aligned = _query(
+        "SELECT COALESCE(m.type, r.type) AS type, "
+        "m.total AS mv_total, r.total AS raw_total, "
+        "m.cnt AS event_count, m.last AS last_event_time "
+        "FROM (SELECT type, SUM(amount) AS total, "
+        "COUNT(transaction_id) AS cnt, MAX(event_time) AS last "
+        "FROM sr_local_db.wallet_transactions_log GROUP BY type) m "
+        "FULL OUTER JOIN "
+        "(SELECT type, SUM(amount + 0) AS total "
+        "FROM sr_local_db.wallet_transactions_log GROUP BY type) r "
+        "ON m.type = r.type ORDER BY type")
+    return {"columns": aligned["columns"], "rows": aligned["rows"],
+            "meta": {"identity": "one consumer, one snapshot — identical "
+                                 "by construction"}}
 
 
 def _rewrite_pair(sql):
@@ -1860,18 +1875,26 @@ def _live_pages():
             "agg": [{"type": r[0], "agg_total": str(r[1])} for r in a["rows"]]}
     except Exception:
         out["unique-key"] = None
-    # page 06: the radar's two sides — the rollup-served read (the same
-    # per-type query the sync MV answers) and the AGGREGATE twin
+    # page 06: the chart's two sides — ONE aligned statement (the
+    # rollup-served read vs the +0 recompute the rollup cannot serve),
+    # one snapshot, identical by construction (the AGGREGATE KEY twin is
+    # not charted: its own consumer would put a rolling offset gap in
+    # every snapshot — page 2's lesson)
     try:
-        mv = _query("SELECT type, SUM(amount) AS total_amount, "
-                    "COUNT(*) AS event_count, MAX(event_time) AS last_event_time "
-                    "FROM sr_local_db.wallet_transactions_log GROUP BY type ORDER BY type")
-        ag = _query("SELECT type, total_amount FROM sr_local_db.wallet_type_totals_agg "
-                    "ORDER BY type")
+        al = _query(
+            "SELECT COALESCE(m.type, r.type) AS type, "
+            "m.total AS mv_total, r.total AS raw_total, "
+            "m.cnt AS event_count, m.last AS last_event_time "
+            "FROM (SELECT type, SUM(amount) AS total, "
+            "COUNT(transaction_id) AS cnt, MAX(event_time) AS last "
+            "FROM sr_local_db.wallet_transactions_log GROUP BY type) m "
+            "FULL OUTER JOIN (SELECT type, SUM(amount + 0) AS total "
+            "FROM sr_local_db.wallet_transactions_log GROUP BY type) r "
+            "ON m.type = r.type ORDER BY type")
         out["sync-rollup-mv"] = {
-            "mv": [{"type": r[0], "sum": str(r[1]), "event_count": r[2],
-                    "last_event_time": str(r[3])} for r in mv["rows"]],
-            "agg": [{"type": r[0], "sum": str(r[1])} for r in ag["rows"]]}
+            "mv": [{"type": r[0], "sum": str(r[1]), "event_count": r[3],
+                    "last_event_time": str(r[4])} for r in al["rows"]],
+            "raw": [{"type": r[0], "sum": str(r[2])} for r in al["rows"]]}
     except Exception:
         out["sync-rollup-mv"] = None
     # page 12: the grouping-sets rollup, the page's own SQL shape

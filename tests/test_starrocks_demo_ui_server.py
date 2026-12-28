@@ -254,13 +254,24 @@ class TestSqlShapes:
         # (seen live 2026-12-20). The page must name the base table and let
         # the optimizer serve the aggregate from the MV.
         set_result(fake_sr, "wallet_transactions_log",
-                   ["type", "total_amount"], [])
-        set_result(fake_sr, "wallet_type_totals_agg",
-                   ["type", "total_amount"], [])
+                   ["type", "mv_total", "raw_total", "event_count",
+                    "last_event_time"], [])
         out = server._build_wallet_sync_mv()
         for sql in fake_sr.calls:
             assert "mv_wallet_type_rollup" not in sql
+            # the AGGREGATE twin is not charted — its own Routine Load
+            # consumer puts a rolling offset gap in any two-table snapshot
+            assert "wallet_type_totals_agg" not in sql
         assert any("wallet_transactions_log" in sql for sql in fake_sr.calls)
+        # page 2's construction, ported: ONE statement carries both sides —
+        # the rollup-served bare SUM and the +0 bypass the rollup cannot
+        # serve (EXPLAIN: rollup: mv_wallet_type_rollup vs
+        # rollup: wallet_transactions_log) — so the numbers are identical
+        # by construction instead of agreeing "eventually"
+        aligned = [sql for sql in fake_sr.calls if "FULL OUTER JOIN" in sql]
+        assert len(aligned) == 1
+        assert "SUM(amount) AS total" in aligned[0]
+        assert "SUM(amount + 0)" in aligned[0]
 
 
 # ------------------------------------------------------- rewrite-off session

@@ -463,9 +463,10 @@ const _FEATURE_DECL = [
      "A materialized view is a query whose result the engine stores and maintains for you. StarRocks has two kinds, and this page shows the rarer one: the SYNCHRONOUS (rollup) MV, maintained inside the write path — every insert to the base table updates the aggregate in lockstep. There is no REFRESH statement at all: refresh IS the write, lag is zero.",
      "mv_wallet_type_rollup aggregates SUM / COUNT / MAX per wallet type over wallet_transactions_log. It's the odd one out in this repo: every other MV here is asynchronous and needs an explicit REFRESH (which is where all the staleness-handling work went — pages 6, 7, 10). Zero lag, zero refresh machinery.",
      "Why zero lag, zero refresh — structurally, not as a performance trick: there are no two copies to reconcile. The MV is an index INSIDE the base table, and every insert applies its aggregate delta (SUM += value, COUNT += 1, MAX = max(old, new)) in the load's own transaction — the raw row and the aggregate advance on ONE timeline, atomically. An async MV must re-run a query to discover what changed (that is what a REFRESH is); a rollup never re-discovers anything — each arriving row hands the engine its own update: O(row) work during ingest instead of O(history) work after the fact.",
-     "Two gotchas, both learned the hard way: COUNT(*) is rejected at creation (use COUNT(real_column)), and a sync MV is NOT a standalone table — querying mv_wallet_type_rollup by name fails with \"Unknown table\". You query the BASE table below and the optimizer serves the aggregate from the MV; that transparency is the feature."],
+     "Two gotchas, both learned the hard way: COUNT(*) is rejected at creation (use COUNT(real_column)), and a sync MV is NOT a standalone table — querying mv_wallet_type_rollup by name fails with \"Unknown table\". You query the BASE table below and the optimizer serves the aggregate from the MV; that transparency is the feature.",
+     "Why the chart does not compare the AGGREGATE KEY twin live: the twin (SQL block below) is fed by its OWN Routine Load consumer, so any snapshot of the two tables catches their offset gap — while the producer runs, the most recent few seconds of rows are always mid-flight, and the drift rolls: which types differ and which side is ahead changes every few seconds (page 2's lesson: comparing two live consumers compares offsets, not data). So the chart reads ONE consumer two ways instead: the rollup-served cells vs a recompute the rollup cannot serve (SUM(amount + 0) — a different aggregate input; EXPLAIN says rollup: mv_wallet_type_rollup vs rollup: wallet_transactions_log) — ONE statement, one snapshot, identical by construction. The identical bars are the zero-lag claim, proven live."],
    vs:{with:"Zero-lag aggregate maintained by the engine itself — no REFRESH jobs, no staleness window, queries hit an index.", without:"Aggregate the full log at query time (cost grows with the log) or maintain a summary table with your own triggers/jobs."},
-   sql:"-- THE TABLES: one base table, two aggregates over the SAME column — built\n-- by different mechanisms, compared live by the chart. The base is the\n-- DUPLICATE KEY log from page 2; the chart's TEAL bars read its twin\n-- wallet_type_totals_agg, an AGGREGATE KEY table whose column annotations\n-- ARE the merge rules: each event arrives -> total_amount SUM adds the\n-- amount, event_count SUM adds 1, last_event_time REPLACE keeps the\n-- newest — maintained by INGESTION (a Routine Load, the page 1 pattern),\n-- not by a query\nCREATE TABLE sr_local_db.wallet_type_totals_agg (\n  type VARCHAR(16),\n  total_amount DECIMAL(38,9) SUM,\n  event_count BIGINT SUM,\n  last_event_time DATETIME REPLACE\n) AGGREGATE KEY (type) DISTRIBUTED BY HASH (type);\n\n-- THE MECHANISM: a SYNCHRONOUS (rollup) MV over that base — every write\n-- updates this aggregate in lockstep; refresh IS the write; NO REFRESH\n-- statement exists. Gotcha: COUNT(*) is rejected here — COUNT(real_column)\n-- works\nCREATE MATERIALIZED VIEW mv_wallet_type_rollup AS\nSELECT type, SUM(amount) AS total_amount, COUNT(transaction_id) AS event_count,\n       MAX(event_time) AS last_event_time\nFROM sr_local_db.wallet_transactions_log GROUP BY type\n\n-- THE READS: the chart's two series, verbatim.\n-- 1. the ORANGE series: you name the BASE table — the optimizer serves the\n--    MV. A sync MV is NOT a standalone table: querying mv_wallet_type_rollup\n--    by name fails with \"Unknown table\" — that transparency is the feature\nSELECT type, SUM(amount), COUNT(transaction_id), MAX(event_time)\nFROM sr_local_db.wallet_transactions_log GROUP BY type ORDER BY type\n\n-- 2. the TEAL series: the AGGREGATE KEY twin — same numbers, maintained at\n--    ingest instead of at query-serve time\nSELECT type, total_amount, event_count, last_event_time\nFROM sr_local_db.wallet_type_totals_agg ORDER BY type",
+   sql:"-- THE TABLES: one base table, two aggregates over the SAME column — built\n-- by different mechanisms, compared live by the chart. The base is the\n-- DUPLICATE KEY log from page 2; the chart's TEAL bars read its twin\n-- wallet_type_totals_agg, an AGGREGATE KEY table whose column annotations\n-- ARE the merge rules: each event arrives -> total_amount SUM adds the\n-- amount, event_count SUM adds 1, last_event_time REPLACE keeps the\n-- newest — maintained by INGESTION (a Routine Load, the page 1 pattern),\n-- not by a query\nCREATE TABLE sr_local_db.wallet_type_totals_agg (\n  type VARCHAR(16),\n  total_amount DECIMAL(38,9) SUM,\n  event_count BIGINT SUM,\n  last_event_time DATETIME REPLACE\n) AGGREGATE KEY (type) DISTRIBUTED BY HASH (type);\n\n-- THE MECHANISM: a SYNCHRONOUS (rollup) MV over that base — every write\n-- updates this aggregate in lockstep; refresh IS the write; NO REFRESH\n-- statement exists. Gotcha: COUNT(*) is rejected here — COUNT(real_column)\n-- works\nCREATE MATERIALIZED VIEW mv_wallet_type_rollup AS\nSELECT type, SUM(amount) AS total_amount, COUNT(transaction_id) AS event_count,\n       MAX(event_time) AS last_event_time\nFROM sr_local_db.wallet_transactions_log GROUP BY type\n\n-- THE READS: the chart's two sides — ONE statement, one snapshot.\n-- The AMBER side groups by the bare column — the optimizer serves it\n-- from the rollup (EXPLAIN: rollup: mv_wallet_type_rollup, and the\n-- scan output IS the pre-aggregated column sum(mv_sum_amount)). A sync\n-- MV is NOT a standalone table: querying mv_wallet_type_rollup by name\n-- fails with \"Unknown table\" — that transparency is the feature. The\n-- TEAL side sums the expression amount + 0 — a different aggregate\n-- input the rollup cannot serve (EXPLAIN: rollup:\n-- wallet_transactions_log): a true recompute of the same measure, from\n-- the same rows, in the same snapshot.\nSELECT COALESCE(m.type, r.type) AS type,\n  m.total AS mv_total, r.total AS raw_total,\n  m.cnt AS event_count, m.last AS last_event_time\nFROM (SELECT type, SUM(amount) AS total, COUNT(transaction_id) AS cnt,\n        MAX(event_time) AS last\n      FROM sr_local_db.wallet_transactions_log GROUP BY type) m\n        -- ^ the AGGREGATE side (rollup-served cells)\nFULL OUTER JOIN (SELECT type, SUM(amount + 0) AS total  -- +0 → raw scan\n      FROM sr_local_db.wallet_transactions_log GROUP BY type) r\n        -- ^ the RECOMPUTE side (raw)\nON m.type = r.type\nORDER BY type\n\n-- THE AGGREGATE KEY TWIN — the page's second ingest-maintained\n-- mechanism, kept for its merge-rules lesson (the column annotations\n-- ARE the merge rules). It is NOT charted live: it is fed by its own\n-- Routine Load consumer, so a snapshot comparison against the rollup\n-- catches their offset gap — a rolling few-seconds drift (page 2's\n-- lesson: comparing two live consumers compares offsets, not data).\n-- Identical by construction needs one consumer — the construction\n-- above reads one.\nSELECT type, total_amount, event_count, last_event_time\nFROM sr_local_db.wallet_type_totals_agg ORDER BY type",
    poll:10},
   {id:"rewrite-rollup", dbu0:true, value:{perf:4,dev:3,rti:1,ai:1}, fresh:"near", cat:"Performance", title:"Transparent query rewrite — async MV over Iceberg",
    superset:"query-rewrite-demo",
@@ -2234,21 +2235,21 @@ RENDERERS["upsert-semantics"] = function(gen){
 RENDERERS["sync-rollup-mv"] = function(gen){
   stage.innerHTML = "";
   blurbCard(stage, FE("sync-rollup-mv").blurb, FE("sync-rollup-mv").vs);
-  const div = chartCard(stage, "Per type — sync MV (via the base table) vs AGGREGATE KEY");
+  const div = chartCard(stage, "Per type — sync MV (rollup-served) vs raw recompute");
   const tbl = el("div"); stage.appendChild(tbl);
   sqlDetails(stage, FE("sync-rollup-mv").sql);
   get("/api/wallet/sync-mv").then(p => {
     if (gen !== routeGen) return;
     if (chartError(div, p)) return;
-    const mv = rowsBy(p), ag = rowsBy(p.meta.aggregate_key);
-    const types = [...new Set([...mv.map(r => r.type), ...ag.map(r => r.type)])].sort();
-    const m = {mv: Object.fromEntries(mv.map(r => [r.type, r])),
-               ag: Object.fromEntries(ag.map(r => [r.type, r]))};
+    const rows = rowsBy(p);
+    const types = [...new Set(rows.map(r => r.type))].sort();
+    const m = Object.fromEntries(rows.map(r => [r.type, r]));
     // diverging horizontal bars: positives extend right, the reversal
     // extends LEFT of a visible zero line — the radar put a negative
     // vertex at the chart's center where it read as "0" (user catch
     // 2026-12-27, twice). The two bars per type landing at the same
-    // value IS the page's point: rewrite and ingest maintenance agree.
+    // value IS the page's point: the rollup cells are exactly as
+    // current as the raw rows — zero-lag, proven at every tick.
     const kfmt = v => Math.abs(v) >= 1000
       ? `${(v / 1000).toFixed(0)}k` : String(Math.round(v));
     // labels INSIDE the bars (sign-aware edge), full 2-decimal values —
@@ -2264,16 +2265,19 @@ RENDERERS["sync-rollup-mv"] = function(gen){
         axisLabel: {color: C.muted, fontSize: 10, formatter: kfmt},
         splitLine: {lineStyle: {color: "rgba(255,255,255,.07)"}}}),
       yAxis: Object.assign(baseChart().yAxis, {type: "category", data: types,
+        // read top-down like the table below — a category axis renders
+        // index 0 at the BOTTOM by default, which read reversed vs the table
+        inverse: true,
         axisLine: {lineStyle: {color: C.line}}}),
       series: [
-        {name: "sync MV (base-table query, rewritten)", type: "bar",
-         data: types.map(t => tipLbl(Number(m.mv[t]?.total_amount || 0))),
+        {name: "sync MV (rollup-served)", type: "bar",
+         data: types.map(t => tipLbl(Number(m[t]?.mv_total || 0))),
          itemStyle: {color: C.amber, borderRadius: 4}, barMaxWidth: 15,
          label: {show: true, color: "#1f1e1d", fontSize: 10, fontWeight: 600,
                  formatter: q => Number(q.value).toLocaleString("en-US",
                    {minimumFractionDigits: 2, maximumFractionDigits: 2})}},
-        {name: "AGGREGATE KEY (ingest-maintained)", type: "bar",
-         data: types.map(t => tipLbl(Number(m.ag[t]?.total_amount || 0))),
+        {name: "recompute from raw (SUM(amount + 0))", type: "bar",
+         data: types.map(t => tipLbl(Number(m[t]?.raw_total || 0))),
          itemStyle: {color: C.teal, borderRadius: 4}, barMaxWidth: 15,
          label: {show: true, color: "#1f1e1d", fontSize: 10, fontWeight: 600,
                  formatter: q => Number(q.value).toLocaleString("en-US",
@@ -2283,25 +2287,25 @@ RENDERERS["sync-rollup-mv"] = function(gen){
     LIVE_TICKS.set("sync-rollup-mv", snap => {
       if (!document.body.contains(div)) { LIVE_TICKS.delete("sync-rollup-mv"); return; }
       const d = snap.badges && snap.badges.pages && snap.badges.pages["sync-rollup-mv"];
-      if (!d || !d.mv || !d.agg) return;
+      if (!d || !d.mv || !d.raw) return;
       const chart = mount._registry.get(div);
       if (!chart) return;
       const mvm = Object.fromEntries(d.mv.map(r => [r.type, Number(r.sum)]));
-      const agm = Object.fromEntries(d.agg.map(r => [r.type, Number(r.sum)]));
+      const rwm = Object.fromEntries(d.raw.map(r => [r.type, Number(r.sum)]));
       const opts = chart.getOption();
       const ts = opts.yAxis[0].data;
-      const all = [...new Set([...ts, ...d.mv.map(r => r.type), ...d.agg.map(r => r.type)])].sort();
-      const v0 = all.map(t => mvm[t] || 0), v1 = all.map(t => agm[t] || 0);
+      const all = [...new Set([...ts, ...d.mv.map(r => r.type), ...d.raw.map(r => r.type)])].sort();
+      const v0 = all.map(t => mvm[t] || 0), v1 = all.map(t => rwm[t] || 0);
       const s0 = all.map(t => tipLbl(mvm[t] || 0));
-      const s1 = all.map(t => tipLbl(agm[t] || 0));
+      const s1 = all.map(t => tipLbl(rwm[t] || 0));
       // the table ticks with the chart — same snapshot, same numbers
       if (document.body.contains(tbl)) {
         tbl.innerHTML = "";
-        tableCard(tbl, "The rollup twins, row by row — sync MV read vs AGGREGATE — live", {
-          columns: ["type", "total_amount (sync MV)", "agg_total (AGGREGATE)",
+        tableCard(tbl, "Row by row — sync MV read vs raw recompute", {
+          columns: ["type", "total_amount (sync MV)", "raw_total (recompute from raw)",
             "event_count", "last_event_time"],
           rows: d.mv.map(r => [r.type, Number(r.sum).toFixed(2),
-            agm[r.type] == null ? null : Number(agm[r.type]).toFixed(2),
+            rwm[r.type] == null ? null : Number(rwm[r.type]).toFixed(2),
             r.event_count, r.last_event_time])}, 10);
       }
       const prevV = opts.series[0].data.map(x =>
@@ -2321,16 +2325,15 @@ RENDERERS["sync-rollup-mv"] = function(gen){
       }
     });
     // amounts arrive with 9 decimals from the DECIMAL type — two is
-    // what a person reads (user catch 2026-12-27). The AGGREGATE twin
-    // sits beside the MV total so the chart's agreement is checkable
-    // row by row (mirrors page 3's twin table)
-    const agRow = Object.fromEntries(
-      rowsBy(p.meta.aggregate_key).map(r => [r.type, r.total_amount]));
+    // what a person reads (user catch 2026-12-27). The raw recompute
+    // sits beside the MV total so the construction's agreement is
+    // checkable row by row
     const r2 = x => (x == null || isNaN(Number(x))) ? x : Number(x).toFixed(2);
-    tableCard(tbl, "The rollup twins, row by row — sync MV read vs AGGREGATE", {
-      columns: ["type", "total_amount (sync MV)", "agg_total (AGGREGATE)",
+    tableCard(tbl, "Row by row — sync MV read vs raw recompute", {
+      columns: ["type", "total_amount (sync MV)", "raw_total (recompute from raw)",
         "event_count", "last_event_time"],
-      rows: p.rows.map(r => [r[0], r2(r[1]), r2(agRow[r[0]]), r[2], r[3]])}, 10);
+      rows: rows.map(r => [r.type, r2(r.mv_total), r2(r.raw_total),
+        r.event_count, r.last_event_time])}, 10);
   });
 };
 
@@ -4037,10 +4040,11 @@ const LINEAGE = {
       ["wallet_transactions_log","mv_wallet_type_rollup"],
     ],
     surfaces: {
-      "Per type — sync MV (via the base table) vs AGGREGATE KEY":"mv_wallet_type_rollup",
-      "Base-table aggregate — served by the sync MV":"mv_wallet_type_rollup"},
-    readMatch: {"Per type — sync MV (via the base table) vs AGGREGATE KEY": ["wallet_transactions_log", "wallet_type_totals_agg"],
-      "Base-table aggregate — served by the sync MV": ["wallet_transactions_log"]} },
+      "Per type — sync MV (rollup-served) vs raw recompute":"mv_wallet_type_rollup",
+      "Row by row — sync MV read vs raw recompute":"mv_wallet_type_rollup"},
+    readMatch: {"Per type — sync MV (rollup-served) vs raw recompute": ["wallet_transactions_log"],
+      "Row by row — sync MV read vs raw recompute": ["wallet_transactions_log"]},
+    readNote: "The read never names the MV — transparent rewrite serves the bare GROUP BY from the rollup cells (EXPLAIN: rollup: mv_wallet_type_rollup); the +0 shape is the bypass the rollup cannot serve (EXPLAIN: rollup: wallet_transactions_log). The AGGREGATE KEY twin is not charted: its own Routine Load consumer would put a rolling offset gap in every snapshot (page 2's lesson). Click the MV node for its CREATE."},
 
   "rewrite-rollup": { nodes: [
       {id:"databricks_uc", label:"databricks_uc", type:"C", sub:"external catalog — UC's Iceberg REST endpoint (needs the VPN)", ly:0},
