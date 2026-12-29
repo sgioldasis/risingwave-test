@@ -387,7 +387,7 @@ function baseChart(){
 const _FEATURE_DECL = [
   {id:"", title:"Overview", sub:"Start here",
    doc:"https://docs.starrocks.io/docs/introduction/Features/"},
-  {id:"ingest-aggregates", dbu0:true, value:{perf:4,dev:3,rti:5,ai:1}, fresh:"realtime", cat:"Ingestion", title:"Ingest-maintained aggregates (AGGREGATE KEY)",
+  {id:"ingest-aggregates", dbu0:true, value:{perf:4,dev:3,rti:5,ai:1}, fresh:"realtime", cat:"Ingestion", cat2:"Performance", title:"Ingest-maintained aggregates (AGGREGATE KEY)",
    superset:"funnel-dashboard",
    doc:"https://docs.starrocks.io/docs/loading/kafka/RoutineLoad/",
    sub:"Aggregation paid at ingest instead of at query time",
@@ -434,7 +434,7 @@ const _FEATURE_DECL = [
    vs:{with:"Declarative scheduled upsert-refresh (SUBMIT TASK) — idempotent by key, no external orchestrator.", without:"Your own scheduler plus MERGE/upsert plumbing to keep the summary current."},
    sql:"-- THE TABLE MODEL: UNIQUE KEY — re-inserting a key REPLACES the whole\n-- row (no partial-column updates, no delete-via-load: the simple model)\nCREATE TABLE sr_local_db.wallet_type_totals_unique (\n  type VARCHAR(32) NOT NULL, total DECIMAL(38,9), updated_at DATETIME\n) UNIQUE KEY (type) DISTRIBUTED BY HASH(type);\n\n-- THE SCHEDULE: the ENGINE runs the refresh — no external orchestrator.\n-- Wrapped in SUBMIT TASK wallet_type_totals_unique_refresh\n-- SCHEDULE EVERY (INTERVAL 1 MINUTE). Idempotent by key: each tick\n-- re-upserts whole rows. Its twin wallet_type_totals_agg (AGGREGATE KEY)\n-- merges at ingest instead — same result, opposite timing\nINSERT INTO wallet_type_totals_unique\nSELECT type, SUM(amount) total, now()\nFROM wallet_transactions_direct_kafka GROUP BY type\n\n-- THE READS: the page's table and the task registry, verbatim:\nSELECT type, total, updated_at\nFROM sr_local_db.wallet_type_totals_unique ORDER BY total DESC\n\nSELECT TASK_NAME, SCHEDULE, CREATOR FROM information_schema.tasks\nWHERE `DATABASE` = \'sr_local_db\'\n\n-- the chart's second series — the AGGREGATE twin (its DDL is on page 4):\nSELECT type, total_amount, event_count, last_event_time\nFROM sr_local_db.wallet_type_totals_agg ORDER BY type",
    poll:15},
-  {id:"inverted-index", dbu0:true, value:{perf:4,dev:3,rti:1,ai:0}, cat:"Performance", title:"Inverted index (GIN) — text search inside the engine",
+  {id:"inverted-index", dbu0:true, value:{perf:4,dev:3,rti:1,ai:0}, cat:"Data Modeling", cat2:"Performance", title:"Inverted index (GIN) — text search inside the engine",
    superset:null,
    doc:"https://docs.starrocks.io/docs/table_design/index/inverted_index/",
    sub:"A term→row map built at load time — MATCH predicates consult it, %LIKE% never can",
@@ -465,7 +465,7 @@ const _FEATURE_DECL = [
    poll:0,
    actions:[{kind:"stream-load", label:"Stream load two batches",
              cap:"One click, four loads:\n① a clean batch lands;\n② the SAME label is re-posted and lands nothing (exactly-once);\n③ a second batch carries one deliberately broken row — its good rows land, the bad row is filtered but KEPT in the rejection ledger (SR syncs it lazily, so it may surface a beat later);\n④ a flexible partial update re-sends one column of an existing row (SR 4.2: untouched columns keep their first-write values)."}]},
-  {id:"delete-via-load", dbu0:true, value:{perf:2,dev:4,rti:4,ai:1}, fresh:"realtime", cat:"Ingestion", title:"Delete-via-load — CDC corrections as data",
+  {id:"delete-via-load", dbu0:true, value:{perf:2,dev:4,rti:4,ai:1}, fresh:"realtime", cat:"Data Modeling", title:"Delete-via-load — CDC corrections as data",
    superset:null,
    doc:"https://docs.starrocks.io/docs/loading/Load_to_Primary_Key_tables/",
    sub:"Upserts, corrections and tombstones ride in the rows — no SQL session",
@@ -479,7 +479,7 @@ const _FEATURE_DECL = [
    poll:0,
    actions:[{kind:"delete-via-load", label:"Fire a CDC tombstone",
              cap:"Upserts 3 rows, corrects one (__op=0), tombstones another (__op=1). __op is reversed from intuition: 0 upserts, 1 deletes."}]},
-  {id:"sync-rollup-mv", dbu0:true, value:{perf:4,dev:4,rti:4,ai:1}, fresh:"realtime", cat:"Ingestion", title:"Synchronous rollup MV (zero-lag aggregation)",
+  {id:"sync-rollup-mv", dbu0:true, value:{perf:4,dev:4,rti:4,ai:1}, fresh:"realtime", cat:"Ingestion", cat2:"Performance", title:"Synchronous rollup MV (zero-lag aggregation)",
    superset:"wallet-upsert-demo",
    doc:"https://docs.starrocks.io/docs/sql-reference/sql-statements/materialized_view/CREATE_MATERIALIZED_VIEW/",
    sub:"An aggregate index maintained by the storage engine itself",
@@ -535,7 +535,7 @@ const _FEATURE_DECL = [
    actions:[{kind:"rewrite-explain", query:"join",
              label:"EXPLAIN both sessions",
              cap:"join MV substitution vs the hashed join"}]},
-  {id:"approximate-distincts", dbu0:true, value:{perf:5,dev:3,rti:2,ai:1}, fresh:"realtime", cat:"Performance", title:"Exact, BITMAP, HLL — and THETA overlap",
+  {id:"approximate-distincts", dbu0:true, value:{perf:5,dev:3,rti:2,ai:1}, fresh:"realtime", cat:"SQL", cat2:"Performance", title:"Exact, BITMAP, HLL — and THETA overlap",
    superset:"funnel-dashboard",
    doc:"https://docs.starrocks.io/docs/sql-reference/sql-functions/bitmap-functions/",
    sub:"Three ways to count uniques — and when the approximation is exact",
@@ -780,7 +780,7 @@ const CHAPTERS = [
     "duckdb-bridge"]},
   {n: 6, title: "AI inside the engine", ids: ["python-udfs",
     "llm-adjudication"]},
-  {n: 7, title: "With RisingWave", ids: ["federated-serving",
+  {n: 7, title: "Federation & cost reduction", ids: ["federated-serving",
     "cached-serving"], rw: true},
 ];
 const _gate = _FEATURE_DECL.find(f => f.id === "rw-required");
@@ -1349,6 +1349,8 @@ RENDERERS[""] = function(gen){
     a.appendChild(el("div", "n", String(i + 1).padStart(2, "0")));
     if (f.cat){ const tag = el("span", "cat-tag"); tag.textContent = f.cat;
       tag.dataset.cat = f.cat; a.appendChild(tag); }
+    if (f.cat2){ const t2 = el("span", "cat-tag"); t2.textContent = f.cat2;
+      t2.dataset.cat = f.cat2; a.appendChild(t2); }
     const badges = el("div", "card-badges");
     if (f.dbu0){ const dbu = el("span", "cat-tag dbu", "0 DBU");
       dbu.title = "UC Iceberg REST + vended credentials: no Databricks compute, zero DBUs";

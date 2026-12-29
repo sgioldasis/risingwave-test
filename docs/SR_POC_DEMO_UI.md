@@ -37,9 +37,10 @@ orbit, scroll to zoom;
 Every feature carries three badges — on its overview card and in the header:
 
 - **Category** (one per feature, its main benefit): AI Integration (21, 22),
-  Ingestion (01, 02, 03, 04, 05, 15), Performance (07, 13, 17, 18, 19),
-  SQL (06, 08, 09, 10), Data Modeling (11, 12, 14, 16), Operations (20, 21, 22),
-  Lakehouse (23), Federation (24, 28), Cost Reduction (29). The RW gate (23) is a divider, not a
+  Ingestion (01, 03, 05), SQL (06, 08, 09, 10), Data Modeling (11, 12, 14,
+  15, 16), Operations (20, 21, 22), Lakehouse (23), Federation (24, 28),
+  Cost Reduction (29), AI Integration (25, 26) — with a second badge where
+  a page is also performance material: 02, 04, 07, 13 (Performance). The RW gate (23) is a divider, not a
   capability — no badge.
 - **0 DBU** (all features): every SR-served report replaces a
   Databricks-warehouse read. The four features that actually touch Databricks
@@ -110,7 +111,7 @@ result carries the nested probabilities the flat `sr_purchase_risk` row lacks.
 | | **Chapter 6 — AI inside the engine** | | |
 | 25 | Python UDFs + AI | User code inside the engine — and in-engine AI on top of it. The engine runs your Python per row: inline `type='Python'`, the CN's Python worker (python_envs validated at startup — bin/python3, full stdlib, pyarrow+grpcio in dist-packages), and the SSRF-guard contrast: native ai_complete is gated, UDFs are trusted user code — so a row can call an LLM, which is exactly what ai_risk is (in-engine AI built on this machinery; page 26 builds the full pipeline on it). The button calls the real ai_risk UDF (no writes) and shows the verdict JSON + worker round-trip; the chart unpacks the WHOLE response, one panel per question — the flag gauge (band = the ≥0.5 threshold, caption says "ms round trip" so the timing can't read as a score), the team choice as an exploded donut slice with the values in the legend (slice labels collided at every width, and the model's probabilities don't always sum to 1 — 80+60+20 seen live), and the urgency distribution over the question's named levels (routine (0) / today (1) / immediate (2) — the score is a position on that scale, not a probability; bare "score 0/1/2" said nothing — user catch: "what is score 0, 1, 2?"), captioned with the level the score sits at/between AND a second line pinning the confidence to that score (a bare "confidence 0.5" under a 60% bar read as the same number twice — user catch: "why is confidence 0.5 while in the chart it is 60%?") with every maximal bucket amber (the score can be fractional, and ties must light both — user catch: "does the chart depict all the information from the llm response?") | — |
 | 26 | LLM adjudication — the RW pipeline's SR twin | The same adapter contract as RisingWave's ai_risk, driven by a `SUBMIT TASK` every 10s (SR's floor) with an anti-join on unseen keys into a PK verdict table; a view unpacks the JSON. Risk-distribution + routing charts over the live verdicts, and the button adjudicates the next unseen purchase on demand (the task's INSERT, once, timed). The dashboard's AI Risk tab toggles between the engines | — |
-| | **Chapter 7 — With RisingWave (behind the gate)** | | |
+| | **Chapter 7 — Federation & cost reduction (behind the gate)** | | |
 | 27 | **The following pages need RisingWave** (section gate) | Everything before this page runs entirely inside StarRocks; the gate polls RW's health live and explains the ⏯️ resume path | — |
 | 28 | Federated hot + cold funnel serving | One SQL surface over RisingWave (JDBC catalog, hot) and Databricks Iceberg (UC REST, cold); the seam is RW's earliest window, not a calendar date. Needs RW live + the VPN | funnel-dashboard |
 | 29 | Live vs cached serving | RW-free at query time once built: MANUAL-refresh MV owns history + a direct window owns the tail; the cutoff prevents double-counting. Its views are built by the RW-dependent setup pass, so an SR-only start can't serve it yet | funnel-dashboard |
