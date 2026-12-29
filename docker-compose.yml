@@ -1038,6 +1038,10 @@ services:
       - "./dbt_starrocks:/workspace/dbt_starrocks"
       - "./data:/workspace/data:ro"
       - "./scripts:/workspace/scripts:ro"
+      # sql_loader reads sql/starrocks/*.sql at RUN time (the assets' DDL) —
+      # must be a live mount like orchestration: the baked image predates any
+      # new SQL file (funnel_sync_mvs FileNotFoundError, fresh stack 2026-12-29)
+      - "./sql:/workspace/sql:ro"
       - "dagster-storage:/workspace/dagster_storage"
       - "./sync_state:/workspace/sync_state"
       - "./pyproject.toml:/workspace/pyproject.toml:ro"
@@ -1133,6 +1137,9 @@ services:
       - "./dbt_starrocks:/workspace/dbt_starrocks"
       - "./data:/workspace/data:ro"
       - "./scripts:/workspace/scripts:ro"
+      # Same sql/ mount as the webserver — sql_loader reads sql/starrocks
+      # at run time (see the webserver's mount comment)
+      - "./sql:/workspace/sql:ro"
       - "dagster-storage:/workspace/dagster_storage"
       - "./sync_state:/workspace/sync_state"
       - "./pyproject.toml:/workspace/pyproject.toml:ro"

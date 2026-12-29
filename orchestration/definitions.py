@@ -1078,6 +1078,13 @@ defs = Definitions.merge(
             ml_trained_models,
             # StarRocks unified MV (cold-path-only, Pilot B)
             starrocks_unified_dbt_assets,
+            # The three day-grain sync rollups over the raw event tables
+            # (page 2's identity construction) — deps on the dbt raw models
+            # above; MUST be in this list: the setup jobs' AssetSelection
+            # names it, and a selection naming an asset outside this list
+            # hard-fails the whole code location (fresh-stack launch,
+            # 2026-12-29)
+            funnel_sync_mvs,
             # Casino production prerequisites
             casino_prd_proto_fetch,
             casino_prd_proto_compile,
