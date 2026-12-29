@@ -121,6 +121,11 @@ table.data th.num{text-align:right}
 table.data tr.ghost td{color:var(--muted);text-decoration:line-through;background:rgba(224,108,95,.07);box-shadow:inset 2px 0 0 var(--bad)}
 table.data tr.hl td{background:rgba(127,181,168,.12);box-shadow:inset 2px 0 0 #7fb5a8}
 table.data tr.hl-teal td{background:rgba(239,159,39,.10);box-shadow:inset 2px 0 0 var(--active)}
+/* the window page's per-session washes — deliberately NOT the chart's
+   teal/amber pair: same colors with different meanings on one page read
+   as linked (user catch). Alternating purple/blue, session parity */
+table.data tr.hl-purple td{background:rgba(167,139,250,.17);box-shadow:inset 3px 0 0 #a78bfa}
+table.data tr.hl-blue td{background:rgba(106,158,214,.17);box-shadow:inset 3px 0 0 #7fb3e8}
 table.data tr.hl-red td{background:rgba(239,68,68,.12);box-shadow:inset 2px 0 0 #ef4444}
 table.data tr:hover td{background:rgba(239,159,39,.05)}
 .scroll{max-height:320px;overflow:auto;scrollbar-width:thin}
@@ -3325,7 +3330,7 @@ RENDERERS["window-functions"] = function(gen){
     // firing (user ask: "all the rows in the same session same color")
     tableCard(mDiv, "One user's events through every window — rows colored by session (each color boundary is the 30-minute rule firing)",
       {columns: p.columns, rows: p.rows}, 12,
-      r => Number(r.session_no) % 2 === 0 ? "hl-teal" : "hl");
+      r => Number(r.session_no) % 2 === 0 ? "hl-purple" : "hl-blue");
     if (p.meta && p.meta.rollup)
       tableCard(rDiv, "The session rollup — the islands, measured",
         p.meta.rollup, 8);
