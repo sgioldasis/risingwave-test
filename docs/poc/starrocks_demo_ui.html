@@ -3354,11 +3354,15 @@ RENDERERS["window-functions"] = function(gen){
       });
       // the chart-to-table arithmetic, spelled out: every amber gap is a
       // pause, every pause starts exactly one session, and each user's
-      // FIRST session needs no pause — so pauses + users = sessions
+      // FIRST session needs no pause — so pauses + users = sessions.
+      // Appended to the CARD, not the fixed-height chart div (user catch:
+      // the wrapped second line clipped at the container's edge)
       const pauses = (p.meta && p.meta.pauses) || 0;
       const users = (p.meta && p.meta.users) || 0;
       const sessions = (p.meta && p.meta.sessions) || 0;
-      div.appendChild(el("div", "sql",
+      const oldTakeaway = div.parentElement.querySelector(".takeaway");
+      if (oldTakeaway) oldTakeaway.remove();
+      div.parentElement.appendChild(el("div", "sql takeaway",
         `${pauses} pauses + ${users} users = ${sessions} sessions — ` +
         "every amber gap starts exactly one (user 0's two pauses → three sessions)"));
     });
