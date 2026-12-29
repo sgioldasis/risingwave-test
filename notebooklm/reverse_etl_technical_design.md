@@ -2078,3 +2078,5 @@ boot recreates the database without touching volume-preserving starts.
   blurb first said "bimodal (5 and 20)" and the live histogram said
   four bands (4/5/13/20 — the seed jitter widened it), so the text
   was corrected to the data, not the other way around.
+
+- Query profile page (22): EXPLAIN ANALYZE runs two curated queries (funnel join, sessionization) per payload and the page parses the text profile — Summary time breakdown (Scan/Network/Schedule), ranked "Top Most Time-consuming Nodes" leaderboard, per-operator blocks with ESTIMATED vs ACTUAL rows; the est-actual gap is the optimizer-accuracy lesson (HASH_JOIN est 441,754 vs actual 27 live); ANSI codes stripped server-side (SR 4.2.1 shared-data).

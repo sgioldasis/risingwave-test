@@ -1513,3 +1513,57 @@ class TestWindow:
         p = server._build_window()
         assert "Seed the session log" in p["error"]
         assert p["rows"] == [] and p["meta"] == {}
+
+
+class TestProfile:
+    CANNED = [
+        "Summary",
+        "    QueryId: 01a2c194-1145-73ee-aee2-9bd577a41922",
+        "    TotalTime: 275ms",
+        "    ExecutionTime: 229.662ms [Scan: 51.893ms (22.60%), "
+        "Network: 1.297ms (0.56%), ResultDeliverTime: 0ns (0.00%)]",
+        "Top Most Time-consuming Nodes:",
+        "    1. OLAP_SCAN (id=0) : 105.752ms (87.71%)",
+        "    2. HASH_JOIN (id=4) [BROADCAST, INNER JOIN]: 2.993ms (2.48%)",
+        "\x1b[1m\x1b[31m3. AGGREGATION (id=6) [serialize, update]: 7.871ms (6.53%)\x1b[0m",
+        "    └──MERGE_EXCHANGE (id=11) [GATHER]",
+        "          Estimates: [row: 5, cpu: 80.00, memory: 80.00]",
+        "          TotalTime: 489.832us (0.27%) [CPUTime: 127.913us]",
+        "          OutputRows: 5",
+        "    └──AGGREGATE (id=6) [serialize, update]",
+        "          Estimates: [row: 17437, cpu: 80.00]",
+        "          TotalTime: 7.871ms (6.53%)",
+        "          OutputRows: 21",
+    ]
+
+    def test_parser_strips_ansi_and_extracts_everything(self):
+        p = server._parse_profile(self.CANNED)
+        assert p["summary"] and p["summary"][0][1] == 275.0
+        # the breakdown: ms normalized, ns handled
+        assert ["Scan", 51.893, 22.6] in p["breakdown"]
+        assert ["ResultDeliverTime", 0.0, 0.0] in p["breakdown"]
+        # the leaderboard, ANSI-stripped
+        assert p["top"][0] == ["OLAP_SCAN (id=0)", 105.752, 87.71]
+        assert p["top"][2][0] == "AGGREGATION (id=6) [serialize, update]"
+        # the operator blocks: est vs actual
+        exch = next(o for o in p["ops"] if o["id"] == 11)
+        assert exch["est"] == 5 and exch["actual"] == 5
+        assert exch["ms"] == 0.489832
+        agg = next(o for o in p["ops"] if o["name"] == "AGGREGATE")
+        assert agg["est"] == 17437 and agg["actual"] == 21
+
+    def test_builder_profiles_both_queries(self, monkeypatch):
+        calls = []
+
+        def fake_query(sql, **k):
+            calls.append(sql)
+            assert sql.startswith("EXPLAIN ANALYZE ")
+            assert "sr_local_db." in sql  # qualified: no default database
+            return {"columns": ["profile"], "rows": [(l,) for l in self.CANNED]}
+        monkeypatch.setattr(server, "_query", fake_query)
+        p = server._build_profile()
+        assert len(calls) == len(server._PROFILE_QUERIES)
+        assert len(p["meta"]["queries"]) == len(server._PROFILE_QUERIES)
+        # the payload's rows carry the FIRST query's operator table
+        assert p["rows"][0][0].startswith("MERGE_EXCHANGE")
+        assert p["columns"][1] == "est rows"

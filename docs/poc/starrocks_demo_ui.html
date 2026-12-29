@@ -483,7 +483,7 @@ const _FEATURE_DECL = [
    sub:"An aggregate index maintained by the storage engine itself",
    blurb:[
      "A materialized view is a query whose result the engine stores and maintains for you. StarRocks has two kinds, and this page shows the rarer one: the SYNCHRONOUS (rollup) MV, maintained inside the write path — every insert to the base table updates the aggregate in lockstep. There is no REFRESH statement at all: refresh IS the write, lag is zero.",
-     "mv_wallet_type_rollup aggregates SUM / COUNT / MAX per wallet type over wallet_transactions_log. It's the odd one out in this repo: every other MV here is asynchronous and needs an explicit REFRESH (which is where all the staleness-handling work went — pages 17, 19, 28). Zero lag, zero refresh machinery.",
+     "mv_wallet_type_rollup aggregates SUM / COUNT / MAX per wallet type over wallet_transactions_log. It's the odd one out in this repo: every other MV here is asynchronous and needs an explicit REFRESH (which is where all the staleness-handling work went — pages 18, 20, 29). Zero lag, zero refresh machinery.",
      "Why zero lag, zero refresh — structurally, not as a performance trick: there are no two copies to reconcile. The MV is an index INSIDE the base table, and every insert applies its aggregate delta (SUM += value, COUNT += 1, MAX = max(old, new)) in the load's own transaction — the raw row and the aggregate advance on ONE timeline, atomically. An async MV must re-run a query to discover what changed (that is what a REFRESH is); a rollup never re-discovers anything — each arriving row hands the engine its own update: O(row) work during ingest instead of O(history) work after the fact.",
      "Two gotchas, both learned the hard way: COUNT(*) is rejected at creation (use COUNT(real_column)), and a sync MV is NOT a standalone table — querying mv_wallet_type_rollup by name fails with \"Unknown table\". You query the BASE table below and the optimizer serves the aggregate from the MV; that transparency is the feature.",
      "Why the chart does not compare the AGGREGATE KEY twin live: the twin (SQL block below) is fed by its OWN Routine Load consumer, so any snapshot of the two tables catches their offset gap — while the producer runs, the most recent few seconds of rows are always mid-flight, and the drift rolls: which types differ and which side is ahead changes every few seconds (page 2's lesson: comparing two live consumers compares offsets, not data). So the chart reads ONE consumer two ways instead: the rollup-served cells vs a recompute the rollup cannot serve (SUM(amount + 0) — a different aggregate input; EXPLAIN says rollup: mv_wallet_type_rollup vs rollup: wallet_transactions_log) — ONE statement, one snapshot, identical by construction. The identical bars are the zero-lag claim, proven live."],
@@ -631,6 +631,19 @@ const _FEATURE_DECL = [
    sql:"-- THE ROLE: one grant, one table — the smallest honest setup\nCREATE ROLE IF NOT EXISTS sr_demo_reader;\nGRANT SELECT ON sr_local_db.payload_log TO ROLE sr_demo_reader;\n\n-- THE USER + THE GRANT LADDER: the role rides to the user as a GRANT\nCREATE USER IF NOT EXISTS sr_demo_limited IDENTIFIED BY '<generated server-side>';\nGRANT sr_demo_reader TO USER sr_demo_limited;\n\n-- GOTCHA ① — granted ≠ ACTIVE. Connect and check:\n-- SELECT COUNT(*) FROM sr_local_db.payload_log;\n-- → 'Access denied ... Current role(s): NONE. Inactivated role(s):\n--    [sr_demo_reader]' — the session must ACTIVATE the role:\nSET ROLE sr_demo_reader;\n\n-- GOTCHA ② — the wall has TWO layers. Connecting WITH a database fires\n-- the database-level check at connect time ('you need the ANY\n-- privilege(s) on DATABASE sr_local_db') — connect to NO database and\n-- qualify table names.\n\n-- THE MATRIX, as the limited user (the page runs all three live):\nSELECT COUNT(*) FROM sr_local_db.payload_log;\n-- → 100000  ALLOWED — the granted table\nSELECT COUNT(*) FROM sr_local_db.wallet_transactions;\n-- → DENIED: 'you need (at least one of) the SELECT privilege(s) on\n--    TABLE wallet_transactions' — the error NAMES the missing privilege\nINSERT INTO sr_local_db.payload_log (k, attrs, event_time)\nVALUES (1, NULL, now());\n-- → DENIED: 'you need the INSERT privilege(s) on TABLE payload_log' —\n--    SELECT-only denies writes on the SAME table: per-ACTION privileges\n\n-- THE ADMIN VIEW: what the role holds\nSHOW GRANTS FOR ROLE sr_demo_reader;",
    actions:[{kind:"rbac-probe", label:"Probe the privilege wall",
              cap:"Idempotent ensure + a live matrix as the limited user:\n① the role and user (password generated server-side, never echoed);\n② allowed read / denied read / denied INSERT, errors verbatim;\n③ the role's grants from SHOW GRANTS FOR ROLE."}]},
+  {id:"query-profile", dbu0:true, value:{perf:3,dev:3,rti:1,ai:0}, cat:"Operations", title:"Query profile — where the milliseconds actually go",
+   superset:null,
+   doc:"https://docs.starrocks.io/docs/sql-reference/sql-statements/explain_and_profile/EXPLAIN_ANALYZE/",
+   sub:"EXPLAIN ANALYZE runs the query and attaches real timings per operator",
+   blurb:[
+     "EXPLAIN tells you the PLAN; EXPLAIN ANALYZE runs the query and reports what ACTUALLY happened: per-operator total time with percentages, actual output rows next to the optimizer's estimates, memory, and a ranked leaderboard of the most time-consuming nodes. This build's output even grades the join strategy in the hints (HASH_JOIN [BROADCAST, INNER JOIN]) — the whole anatomy in one statement.",
+     "The page profiles two real queries live on every load. The funnel join: the scan dominates (93% here) — and the optimizer's estimate for the post-join aggregate was 17,437 rows against 21 actual: a 830× miss, visible in the est-vs-actual columns. The sessionization: the TWO ANALYTIC_EVAL nodes (the LAG window and the running SUM) each get their own line in the leaderboard — the profile names the windows' cost directly.",
+     "Reading a profile is a skill of proportions: the summary splits Scan vs Network vs Schedule; the leaderboard ranks operators by self time; the est-vs-actual gap is the optimizer asking to be fed better statistics. The output rides ANSI color codes — the page strips them and parses the rest (the tree's indentation carries the structure).",
+     "No button: every payload re-runs both profiles (each is a read-only SELECT, milliseconds at this scale)."],
+   vs:{with:"One statement returns the whole anatomy — per-operator timings, actual rows, memory, join strategies — parseable text, no external tooling.",
+       without:"Guessing from wall-clock alone, or shipping the query to a separate observability stack to learn what the engine already knew."},
+   sql:"-- THE FORM: EXPLAIN ANALYZE runs the query and attaches the profile\nEXPLAIN ANALYZE\nSELECT v.user_id, COUNT(*)\nFROM sr_local_db.page_views_direct v\nJOIN sr_local_db.dim_users d ON v.user_id = d.user_id\nGROUP BY v.user_id;\n\n-- WHAT COMES BACK (the page parses all of it):\n-- Summary\n--     TotalTime: 275ms\n--     ExecutionTime: 229ms [Scan: 51.893ms (22.60%), Network: ...]\n--     QueryPeakMemoryUsage: 24.686 MB\n-- Top Most Time-consuming Nodes:              ← the leaderboard\n--     1. OLAP_SCAN (id=0) : 105.752ms (87.71%)\n--     2. AGGREGATION (id=6) [serialize, update]: 7.871ms (6.53%)\n--     3. HASH_JOIN (id=4) [BROADCAST, INNER JOIN]: 2.993ms (2.48%)\n-- └──MERGE_EXCHANGE (id=11) [GATHER]           ← per-operator blocks\n--       Estimates: [row: 5, cpu: 80.00, ...]   ← the optimizer's guess\n--       TotalTime: 489.832us (0.27%) [CPUTime: ...]\n--       OutputRows: 5                          ← what actually flowed\n--\n-- THE READS:\n-- ① the leaderboard: proportions, not absolutes — the scan dominating\n--    means 'feed the scan better predicates', not 'the join is slow'\n-- ② est vs actual: the AGGREGATE above estimated 17,437 rows and\n--    produced 21 — a wide miss is the optimizer asking for statistics\n--    (ANALYZE TABLE) or hinting\n-- ③ the join strategy rides in the hints: [BROADCAST, INNER JOIN] —\n--    broadcast when one side is small, shuffle when neither is\n-- ④ the output rides ANSI color codes — strip \\x1b[…m before parsing",
+   actions:[]},
   {id:"dbt-integration", dbu0:true, value:{perf:2,dev:5,rti:1,ai:1}, dbtBuilt:true, cat:"Data Modeling", title:"dbt integration — the models own the DDL",
    superset:null,
    doc:"https://github.com/StarRocks/dbt-starrocks",
@@ -698,7 +711,7 @@ const _FEATURE_DECL = [
    doc:"https://docs.starrocks.io/docs/release_notes/release-4.2/",
    sub:"The lake story completed: reads four ways, and now upsert-grade writes",
    blurb:[
-     "Pages 22–23 read the lake four ways; SR 4.2 completes the story on the WRITE side: ⟦T:sr_lake_write_demo⟧ is an Iceberg table StarRocks CREATED itself (CREATE TABLE through the Lakekeeper REST catalog — no Databricks, no Spark), and 4.2's UPDATE and MERGE INTO now run against it: sub-second, copy-on-write, no sink, no orchestrator.",
+     "Pages 23–24 read the lake four ways; SR 4.2 completes the story on the WRITE side: ⟦T:sr_lake_write_demo⟧ is an Iceberg table StarRocks CREATED itself (CREATE TABLE through the Lakekeeper REST catalog — no Databricks, no Spark), and 4.2's UPDATE and MERGE INTO now run against it: sub-second, copy-on-write, no sink, no orchestrator.",
      "The catalog matrix we probed live is the lesson. INSERT works everywhere. UPDATE/MERGE need Iceberg V2 (SR refuses v3: 'UPDATE is only supported for Iceberg V2 tables') AND a commit endpoint that accepts delete files — UC's vending endpoint rejects them below v3 ('Iceberg delete files are not supported with format version < 3'), an empty intersection on that path; Lakekeeper takes them on v2, so the DML runs here. (Databricks-side verification of the UC scratch INSERT still works — reads instant through the same catalog.)",
      "The proof below is the lake's own commit log — ⟦T:$snapshots⟧, one of 4.2's new Iceberg metadata tables, queryable from SQL: 'append' snapshots for the INSERT, 'overwrite' for every UPDATE/MERGE (copy-on-write rewrites the touched files). Press the button: each click MERGEs one upsert and one new key — both the rows and the snapshot count move."],
    vs:{with:"Upsert-grade lake writes from the serving engine itself: a MERGE INTO is one statement, committed to the lake's own transaction log, readable back through the same catalog — and the commit history is a queryable table.",
@@ -759,7 +772,8 @@ const CHAPTERS = [
     "unique-key", "inverted-index", "computed-columns",
     "delete-via-load", "dbt-integration"]},
   {n: 4, title: "Performance & operations", ids: ["rewrite-join",
-    "benchmark-catalog", "rewrite-rollup", "workload-groups", "rbac"]},
+    "benchmark-catalog", "rewrite-rollup", "workload-groups", "rbac",
+    "query-profile"]},
   {n: 5, title: "Federation & the lake", ids: ["lake-write",
     "duckdb-bridge"]},
   {n: 6, title: "AI inside the engine", ids: ["python-udfs",
@@ -1297,7 +1311,7 @@ RENDERERS[""] = function(gen){
     "TABLE MODELS over the same topic, so their gap moves both ways by " +
     "design: wallet_transactions is PRIMARY KEY current state (RisingWave's " +
     "sink upserts into it — re-sent keys collapse, tombstones delete rows: " +
-    "pages 11 and 15; with RW down it stalls), while the Routine Load log " +
+    "pages 12 and 16; with RW down it stalls), while the Routine Load log " +
     "keeps every event.");
   stage.insertBefore(kpiNote, kpiRow);
 
@@ -1421,6 +1435,7 @@ RENDERERS[""] = function(gen){
 
 const BUSY_MESSAGES = {
   "stream-load": "POSTing the batch inside the superset container — then the same-label retry, the malformed load and the flexible partial update — a few seconds of silence is normal…",
+  "profile": "Running both profiles (EXPLAIN ANALYZE executes the queries) and parsing the operator tree…",
   "window-seed": "Expanding 120k clickstream events (5,000 users, bursts + multi-hour pauses) in one INSERT…SELECT — the sessionization re-runs when this lands…",
   "rbac-probe": "Ensuring the role and user, then walking into the wall as the limited user — three probes, denials kept verbatim…",
   "json-seed": "Building 100k envelopes with json_object() in one server-side INSERT…SELECT — the bench re-reads the matrix and both traps when this lands…",
@@ -3284,6 +3299,63 @@ RENDERERS["file-load"] = function(gen){
     }})));
 };
 
+RENDERERS["query-profile"] = function(gen){
+  stage.innerHTML = "";
+  blurbCard(stage, FE("query-profile").blurb, FE("query-profile").vs);
+  sqlDetails(stage, FE("query-profile").sql);
+  const hosts = [];
+  const paint = (p) => {
+    hosts.forEach(h => h.remove()); hosts.length = 0;
+    (p.meta && p.meta.queries || []).forEach((q, qi) => {
+      const wrap = el("div"); stage.appendChild(wrap); hosts.push(wrap);
+      const div = chartCard(wrap,
+        q.label + " — the time leaderboard (ms, ranked)");
+      if (chartError(div, {error: q.error})) return;
+      const top = (q.top || []).slice(0, 6);
+      // horizontal bars: the leaderboard reads top-down, longest first
+      mount(div, {
+        xAxis: {type: "value", name: "ms",
+          nameTextStyle: {color: C.muted, fontSize: 10},
+          axisLabel: {color: C.muted, fontSize: 10}},
+        yAxis: {type: "category",
+          data: top.map(t => String(t[0]).slice(0, 34)),
+          axisLabel: {color: C.muted, fontSize: 10},
+          inverse: true},
+        series: [{type: "bar", data: top.map(t => t[1]),
+          itemStyle: {color: qi === 0 ? C.amber : C.teal}}],
+      });
+      const bDiv = el("div"); wrap.appendChild(bDiv);
+      if (q.breakdown && q.breakdown.length)
+        tableCard(bDiv, q.label + " — the execution breakdown",
+          {columns: ["phase", "ms", "% of execution"],
+           rows: q.breakdown.map(r => [r[0], Math.round(r[1] * 1000) / 1000,
+                                       r[2]])}, 6);
+      if (qi === 0) {
+        const oDiv = el("div"); wrap.appendChild(oDiv); hosts.push(oDiv);
+        tableCard(oDiv, "The operators — ESTIMATED vs ACTUAL rows (the gap is the optimizer asking for statistics)",
+          {columns: p.columns, rows: p.rows}, 14,
+          r => {
+            const e = Number(String(r["est rows"]).replace(/[KM]/g, ""));
+            const a = Number(r["actual rows"]);
+            if (!Number.isFinite(e) || !Number.isFinite(a) || a === 0) return null;
+            return e / a > 10 ? "hl-teal" : null;
+          });
+      }
+    });
+  };
+  const load = (force = false) => {
+    get("/api/profile" + (force ? "?force=1" : "")).then(p => {
+      if (gen !== routeGen) return;
+      paint(p);
+    });
+  };
+  load();
+  const iv = setInterval(() => {
+    if (!document.body.contains(stage)) { clearInterval(iv); return; }
+    load(true);
+  }, 15000);
+};
+
 RENDERERS["rbac"] = function(gen){
   stage.innerHTML = "";
   blurbCard(stage, FE("rbac").blurb, FE("rbac").vs);
@@ -4415,6 +4487,24 @@ const LINEAGE = {
       "The pipe — watching s3://sr-file-drops/inbox/": ["file_load_demo"],
       "Latest landed rows": ["file_load_demo"]},
     readNote: "The batch never flows through a connector: the object lands in the bucket and either the LOAD LABEL statement tells the engine to pull it once, or the pipe's own INSERT (visible in its CREATE) fires on arrival. The jobs card reads information_schema.loads — the engine's own ledger of the batches it ran; the pipe card reads information_schema.pipes."},
+
+  "query-profile": { nodes: [
+      {id:"qp_join", label:"The funnel join (EXPLAIN ANALYZE)", type:"L", sub:"runs the query, attaches real timings per operator", ly:0},
+      {id:"qp_session", label:"The sessionization (EXPLAIN ANALYZE)", type:"L", sub:"the two ANALYTIC_EVAL windows each get their own line", ly:0},
+      {id:"qp_views", label:"page_views_direct", type:"T", sub:"the join's driving side — the scan dominates the leaderboard", ly:1},
+      {id:"qp_users", label:"dim_users", type:"T", sub:"the broadcast side of the HASH_JOIN", ly:1},
+      {id:"qp_sessions", label:"session_log", type:"T", sub:"the window functions' source", ly:1},
+    ], edges: [["qp_join","qp_views"], ["qp_join","qp_users"],
+      ["qp_session","qp_sessions"]],
+    surfaces: {
+      "The funnel join — the time leaderboard (ms, ranked)":"qp_views",
+      "The sessionization — the time leaderboard (ms, ranked)":"qp_sessions",
+      "The operators — ESTIMATED vs ACTUAL rows (the gap is the optimizer asking for statistics)":"qp_views"},
+    readMatch: {
+      "The funnel join — the time leaderboard (ms, ranked)":["page_views_direct", "dim_users"],
+      "The sessionization — the time leaderboard (ms, ranked)":["session_log"],
+      "The operators — ESTIMATED vs ACTUAL rows (the gap is the optimizer asking for statistics)":["page_views_direct", "dim_users"]},
+    readNote:"The profiler RUNS each query (EXPLAIN ANALYZE) and parses the text profile: the summary's time breakdown, the ranked leaderboard, and per-operator blocks carrying both the optimizer's estimate and the actual output rows."},
 
   "rbac": { nodes: [
       {id:"rbac_role", label:"sr_demo_reader (role)", type:"L", sub:"SELECT on payload_log only — granted to the user, activated per session", ly:0},

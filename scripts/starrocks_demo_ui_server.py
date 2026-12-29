@@ -29,6 +29,7 @@ import math
 import os
 import queue
 import random
+import re
 import socket
 import subprocess
 import threading
@@ -1779,6 +1780,127 @@ def _build_window():
                      "pauses": pauses}}
 
 
+
+_PROFILE_ANSI = re.compile(r"\x1b\[[0-9;]*m")
+
+
+def _ms(token):
+    """'489.832us' / '105.752ms' / '275ms' / '1.2s' / '0ns' → milliseconds."""
+    token = token.strip().rstrip(",")
+    if token.endswith("ns"):
+        return float(token[:-2]) / 1e6
+    if token.endswith("us"):
+        return float(token[:-2]) / 1000
+    if token.endswith("ms"):
+        return float(token[:-2])
+    if token.endswith("s"):
+        return float(token[:-1]) * 1000
+    return 0.0
+
+
+_PROFILE_QUERIES = [
+    ("The funnel join",
+     "SELECT v.user_id, COUNT(*) FROM sr_local_db.page_views_direct v\n"
+     "JOIN sr_local_db.dim_users d ON v.user_id = d.user_id "
+     "GROUP BY v.user_id"),
+    ("The sessionization",
+     "WITH w AS (SELECT user_id, event_time, TIMESTAMPDIFF(SECOND, "
+     "LAG(event_time) OVER (PARTITION BY user_id ORDER BY event_time), "
+     "event_time) AS gap_s FROM sr_local_db.session_log),\n"
+     "s AS (SELECT user_id, event_time, gap_s, SUM(CASE WHEN gap_s IS NULL "
+     "OR gap_s > 1800 THEN 1 ELSE 0 END) OVER (PARTITION BY user_id "
+     "ORDER BY event_time) AS session_no FROM w)\n"
+     "SELECT user_id, session_no, COUNT(*) FROM s GROUP BY user_id, session_no"),
+]
+_NODE_RE = re.compile(r"^\d+\.\s*(.+?):\s*([\d.]+\w*)\s*\((\d+\.\d+)%\)")
+_HDR_RE = re.compile(r"(?:[│└─]+)\s*([A-Z_][A-Z_ ]*) \(id=(\d+)\)(?:\s*\[([^\]]*)\])?")
+
+
+def _parse_profile(raw):
+    """EXPLAIN ANALYZE's text → {summary lines, ranked top nodes, per-
+    operator blocks (est rows vs actual rows, time, pct)}. The output
+    rides ANSI color codes — stripped first."""
+    lines = [_PROFILE_ANSI.sub("", str(x)) for x in raw]
+    summary, top, ops = [], [], []
+    in_top = False
+    cur = None
+    for ln in lines:
+        if "TotalTime:" in ln and "QueryId" not in ln and cur is None and not top:
+            # the summary's own TotalTime line (before any operator block)
+            m = re.search(r"TotalTime:\s*([\d.]+\w*)", ln)
+            if m and len(summary) < 6 and "Top Most" not in ln:
+                summary.append(("query total", _ms(m.group(1)), None))
+        if "Top Most Time-consuming Nodes:" in ln:
+            in_top = True
+            continue
+        if in_top:
+            m = _NODE_RE.match(ln.strip())
+            if m:
+                top.append([m.group(1).strip(), _ms(m.group(2)),
+                            float(m.group(3))])
+                continue
+            if ln.strip() and not m:
+                in_top = False
+        hdr = _HDR_RE.search(ln)
+        if hdr:
+            cur = {"name": hdr.group(1).strip(), "id": int(hdr.group(2)),
+                   "hints": (hdr.group(3) or "").strip(), "est": None,
+                   "actual": None, "ms": None, "pct": None}
+            ops.append(cur)
+            continue
+        if cur is not None:
+            m = re.search(r"Estimates:\s*\[row:\s*([\d.KM.]+)", ln)
+            if m:
+                tok = m.group(1).replace("K", "000").replace("M", "000000")
+                cur["est"] = int(float(tok)) if "." in tok else int(tok)
+                continue
+            m = re.search(r"OutputRows:\s*([\d.KM.]+)", ln)
+            if m:
+                tok = m.group(1).replace("K", "000").replace("M", "000000")
+                cur["actual"] = int(float(tok)) if "." in tok else int(tok)
+                continue
+            m = re.search(r"TotalTime:\s*([\d.]+\w*)\s*\((\d+\.\d+)%\)", ln)
+            if m and cur["ms"] is None:
+                cur["ms"] = _ms(m.group(1))
+                cur["pct"] = float(m.group(2))
+    # the summary's leading block (ExecutionTime breakdown)
+    breakdown = []
+    for ln in lines:
+        m = re.search(r"ExecutionTime:\s*([\d.]+\w*)\s*\[(.*)\]", ln)
+        if m:
+            total = _ms(m.group(1))
+            for part in m.group(2).split(","):
+                pm = re.match(r"\s*([A-Za-z]+[A-Za-z ]*?):\s*([\d.]+\w*)\s*\((\d+\.\d+)%\)", part)
+                if pm:
+                    breakdown.append([pm.group(1), _ms(pm.group(2)),
+                                       float(pm.group(3))])
+            break
+    return {"summary": summary, "breakdown": breakdown, "top": top,
+            "ops": ops}
+
+
+def _build_profile():
+    """EXPLAIN ANALYZE, parsed: for each curated query — the time
+    breakdown, the ranked time leaderboard, and the per-operator table
+    with ESTIMATED vs ACTUAL rows (the optimizer's accuracy, in data)."""
+    out = []
+    for label, sql in _PROFILE_QUERIES:
+        raw = _query("EXPLAIN ANALYZE " + sql)
+        parsed = _parse_profile(raw["rows"] and
+                                [r[0] for r in raw["rows"]] or [])
+        out.append({"label": label, "sql": sql, **parsed})
+    return {"columns": ["operator", "est rows", "actual rows",
+                        "time (ms)", "% of query"],
+            "rows": [[op["name"] +
+                      (f" [{op['hints']}]" if op["hints"] else ""),
+                      op["est"] if op["est"] is not None else "—",
+                      op["actual"] if op["actual"] is not None else "—",
+                      round(op["ms"], 2) if op["ms"] is not None else "—",
+                      op["pct"] if op["pct"] is not None else "—"]
+                     for op in out[0]["ops"]],
+            "meta": {"queries": out}}
+
+
 def _action_stream_load(_body):
     """A fixed payload landed the same SKU-001..004 rows on every click,
     so the table never visibly changed (user review 2026-12-20) — each
@@ -2936,6 +3058,7 @@ ENDPOINTS = {
     "demo/kafka-ingestion": (10, _build_kafka_ingestion),
     "demo/delete-rows": (10, _build_delete_rows),
     "demo/delete-history": (5, _build_delete_history),
+    "profile": (10, _build_profile),
 }
 
 FAVICON = ("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' "
