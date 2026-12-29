@@ -1450,7 +1450,8 @@ class TestWindow:
         queries = []
         matrix_rows = [(1, 7, "2026-12-29 05:00:09", "/p", None,
                         "2026-12-29 05:00:39", 1)]
-        hist_rows = [[4, 2000], [5, 3000], [19, 3000], [20, 2000]]
+        gap_rows = [["0-1 min", 78659], ["1-5 min", 22000],
+                    ["5-30 min", 9341], ["2 h+", 5000]]
 
         def fake_query(sql, **k):
             queries.append(sql)
@@ -1460,8 +1461,9 @@ class TestWindow:
                 return {"columns": ["c"], "rows": [(120000,)]}
             if "LEAD(event_time)" in sql:
                 return {"columns": ["a"], "rows": matrix_rows}
-            if "COUNT(*) AS evs" in sql:
-                return {"columns": ["a"], "rows": hist_rows}
+            if "gap_s < 60" in sql:
+                return {"columns": ["bucket", "c"],
+                        "rows": [(r[0], r[1]) for r in gap_rows]}
             if "COUNT(*) FROM (SELECT user_id, session_no" in sql:
                 return {"columns": ["c"], "rows": [(10000,)]}
             return {"columns": ["c"], "rows": []}
@@ -1473,11 +1475,14 @@ class TestWindow:
         cte_reads = [q for q in queries if q.startswith("WITH w AS (")]
         assert len(cte_reads) >= 4
         assert all("LAG(event_time) OVER" in q for q in cte_reads)
-        assert all("SUM(CASE WHEN gap_s IS NULL OR gap_s > 1800" in q
+        # the flip-sum rides on the sessionization reads; the gap-
+        # distribution read stops at w (it IS the gaps)
+        assert any("SUM(CASE WHEN gap_s IS NULL OR gap_s > 1800" in q
                    for q in cte_reads)
         assert p["meta"]["sessions"] == 10000
-        assert p["meta"]["histogram"]["rows"] == hist_rows
-        # the nesting prohibition is taught in blurb + SQL — no error card
+        # the gap distribution IS the mechanism chart: two clusters,
+        # nothing in the 30min-2h valley
+        assert p["meta"]["gaps"]["rows"] == gap_rows
         assert "nesting" not in p["meta"]
 
     def test_window_builder_invites_before_the_seed(self, monkeypatch):

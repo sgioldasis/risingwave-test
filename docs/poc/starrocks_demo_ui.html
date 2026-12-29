@@ -591,13 +591,13 @@ const _FEATURE_DECL = [
    blurb:[
      "The demo USES window functions on nearly every page (the funnel's window stats, the rewrites' grain) but never taught them. This page builds the daily-analytics pattern they exist for: sessionization — turning a raw event stream into sessions. The rule: a session ends after 30 minutes of inactivity. The mechanics: LAG pulls the previous event's time, TIMESTAMPDIFF makes the gap a number, and a running SUM of the gap-flip flag assigns every event to its session — gaps-and-islands in three windows.",
      "The probe's sharpest finding shapes the whole page: StarRocks REJECTS nesting analytic expressions — putting LAG inside the SUM(…) OVER errors with 'Nesting of analytic expressions is not allowed' (probed live, the error is on the page). The fix is the canonical two-step: a CTE computes the gaps, the next level assigns sessions. The pattern isn't a workaround — it's how sessionization is written everywhere, and the engine enforces it.",
-     "The bench: 120k clickstream events (5,000 users × 24, bursts of 20-59s gaps and ~4h pauses) seeded in one server-side INSERT…SELECT. The histogram below is what the data actually yields — 10,000 sessions in four length bands (4, 5, 13 and 20 events): the pause pattern hits ~1 in 5 boundaries, so some users' bursts fuse into one long session while others split small. The rollup shows per-session events, start, and duration; the matrix walks ONE user's events through every window — LAG's gap, LEAD's next event, ROW_NUMBER, and the running session number flipping at the pause.",
+     "The bench: 120k clickstream events (5,000 users × 24, bursts of 20-59s gaps and ~4h pauses) seeded in one server-side INSERT…SELECT. The chart below is the mechanism, not an outcome: the gap between consecutive events clusters in TWO places — ~110k seconds-long bursts and 5,000 multi-hour pauses — with NOTHING in the 30-min-2h valley, which is exactly why the 30-minute threshold can't misfire. 10,000 sessions come out the other side. The rollup shows per-session events, start, and duration; the matrix walks ONE user's events through every window — LAG's gap, LEAD's next event, ROW_NUMBER, and the running session number flipping at the pause.",
      "Press the button: the action seeds the log (~1s), then the bench re-runs the matrix, the rollup and the histogram."],
    vs:{with:"Gaps-and-islands in one SQL pattern — LAG, TIMESTAMPDIFF, a running SUM of the flip: no client-side stitching, no sessionizer service.",
        without:"Pulling raw events into the app and stitching sessions in code — or a sessionizer service to maintain."},
-   sql:"-- THE PATTERN: sessionization in two steps. StarRocks REJECTS nesting\n-- analytic expressions ('Nesting of analytic expressions is not\n-- allowed' — probed live), so LAG and the running SUM live in separate\n-- levels: the CTE makes the gaps, the outer query makes the sessions.\nWITH w AS (\n  SELECT user_id, path, event_time,\n    TIMESTAMPDIFF(SECOND,\n      LAG(event_time) OVER (PARTITION BY user_id ORDER BY event_time),\n      event_time) AS gap_s\n  FROM sr_local_db.session_log),\ns AS (\n  SELECT user_id, path, event_time, gap_s,\n    SUM(CASE WHEN gap_s IS NULL OR gap_s > 1800 THEN 1 ELSE 0 END)\n      OVER (PARTITION BY user_id ORDER BY event_time) AS session_no\n  FROM w)\n\n-- THE PER-EVENT MATRIX (the page's table, one user walked through\n-- every window — ROW_NUMBER/LEAD added on top):\nSELECT ROW_NUMBER() OVER (PARTITION BY user_id ORDER BY event_time) AS ev_no,\n       user_id, event_time, path, gap_s,\n       LEAD(event_time) OVER (PARTITION BY user_id ORDER BY event_time) AS next_ev,\n       session_no\nFROM s WHERE user_id = 7 ORDER BY event_time\n\n-- THE SESSION ROLLUP: the islands, measured\nSELECT user_id, session_no, COUNT(*) AS events,\n       MIN(event_time) AS started, MAX(event_time) AS last_seen,\n       TIMESTAMPDIFF(SECOND, MIN(event_time), MAX(event_time)) AS dur_s\nFROM s GROUP BY user_id, session_no\n\n-- THE HISTOGRAM: events per session — the shape the data actually has\nSELECT evs, COUNT(*) AS sessions FROM\n  (SELECT user_id, session_no, COUNT(*) AS evs FROM s\n   GROUP BY user_id, session_no) t\nGROUP BY evs ORDER BY evs\n\n-- THE GOTCHAS, probed live:\n-- ① NESTING: LAG inside SUM(…OVER) → 'Nesting of analytic expressions\n--    is not allowed' — the two-step CTE is mandatory, not a style choice\n-- ② ORDER BY is required in the window for LAG/LEAD and for a running\n--    SUM (the default frame needs an order to be meaningful)\n-- ③ the FIRST row's gap is NULL (no previous event) — the CASE reads\n--    'gap_s IS NULL OR gap_s > 1800', or session 1 silently vanishes",
+   sql:"-- THE PATTERN: sessionization in two steps. StarRocks REJECTS nesting\n-- analytic expressions ('Nesting of analytic expressions is not\n-- allowed' — probed live), so LAG and the running SUM live in separate\n-- levels: the CTE makes the gaps, the outer query makes the sessions.\nWITH w AS (\n  SELECT user_id, path, event_time,\n    TIMESTAMPDIFF(SECOND,\n      LAG(event_time) OVER (PARTITION BY user_id ORDER BY event_time),\n      event_time) AS gap_s\n  FROM sr_local_db.session_log),\ns AS (\n  SELECT user_id, path, event_time, gap_s,\n    SUM(CASE WHEN gap_s IS NULL OR gap_s > 1800 THEN 1 ELSE 0 END)\n      OVER (PARTITION BY user_id ORDER BY event_time) AS session_no\n  FROM w)\n\n-- THE PER-EVENT MATRIX (the page's table, one user walked through\n-- every window — ROW_NUMBER/LEAD added on top):\nSELECT ROW_NUMBER() OVER (PARTITION BY user_id ORDER BY event_time) AS ev_no,\n       user_id, event_time, path, gap_s,\n       LEAD(event_time) OVER (PARTITION BY user_id ORDER BY event_time) AS next_ev,\n       session_no\nFROM s WHERE user_id = 7 ORDER BY event_time\n\n-- THE SESSION ROLLUP: the islands, measured\nSELECT user_id, session_no, COUNT(*) AS events,\n       MIN(event_time) AS started, MAX(event_time) AS last_seen,\n       TIMESTAMPDIFF(SECOND, MIN(event_time), MAX(event_time)) AS dur_s\nFROM s GROUP BY user_id, session_no\n\n-- THE GAP DISTRIBUTION: why the threshold is safe — the data has a\n-- VALLEY between the bursts and the pauses (nothing lands in 30min-2h)\nSELECT CASE WHEN gap_s < 60 THEN '0-1 min'\n       WHEN gap_s < 300 THEN '1-5 min'\n       WHEN gap_s < 1800 THEN '5-30 min'\n       WHEN gap_s < 7200 THEN '30 min-2 h' ELSE '2 h+' END AS bucket,\n       COUNT(*)\nFROM w WHERE gap_s IS NOT NULL GROUP BY 1\n\n-- THE GOTCHAS, probed live:\n-- ① NESTING: LAG inside SUM(…OVER) → 'Nesting of analytic expressions\n--    is not allowed' — the two-step CTE is mandatory, not a style choice\n-- ② ORDER BY is required in the window for LAG/LEAD and for a running\n--    SUM (the default frame needs an order to be meaningful)\n-- ③ the FIRST row's gap is NULL (no previous event) — the CASE reads\n--    'gap_s IS NULL OR gap_s > 1800', or session 1 silently vanishes",
    actions:[{kind:"window-seed", label:"Seed the session log",
-             cap:"One statement:\n① session_log — 120k events, 5,000 users, bursts + multi-hour pauses;\n② the bench re-runs the matrix, the rollup and the histogram."}]},
+             cap:"One statement:\n① session_log — 120k events, 5,000 users, bursts + multi-hour pauses;\n② the bench re-runs the matrix, the rollup and the gap distribution."}]},
   {id:"workload-groups", dbu0:true, value:{perf:2,dev:3,rti:1,ai:1}, cat:"Operations", title:"Workload groups (BI can't starve the MVs)",
    superset:"starrocks-serving-features",
    doc:"https://docs.starrocks.io/docs/administration/management/resource_management/resource_group/",
@@ -3313,7 +3313,7 @@ RENDERERS["window-functions"] = function(gen){
   stage.innerHTML = "";
   blurbCard(stage, FE("window-functions").blurb, FE("window-functions").vs);
   const actWrap = el("div"); stage.appendChild(actWrap);
-  const div = chartCard(stage, "Events per session — the histogram the gaps actually yield");
+  const div = chartCard(stage, "The gap between consecutive events — the 30-minute rule lives in the valley");
   const mDiv = el("div"); stage.appendChild(mDiv);
   const rDiv = el("div"); stage.appendChild(rDiv);
   sqlDetails(stage, FE("window-functions").sql);
@@ -3331,17 +3331,23 @@ RENDERERS["window-functions"] = function(gen){
       if (gen !== routeGen) return;
       if (chartError(div, p)) { mDiv.innerHTML = ""; rDiv.innerHTML = ""; return; }
       paint(p);
-      const hist = (p.meta && p.meta.histogram) || {rows: []};
+      const gaps = (p.meta && p.meta.gaps) || {rows: []};
+      // the color carries the rule: buckets UNDER the 30-minute threshold
+      // stay teal (same session), buckets past it run amber (a new one) —
+      // the empty valley between them is why the threshold is safe
+      const over = r => ["30 min-2 h", "2 h+"].includes(String(r[0]));
       mount(div, {
         xAxis: {type: "category",
-          data: hist.rows.map(r => String(r[0])),
-          name: "events in session",
+          data: gaps.rows.map(r => String(r[0])),
+          name: "gap to the previous event",
+          nameTextStyle: {color: C.muted, fontSize: 10},
+          axisLabel: {color: C.muted, fontSize: 10, interval: 0}},
+        yAxis: {type: "value", name: "events",
           nameTextStyle: {color: C.muted, fontSize: 10},
           axisLabel: {color: C.muted, fontSize: 10}},
-        yAxis: {type: "value", name: "sessions",
-          nameTextStyle: {color: C.muted, fontSize: 10},
-          axisLabel: {color: C.muted, fontSize: 10}},
-        series: [{type: "bar", data: hist.rows.map(r => r[1])}],
+        series: [{type: "bar", data: gaps.rows.map(r => ({
+          value: r[1],
+          itemStyle: {color: over(r) ? C.amber : C.teal}}))}],
       });
     });
   };
@@ -4386,11 +4392,11 @@ const LINEAGE = {
       {id:"session_log", label:"session_log", type:"T", sub:"the raw event stream — sessionization turns it into islands at read time", ly:1},
     ], edges: [["win_seed","session_log"]],
     surfaces: {
-      "Events per session — the histogram the gaps actually yield":"session_log",
+      "The gap between consecutive events — the 30-minute rule lives in the valley":"session_log",
       "One user's events through every window — the LAG gap, LEAD's next event, the running session number":"session_log",
       "The session rollup — the islands, measured":"session_log"},
     readMatch: {
-      "Events per session — the histogram the gaps actually yield":["session_log", "s"],
+      "The gap between consecutive events — the 30-minute rule lives in the valley":["session_log", "w"],
       "One user's events through every window — the LAG gap, LEAD's next event, the running session number":["session_log", "s"],
       "The session rollup — the islands, measured":["session_log", "s"]},
     readNote:"No session table exists — sessions are a READ, not storage: the same session_log runs through the two-step CTE (gaps, then the running flip-sum) on every query. The matrix walks one user through every window; the rollup and histogram aggregate the islands the windows drew."},

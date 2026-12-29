@@ -1706,10 +1706,17 @@ def _build_window():
         "TIMESTAMPDIFF(SECOND, MIN(event_time), MAX(event_time)) AS dur_s "
         "FROM s GROUP BY user_id, session_no "
         "ORDER BY events DESC, dur_s DESC LIMIT 8")
-    hist = _query(_WIN_W + _WIN_S +
-        " SELECT evs, COUNT(*) AS sessions FROM "
-        "(SELECT user_id, session_no, COUNT(*) AS evs FROM s "
-        "GROUP BY user_id, session_no) t GROUP BY evs ORDER BY evs LIMIT 15")
+    # the gap distribution: two clusters (bursts vs pauses) with the
+    # 30-minute threshold falling in the valley — the mechanism chart
+    gaps = _query(_WIN_W +
+        " SELECT CASE WHEN gap_s < 60 THEN '0-1 min' "
+        "WHEN gap_s < 300 THEN '1-5 min' WHEN gap_s < 1800 THEN '5-30 min' "
+        "WHEN gap_s < 7200 THEN '30 min-2 h' ELSE '2 h+' END AS bucket, "
+        "COUNT(*) FROM w WHERE gap_s IS NOT NULL GROUP BY 1")
+    order = {"0-1 min": 0, "1-5 min": 1, "5-30 min": 2,
+             "30 min-2 h": 3, "2 h+": 4}
+    gap_rows = sorted([[r[0], r[1]] for r in gaps["rows"]],
+                      key=lambda r: order.get(r[0], 99))
     totals = _query(_WIN_W + _WIN_S +
         " SELECT COUNT(*) FROM (SELECT user_id, session_no FROM s "
         "GROUP BY user_id, session_no) t")["rows"][0][0]
@@ -1722,9 +1729,8 @@ def _build_window():
                                             "started", "last_seen",
                                             "duration (s)"],
                                 "rows": [list(r) for r in rollup["rows"]]},
-                     "histogram": {"columns": ["events in session",
-                                               "sessions"],
-                                   "rows": [list(r) for r in hist["rows"]]}}}
+                     "gaps": {"columns": ["gap bucket", "events"],
+                              "rows": gap_rows}}}
 
 
 def _action_stream_load(_body):
