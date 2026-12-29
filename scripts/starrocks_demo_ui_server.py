@@ -1723,6 +1723,13 @@ def _build_window():
         nesting = "no error?! (unexpected)"
     except Exception as exc:
         nesting = _clean_match_error(exc)
+        # the engine appends the offending expression's echo (internal
+        # identifiers included) — the RULE is the sentence; stop there
+        # (user catch: the raw text clipped mid-token and unreadable)
+        if "not allowed" in nesting:
+            nesting = nesting.split("not allowed")[0] + "not allowed"
+        nesting = nesting.replace(
+            "Getting analyzing error. Detail message: ", "")
     return {"columns": ["ev_no", "user", "event_time", "path",
                         "gap_s (LAG)", "next event (LEAD)", "session_no"],
             "rows": [list(r) for r in matrix["rows"]],
