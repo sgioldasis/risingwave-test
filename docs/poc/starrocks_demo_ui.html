@@ -475,7 +475,7 @@ const _FEATURE_DECL = [
    sub:"An aggregate index maintained by the storage engine itself",
    blurb:[
      "A materialized view is a query whose result the engine stores and maintains for you. StarRocks has two kinds, and this page shows the rarer one: the SYNCHRONOUS (rollup) MV, maintained inside the write path — every insert to the base table updates the aggregate in lockstep. There is no REFRESH statement at all: refresh IS the write, lag is zero.",
-     "mv_wallet_type_rollup aggregates SUM / COUNT / MAX per wallet type over wallet_transactions_log. It's the odd one out in this repo: every other MV here is asynchronous and needs an explicit REFRESH (which is where all the staleness-handling work went — pages 16, 18, 27). Zero lag, zero refresh machinery.",
+     "mv_wallet_type_rollup aggregates SUM / COUNT / MAX per wallet type over wallet_transactions_log. It's the odd one out in this repo: every other MV here is asynchronous and needs an explicit REFRESH (which is where all the staleness-handling work went — pages 17, 19, 28). Zero lag, zero refresh machinery.",
      "Why zero lag, zero refresh — structurally, not as a performance trick: there are no two copies to reconcile. The MV is an index INSIDE the base table, and every insert applies its aggregate delta (SUM += value, COUNT += 1, MAX = max(old, new)) in the load's own transaction — the raw row and the aggregate advance on ONE timeline, atomically. An async MV must re-run a query to discover what changed (that is what a REFRESH is); a rollup never re-discovers anything — each arriving row hands the engine its own update: O(row) work during ingest instead of O(history) work after the fact.",
      "Two gotchas, both learned the hard way: COUNT(*) is rejected at creation (use COUNT(real_column)), and a sync MV is NOT a standalone table — querying mv_wallet_type_rollup by name fails with \"Unknown table\". You query the BASE table below and the optimizer serves the aggregate from the MV; that transparency is the feature.",
      "Why the chart does not compare the AGGREGATE KEY twin live: the twin (SQL block below) is fed by its OWN Routine Load consumer, so any snapshot of the two tables catches their offset gap — while the producer runs, the most recent few seconds of rows are always mid-flight, and the drift rolls: which types differ and which side is ahead changes every few seconds (page 2's lesson: comparing two live consumers compares offsets, not data). So the chart reads ONE consumer two ways instead: the rollup-served cells vs a recompute the rollup cannot serve (SUM(amount + 0) — a different aggregate input; EXPLAIN says rollup: mv_wallet_type_rollup vs rollup: wallet_transactions_log) — ONE statement, one snapshot, identical by construction. The identical bars are the zero-lag claim, proven live."],
@@ -584,6 +584,20 @@ const _FEATURE_DECL = [
    sql:"-- THE TABLE: the envelope is the value — a JSON column, not text\nCREATE TABLE IF NOT EXISTS sr_local_db.payload_log (\n  k BIGINT, attrs JSON, event_time DATETIME\n) DUPLICATE KEY (k) DISTRIBUTED BY HASH(k);\n\n-- THE SEED: 100k envelopes in one statement — json_object() builds the\n-- JSON without quote-escaping gymnastics (JSON null = a NULL argument)\nINSERT INTO sr_local_db.payload_log (k, attrs, event_time)\nSELECT rn, json_object('type', CASE rn % 3 WHEN 0 THEN 'view'\n                         WHEN 1 THEN 'cart' ELSE 'purchase' END,\n  'user', 1000 + rn % 50,\n  'amount', CASE rn % 3 WHEN 2 THEN 10 + rn % 90 ELSE NULL END,\n  'step', json_object('path', '/casino/slots/bonus-spin', 'n', rn % 5)),\n  now()\nFROM (SELECT (row_number() OVER ()) AS rn FROM sr_local_db.dim_users\n      LIMIT 100000) d\n\n-- THE EXTRACTION FAMILY (the page's matrix, one row each):\nSELECT attrs->'type'                      -- → '\"cart\"'  (JSON-encoded!)\nSELECT CAST(attrs->'type' AS STRING)      -- → cart\nSELECT get_json_string(attrs, '$.type')   -- → cart\nSELECT get_json_int(attrs, '$.user')      -- → 1007\nSELECT attrs->'step'->'path'              -- → '\"/casino/slots/bonus-spin\"'\nSELECT json_query(attrs, '$.step.path')   -- → '\"/casino/slots/bonus-spin\"'\n-- NOT on this build (probed): the ->>' text arrow — use CAST or get_json_*\n\n-- THE TRAPS:\n-- ① the quoting trap: the arrow's result is JSON-ENCODED, so this\n--    matches NOTHING (the value is '\"cart\"', quotes included):\nSELECT COUNT(*) FROM payload_log WHERE attrs->'type' = 'cart';        -- → 0\n--    extract as text first:\nSELECT COUNT(*) FROM payload_log\nWHERE CAST(attrs->'type' AS STRING) = 'cart';                         -- → 33334\n-- ② the three nothings — JSON null, a missing key and SQL NULL all\n--    read NULL through every extractor:\nSELECT (attrs->'amount') IS NULL, (attrs->'nope') IS NULL\nFROM payload_log WHERE get_json_string(attrs, '$.type') = 'view' LIMIT 1;\n--    → 1, 1 — the envelope's null and its absent key are the same NULL\n\n-- THE AGGREGATE: the schema lives in the data — GROUP BY an extracted\n-- field, SUM the typed extraction (view/cart sums are NULL: JSON null\n-- is not 0 and does not hide)\nSELECT get_json_string(attrs, '$.type') AS t, COUNT(*),\n       SUM(CAST(attrs->'amount' AS DOUBLE))\nFROM payload_log GROUP BY 1 ORDER BY 2 DESC",
    actions:[{kind:"json-seed", label:"Seed the payload log",
              cap:"One statement, one table:\n① payload_log — 100k event envelopes via json_object();\n② the bench re-reads the extraction matrix, both traps and the per-type aggregates."}]},
+  {id:"window-functions", dbu0:true, value:{perf:2,dev:4,rti:2,ai:0}, cat:"SQL", title:"Window functions — sessionizing the clickstream",
+   superset:null,
+   doc:"https://docs.starrocks.io/docs/sql-reference/sql-functions/Window_functions/",
+   sub:"LAG → gap → running session number: gaps-and-islands over 120k events",
+   blurb:[
+     "The demo USES window functions on nearly every page (the funnel's window stats, the rewrites' grain) but never taught them. This page builds the daily-analytics pattern they exist for: sessionization — turning a raw event stream into sessions. The rule: a session ends after 30 minutes of inactivity. The mechanics: LAG pulls the previous event's time, TIMESTAMPDIFF makes the gap a number, and a running SUM of the gap-flip flag assigns every event to its session — gaps-and-islands in three windows.",
+     "The probe's sharpest finding shapes the whole page: StarRocks REJECTS nesting analytic expressions — putting LAG inside the SUM(…) OVER errors with 'Nesting of analytic expressions is not allowed' (probed live, the error is on the page). The fix is the canonical two-step: a CTE computes the gaps, the next level assigns sessions. The pattern isn't a workaround — it's how sessionization is written everywhere, and the engine enforces it.",
+     "The bench: 120k clickstream events (5,000 users × 24, bursts of 20-59s gaps and ~4h pauses) seeded in one server-side INSERT…SELECT. The histogram below is what the data actually yields — 10,000 sessions in four length bands (4, 5, 13 and 20 events): the pause pattern hits ~1 in 5 boundaries, so some users' bursts fuse into one long session while others split small. The rollup shows per-session events, start, and duration; the matrix walks ONE user's events through every window — LAG's gap, LEAD's next event, ROW_NUMBER, and the running session number flipping at the pause.",
+     "Press the button: the action seeds the log (~1s), then the bench re-runs the matrix, the rollup and the histogram."],
+   vs:{with:"Gaps-and-islands in one SQL pattern — LAG, TIMESTAMPDIFF, a running SUM of the flip: no client-side stitching, no sessionizer service.",
+       without:"Pulling raw events into the app and stitching sessions in code — or a sessionizer service to maintain."},
+   sql:"-- THE PATTERN: sessionization in two steps. StarRocks REJECTS nesting\n-- analytic expressions ('Nesting of analytic expressions is not\n-- allowed' — probed live), so LAG and the running SUM live in separate\n-- levels: the CTE makes the gaps, the outer query makes the sessions.\nWITH w AS (\n  SELECT user_id, path, event_time,\n    TIMESTAMPDIFF(SECOND,\n      LAG(event_time) OVER (PARTITION BY user_id ORDER BY event_time),\n      event_time) AS gap_s\n  FROM sr_local_db.session_log),\ns AS (\n  SELECT user_id, path, event_time, gap_s,\n    SUM(CASE WHEN gap_s IS NULL OR gap_s > 1800 THEN 1 ELSE 0 END)\n      OVER (PARTITION BY user_id ORDER BY event_time) AS session_no\n  FROM w)\n\n-- THE PER-EVENT MATRIX (the page's table, one user walked through\n-- every window — ROW_NUMBER/LEAD added on top):\nSELECT ROW_NUMBER() OVER (PARTITION BY user_id ORDER BY event_time) AS ev_no,\n       user_id, event_time, path, gap_s,\n       LEAD(event_time) OVER (PARTITION BY user_id ORDER BY event_time) AS next_ev,\n       session_no\nFROM s WHERE user_id = 7 ORDER BY event_time\n\n-- THE SESSION ROLLUP: the islands, measured\nSELECT user_id, session_no, COUNT(*) AS events,\n       MIN(event_time) AS started, MAX(event_time) AS last_seen,\n       TIMESTAMPDIFF(SECOND, MIN(event_time), MAX(event_time)) AS dur_s\nFROM s GROUP BY user_id, session_no\n\n-- THE HISTOGRAM: events per session — the shape the data actually has\nSELECT evs, COUNT(*) AS sessions FROM\n  (SELECT user_id, session_no, COUNT(*) AS evs FROM s\n   GROUP BY user_id, session_no) t\nGROUP BY evs ORDER BY evs\n\n-- THE GOTCHAS, probed live:\n-- ① NESTING: LAG inside SUM(…OVER) → 'Nesting of analytic expressions\n--    is not allowed' — the two-step CTE is mandatory, not a style choice\n-- ② ORDER BY is required in the window for LAG/LEAD and for a running\n--    SUM (the default frame needs an order to be meaningful)\n-- ③ the FIRST row's gap is NULL (no previous event) — the CASE reads\n--    'gap_s IS NULL OR gap_s > 1800', or session 1 silently vanishes",
+   actions:[{kind:"window-seed", label:"Seed the session log",
+             cap:"One statement:\n① session_log — 120k events, 5,000 users, bursts + multi-hour pauses;\n② the bench re-runs the matrix, the rollup and the histogram."}]},
   {id:"workload-groups", dbu0:true, value:{perf:2,dev:3,rti:1,ai:1}, cat:"Operations", title:"Workload groups (BI can't starve the MVs)",
    superset:"starrocks-serving-features",
    doc:"https://docs.starrocks.io/docs/administration/management/resource_management/resource_group/",
@@ -676,7 +690,7 @@ const _FEATURE_DECL = [
    doc:"https://docs.starrocks.io/docs/release_notes/release-4.2/",
    sub:"The lake story completed: reads four ways, and now upsert-grade writes",
    blurb:[
-     "Pages 21–22 read the lake four ways; SR 4.2 completes the story on the WRITE side: ⟦T:sr_lake_write_demo⟧ is an Iceberg table StarRocks CREATED itself (CREATE TABLE through the Lakekeeper REST catalog — no Databricks, no Spark), and 4.2's UPDATE and MERGE INTO now run against it: sub-second, copy-on-write, no sink, no orchestrator.",
+     "Pages 22–23 read the lake four ways; SR 4.2 completes the story on the WRITE side: ⟦T:sr_lake_write_demo⟧ is an Iceberg table StarRocks CREATED itself (CREATE TABLE through the Lakekeeper REST catalog — no Databricks, no Spark), and 4.2's UPDATE and MERGE INTO now run against it: sub-second, copy-on-write, no sink, no orchestrator.",
      "The catalog matrix we probed live is the lesson. INSERT works everywhere. UPDATE/MERGE need Iceberg V2 (SR refuses v3: 'UPDATE is only supported for Iceberg V2 tables') AND a commit endpoint that accepts delete files — UC's vending endpoint rejects them below v3 ('Iceberg delete files are not supported with format version < 3'), an empty intersection on that path; Lakekeeper takes them on v2, so the DML runs here. (Databricks-side verification of the UC scratch INSERT still works — reads instant through the same catalog.)",
      "The proof below is the lake's own commit log — ⟦T:$snapshots⟧, one of 4.2's new Iceberg metadata tables, queryable from SQL: 'append' snapshots for the INSERT, 'overwrite' for every UPDATE/MERGE (copy-on-write rewrites the touched files). Press the button: each click MERGEs one upsert and one new key — both the rows and the snapshot count move."],
    vs:{with:"Upsert-grade lake writes from the serving engine itself: a MERGE INTO is one statement, committed to the lake's own transaction log, readable back through the same catalog — and the commit history is a queryable table.",
@@ -731,7 +745,8 @@ const CHAPTERS = [
   {n: 1, title: "Ingestion", ids: ["kafka-ingestion",
     "ingest-aggregates", "stream-load", "sync-rollup-mv", "file-load"]},
   {n: 2, title: "The SQL toolbox", ids: ["asof-join",
-    "approximate-distincts", "grouping-sets", "json-type"]},
+    "approximate-distincts", "grouping-sets", "json-type",
+    "window-functions"]},
   {n: 3, title: "The table models", ids: ["upsert-semantics",
     "unique-key", "inverted-index", "computed-columns",
     "delete-via-load", "dbt-integration"]},
@@ -1274,7 +1289,7 @@ RENDERERS[""] = function(gen){
     "TABLE MODELS over the same topic, so their gap moves both ways by " +
     "design: wallet_transactions is PRIMARY KEY current state (RisingWave's " +
     "sink upserts into it — re-sent keys collapse, tombstones delete rows: " +
-    "pages 10 and 14; with RW down it stalls), while the Routine Load log " +
+    "pages 11 and 15; with RW down it stalls), while the Routine Load log " +
     "keeps every event.");
   stage.insertBefore(kpiNote, kpiRow);
 
@@ -1398,6 +1413,7 @@ RENDERERS[""] = function(gen){
 
 const BUSY_MESSAGES = {
   "stream-load": "POSTing the batch inside the superset container — then the same-label retry, the malformed load and the flexible partial update — a few seconds of silence is normal…",
+  "window-seed": "Expanding 120k clickstream events (5,000 users, bursts + multi-hour pauses) in one INSERT…SELECT — the sessionization re-runs when this lands…",
   "rbac-probe": "Ensuring the role and user, then walking into the wall as the limited user — three probes, denials kept verbatim…",
   "json-seed": "Building 100k envelopes with json_object() in one server-side INSERT…SELECT — the bench re-reads the matrix and both traps when this lands…",
   "gin-seed": "Creating the table WITH its GIN index and expanding 2M paths in one INSERT…SELECT (~9s), then the 100-row twins — the bench re-times itself when this lands…",
@@ -3293,6 +3309,57 @@ RENDERERS["rbac"] = function(gen){
       setTimeout(() => load(true), ms))})));
 };
 
+RENDERERS["window-functions"] = function(gen){
+  stage.innerHTML = "";
+  blurbCard(stage, FE("window-functions").blurb, FE("window-functions").vs);
+  const actWrap = el("div"); stage.appendChild(actWrap);
+  const div = chartCard(stage, "Events per session — the histogram the gaps actually yield");
+  const mDiv = el("div"); stage.appendChild(mDiv);
+  const rDiv = el("div"); stage.appendChild(rDiv);
+  sqlDetails(stage, FE("window-functions").sql);
+  const paint = (p) => {
+    mDiv.innerHTML = ""; rDiv.innerHTML = "";
+    tableCard(mDiv, "One user's events through every window — the LAG gap, LEAD's next event, the running session number",
+      {columns: p.columns, rows: p.rows}, 12,
+      r => r["gap_s (LAG)"] !== null && Number(r["gap_s (LAG)"]) > 1800 ? "hl-teal" : null);
+    if (p.meta && p.meta.rollup)
+      tableCard(rDiv, "The session rollup — the islands, measured",
+        p.meta.rollup, 8);
+    if (p.meta && p.meta.nesting)
+      tableCard(rDiv, "Gotcha ① — the nesting prohibition, probed live",
+        {columns: ["attempt", "the engine's answer"],
+         rows: [["LAG inside SUM(…) OVER", p.meta.nesting]]}, 2,
+        () => "hl-red");
+  };
+  const chart = (force = false) => {
+    get("/api/window" + (force ? "?force=1" : "")).then(p => {
+      if (gen !== routeGen) return;
+      if (chartError(div, p)) { mDiv.innerHTML = ""; rDiv.innerHTML = ""; return; }
+      paint(p);
+      const hist = (p.meta && p.meta.histogram) || {rows: []};
+      mount(div, {
+        xAxis: {type: "category",
+          data: hist.rows.map(r => String(r[0])),
+          name: "events in session",
+          nameTextStyle: {color: C.muted, fontSize: 10},
+          axisLabel: {color: C.muted, fontSize: 10}},
+        yAxis: {type: "value", name: "sessions",
+          nameTextStyle: {color: C.muted, fontSize: 10},
+          axisLabel: {color: C.muted, fontSize: 10}},
+        series: [{type: "bar", data: hist.rows.map(r => r[1])}],
+      });
+    });
+  };
+  chart();
+  const iv = setInterval(() => {
+    if (!document.body.contains(div)) { clearInterval(iv); return; }
+    chart(true);
+  }, 15000);
+  paintActionRow(actWrap, FE("window-functions").actions.map(
+    a => ({...a, after: () => [1500, 5000].forEach(ms =>
+      setTimeout(() => chart(true), ms))})));
+};
+
 RENDERERS["json-type"] = function(gen){
   stage.innerHTML = "";
   blurbCard(stage, FE("json-type").blurb, FE("json-type").vs);
@@ -4318,6 +4385,20 @@ const LINEAGE = {
       "The privilege wall — three probes as the limited user":["payload_log"],
       "The role's grants (SHOW GRANTS FOR ROLE, admin side)":["payload_log"]},
     readNote:"The bench connects AS sr_demo_limited — no database at connect (the db-level check fires at connect time), SET ROLE to activate the grant, then qualified table names. The allowed probe reads payload_log; the two denials are kept verbatim because they name the exact missing privilege."},
+
+  "window-functions": { nodes: [
+      {id:"win_seed", label:"Seed action (one INSERT…SELECT)", type:"L", sub:"120k events over 5,000 users — bursts of 20-59s gaps plus ~4h pauses, so sessions have real shapes", ly:0},
+      {id:"session_log", label:"session_log", type:"T", sub:"the raw event stream — sessionization turns it into islands at read time", ly:1},
+    ], edges: [["win_seed","session_log"]],
+    surfaces: {
+      "One user's events through every window — the LAG gap, LEAD's next event, the running session number":"session_log",
+      "The session rollup — the islands, measured":"session_log",
+      "Gotcha ① — the nesting prohibition, probed live":"session_log"},
+    readMatch: {
+      "One user's events through every window — the LAG gap, LEAD's next event, the running session number":["session_log"],
+      "The session rollup — the islands, measured":["session_log"],
+      "Gotcha ① — the nesting prohibition, probed live":["session_log"]},
+    readNote:"No session table exists — sessions are a READ, not storage: the same session_log runs through the two-step CTE (gaps, then the running flip-sum) on every query. The matrix walks one user through every window; the rollup and histogram aggregate the islands the windows drew."},
 
   "json-type": { nodes: [
       {id:"json_seed", label:"Seed action (one INSERT…SELECT)", type:"L", sub:"100k event envelopes built by json_object() server-side — the schema lives in the data", ly:0},

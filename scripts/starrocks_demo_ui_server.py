@@ -1609,6 +1609,135 @@ def _build_rbac():
                                 "rows": [list(map(str, g)) for g in grants]}}}
 
 
+
+WIN_DDL = (
+    "CREATE TABLE IF NOT EXISTS sr_local_db.session_log ("
+    "k BIGINT, user_id INT, path STRING, event_time DATETIME) "
+    "DUPLICATE KEY (k) DISTRIBUTED BY HASH(k)"
+)
+# 5k users x 24 events; within-burst gaps 20-59s, a ~4h pause before
+# every ~5th event boundary -> sessions of varying length per user
+WIN_SEED_SQL = (
+    "INSERT INTO sr_local_db.session_log (k, user_id, path, event_time) "
+    "SELECT rn, rn % 5000, "
+    "concat('/casino/slots/', CASE rn % 4 WHEN 0 THEN 'bonus-spin' "
+    "WHEN 1 THEN 'mega-reel' WHEN 2 THEN 'spin' ELSE 'live-roulette' END), "
+    "date_add('2026-12-29 05:00:00', INTERVAL ((rn - 1) DIV 5000) * 30 "
+    "+ CASE WHEN (((rn % 5000) * 31 + ((rn - 1) DIV 5000) * 17) % 5 = 0 "
+    "AND ((rn - 1) DIV 5000) > 0) THEN 14400 + (rn * 3) % 900 ELSE 0 END "
+    "+ (rn * 7) % 40 SECOND) "
+    "FROM (SELECT (row_number() OVER ()) AS rn FROM sr_local_db.dim_users "
+    "LIMIT 120000) d"
+)
+# the two-step sessionization, verbatim — the nesting prohibition makes
+# the CTE mandatory (gotcha #1), so the page's SQL IS the pattern
+_WIN_W = (
+    "WITH w AS ("
+    "SELECT user_id, path, event_time, "
+    "TIMESTAMPDIFF(SECOND, LAG(event_time) OVER "
+    "(PARTITION BY user_id ORDER BY event_time), event_time) AS gap_s "
+    "FROM sr_local_db.session_log)"
+)
+_WIN_S = (
+    ", s AS ("
+    "SELECT user_id, path, event_time, gap_s, "
+    "SUM(CASE WHEN gap_s IS NULL OR gap_s > 1800 THEN 1 ELSE 0 END) "
+    "OVER (PARTITION BY user_id ORDER BY event_time) AS session_no FROM w)"
+)
+
+
+def _action_window_seed(_body):
+    """Creates session_log and expands 120k clickstream events (5k users
+    x 24 events, bursts + multi-hour pauses) in one server-side
+    INSERT…SELECT — sessions of varying length land in the data, so the
+    sessionization read has something real to find."""
+    t0 = time.time()
+    _query(WIN_DDL)
+    seeded = "no (already populated)"
+    c = _query("SELECT COUNT(*) FROM sr_local_db.session_log")
+    if not c["rows"] or c["rows"][0][0] < 120000:
+        st = time.time()
+        _query(WIN_SEED_SQL)
+        seeded = f"yes ({round(time.time() - st, 1)} s)"
+    total = _query("SELECT COUNT(*) FROM sr_local_db.session_log")["rows"][0][0]
+    return {"columns": ["field", "value"],
+            "rows": [["table", "sr_local_db.session_log"],
+                     ["rows", total],
+                     ["seed this click", seeded],
+                     ["shape", "5,000 users x 24 events — bursts of "
+                      "20-59s gaps, a ~4h pause before every ~5th "
+                      "event boundary"]],
+            "meta": {"rows": total}}
+
+
+def _build_window():
+    """The window bench: the two-step sessionization over 120k events —
+    the per-event matrix (LAG gap + running session number), the session
+    rollup, and the events-per-session histogram. The nesting
+    prohibition that forces the CTE is probed live and taught verbatim."""
+    exists = _query("SELECT COUNT(*) FROM information_schema.tables "
+                    "WHERE table_schema = 'sr_local_db' "
+                    "AND table_name = 'session_log'")
+    if not exists["rows"] or not exists["rows"][0][0]:
+        return {"columns": [], "rows": [],
+                "error": "The session bench appears once you press 'Seed "
+                         "the session log' — the action loads 120k "
+                         "clickstream events with real gaps.",
+                "meta": {}}
+    total = _query("SELECT COUNT(*) FROM sr_local_db.session_log")["rows"][0][0]
+    if not total:
+        return {"columns": [], "rows": [],
+                "error": "The table exists but is empty — press 'Seed the "
+                         "session log'.",
+                "meta": {}}
+    # the per-event matrix for ONE user: LAG, LEAD, ROW_NUMBER, the
+    # running session number — one row through every window
+    matrix = _query(_WIN_W + _WIN_S.replace(
+        "FROM w)", "FROM w) ") +
+        "SELECT ROW_NUMBER() OVER (PARTITION BY user_id ORDER BY event_time) "
+        "AS ev_no, user_id, event_time, path, gap_s, "
+        "LEAD(event_time) OVER (PARTITION BY user_id ORDER BY event_time) "
+        "AS next_ev, session_no FROM s WHERE user_id = 7 "
+        "ORDER BY event_time LIMIT 12")
+    # the session rollup + the histogram, stacked from the same CTEs
+    rollup = _query(_WIN_W + _WIN_S +
+        " SELECT user_id, session_no, COUNT(*) AS events, "
+        "MIN(event_time) AS started, MAX(event_time) AS last_seen, "
+        "TIMESTAMPDIFF(SECOND, MIN(event_time), MAX(event_time)) AS dur_s "
+        "FROM s GROUP BY user_id, session_no "
+        "ORDER BY events DESC, dur_s DESC LIMIT 8")
+    hist = _query(_WIN_W + _WIN_S +
+        " SELECT evs, COUNT(*) AS sessions FROM "
+        "(SELECT user_id, session_no, COUNT(*) AS evs FROM s "
+        "GROUP BY user_id, session_no) t GROUP BY evs ORDER BY evs LIMIT 15")
+    totals = _query(_WIN_W + _WIN_S +
+        " SELECT COUNT(*) FROM (SELECT user_id, session_no FROM s "
+        "GROUP BY user_id, session_no) t")["rows"][0][0]
+    # the nesting prohibition, probed live — the error IS the lesson
+    try:
+        _query("SELECT SUM(CASE WHEN TIMESTAMPDIFF(SECOND, "
+               "LAG(event_time) OVER (PARTITION BY user_id ORDER BY "
+               "event_time), event_time) IS NULL THEN 1 ELSE 0 END) "
+               "OVER (PARTITION BY user_id) FROM sr_local_db.session_log "
+               "LIMIT 1")
+        nesting = "no error?! (unexpected)"
+    except Exception as exc:
+        nesting = _clean_match_error(exc)
+    return {"columns": ["ev_no", "user", "event_time", "path",
+                        "gap_s (LAG)", "next event (LEAD)", "session_no"],
+            "rows": [list(r) for r in matrix["rows"]],
+            "meta": {"total_rows": total,
+                     "sessions": totals,
+                     "rollup": {"columns": ["user", "session", "events",
+                                            "started", "last_seen",
+                                            "duration (s)"],
+                                "rows": [list(r) for r in rollup["rows"]]},
+                     "histogram": {"columns": ["events in session",
+                                               "sessions"],
+                                   "rows": [list(r) for r in hist["rows"]]},
+                     "nesting": nesting}}
+
+
 def _action_stream_load(_body):
     """A fixed payload landed the same SKU-001..004 rows on every click,
     so the table never visibly changed (user review 2026-12-20) — each
@@ -2371,6 +2500,7 @@ ACTIONS = {
     "gin-seed": _action_gin_seed,
     "json-seed": _action_json_seed,
     "rbac-probe": _action_rbac_probe,
+    "window-seed": _action_window_seed,
 }
 
 # ------------------------------------------------------------- live stream
@@ -2760,6 +2890,7 @@ ENDPOINTS = {
     "gin": (10, _build_gin),
     "json": (10, _build_json),
     "rbac": (10, _build_rbac),
+    "window": (10, _build_window),
     "demo/duckdb-bridge": (5, _build_duckdb_bridge),
     "demo/kafka-ingestion": (10, _build_kafka_ingestion),
     "demo/delete-rows": (10, _build_delete_rows),

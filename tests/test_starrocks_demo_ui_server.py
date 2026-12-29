@@ -1424,3 +1424,74 @@ class TestRbac:
         verdicts = [r[1] for r in p["rows"]]
         assert verdicts == ["ALLOWED", "DENIED", "DENIED"]
         assert "SELECT privilege(s) on TABLE wallet_transactions" in p["rows"][1][2]
+
+
+class TestWindow:
+    def test_window_seed_creates_and_reseeds(self, monkeypatch):
+        queries = []
+        counts = iter([0, 120000])
+
+        def fake_query(sql, **k):
+            queries.append(sql)
+            if "COUNT(*) FROM sr_local_db.session_log" in sql:
+                return {"columns": ["c"], "rows": [(next(counts),)]}
+            return {"columns": ["c"], "rows": []}
+        monkeypatch.setattr(server, "_query", fake_query)
+        out = server._action_window_seed({})
+        rows = {r[0]: r[1] for r in out["rows"]}
+        seed = next(s for s in queries if "date_add(" in s)
+        # bursts + pauses: the ~4h pause rides a modulo gate
+        assert "14400" in seed and "LIMIT 120000" in seed
+        assert "FROM sr_local_db.dim_users" in seed
+        assert rows["rows"] == 120000
+
+    def test_window_builder_matrix_rollup_histogram_nesting(
+            self, monkeypatch):
+        queries = []
+        matrix_rows = [(1, 7, "2026-12-29 05:00:09", "/p", None,
+                        "2026-12-29 05:00:39", 1)]
+        hist_rows = [[4, 2000], [5, 3000], [19, 3000], [20, 2000]]
+
+        def fake_query(sql, **k):
+            queries.append(sql)
+            if "information_schema.tables" in sql:
+                return {"columns": ["c"], "rows": [(1,)]}
+            if "COUNT(*) FROM sr_local_db.session_log" in sql:
+                return {"columns": ["c"], "rows": [(120000,)]}
+            if "LEAD(event_time)" in sql:
+                return {"columns": ["a"], "rows": matrix_rows}
+            if "COUNT(*) AS evs" in sql:
+                return {"columns": ["a"], "rows": hist_rows}
+            if "COUNT(*) FROM (SELECT user_id, session_no" in sql:
+                return {"columns": ["c"], "rows": [(10000,)]}
+            # the nesting probe is the only query that has LAG and SUM
+            # in the SAME select level — the legit reads all start with
+            # the two-step CTE
+            if (not sql.startswith("WITH w AS (")
+                    and "LAG(event_time) OVER" in sql and "SUM(" in sql):
+                raise Exception("(1064, 'Nesting of analytic expressions is "
+                                "not allowed: sum(CASE WHEN...')")
+            return {"columns": ["c"], "rows": []}
+        monkeypatch.setattr(server, "_query", fake_query)
+        p = server._build_window()
+        assert p.get("error") is None
+        assert len(p["rows"]) == 1
+        # the two-step CTE is the page's spine: every read goes through it
+        cte_reads = [q for q in queries if q.startswith("WITH w AS (")]
+        assert len(cte_reads) >= 4
+        assert all("LAG(event_time) OVER" in q for q in cte_reads)
+        assert all("SUM(CASE WHEN gap_s IS NULL OR gap_s > 1800" in q
+                   for q in cte_reads)
+        assert p["meta"]["sessions"] == 10000
+        assert p["meta"]["histogram"]["rows"] == hist_rows
+        assert "Nesting of analytic expressions" in p["meta"]["nesting"]
+
+    def test_window_builder_invites_before_the_seed(self, monkeypatch):
+        def fake_query(sql, **k):
+            if "information_schema.tables" in sql:
+                return {"columns": ["c"], "rows": [(0,)]}
+            return {"columns": ["c"], "rows": []}
+        monkeypatch.setattr(server, "_query", fake_query)
+        p = server._build_window()
+        assert "Seed the session log" in p["error"]
+        assert p["rows"] == [] and p["meta"] == {}
