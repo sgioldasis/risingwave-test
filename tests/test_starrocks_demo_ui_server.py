@@ -1439,11 +1439,14 @@ class TestWindow:
         monkeypatch.setattr(server, "_query", fake_query)
         out = server._action_window_seed({})
         rows = {r[0]: r[1] for r in out["rows"]}
-        seed = next(s for s in queries if "date_add(" in s)
-        # bursts + pauses: the ~4h pause rides a modulo gate
-        assert "14400" in seed and "LIMIT 120000" in seed
-        assert "FROM sr_local_db.dim_users" in seed
+        # the seed is python-drawn (deterministic Random(7)) and lands as
+        # 12 batched VALUES inserts — no modulo-arithmetic SQL seed
+        inserts = [q for q in queries
+                   if q.startswith("INSERT INTO sr_local_db.session_log")]
+        assert len(inserts) == 12
+        assert all("VALUES" in q for q in inserts)
         assert rows["rows"] == 120000
+        assert "20-59s gaps" in rows["shape"]
 
     def test_window_builder_matrix_rollup_histogram_nesting(
             self, monkeypatch):

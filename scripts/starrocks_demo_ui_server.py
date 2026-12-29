@@ -1617,23 +1617,11 @@ WIN_DDL = (
 )
 # 5k users x 24 events; within-burst gaps 20-59s, a ~4h pause before
 # every ~5th event boundary -> sessions of varying length per user
-WIN_SEED_SQL = (
-    "INSERT INTO sr_local_db.session_log (k, user_id, path, event_time) "
-    "WITH g AS ("
-    "SELECT rn, rn % 5000 AS user_id, "
-    "concat('/casino/slots/', CASE rn % 4 WHEN 0 THEN 'bonus-spin' "
-    "WHEN 1 THEN 'mega-reel' WHEN 2 THEN 'spin' ELSE 'live-roulette' END) "
-    "AS path, ((rn - 1) DIV 5000) AS idx, "
-    "CASE WHEN ((rn - 1) DIV 5000) = 0 THEN 0 "
-    "WHEN (((rn % 5000) * 31 + ((rn - 1) DIV 5000) * 17) % 5 = 0) "
-    "THEN 14400 + (rn * 3) % 900 ELSE 20 + (rn * 7) % 40 END AS gap_s "
-    "FROM (SELECT (row_number() OVER ()) AS rn FROM sr_local_db.dim_users "
-    "LIMIT 120000) d) "
-    "SELECT rn, user_id, path, "
-    "date_add('2026-12-29 05:00:00', INTERVAL SUM(gap_s) OVER "
-    "(PARTITION BY user_id ORDER BY idx) SECOND) "
-    "FROM g"
-)
+# the seed is generated IN PYTHON (random.Random(7): deterministic, so
+# the page's numbers hold across restarts) — every modulo-arithmetic
+# attempt in SQL produced visible artifacts: constant per-user jitter,
+# periodic pause gates, tied durations. Random gaps need no structure.
+
 # the two-step sessionization, verbatim — the nesting prohibition makes
 # the CTE mandatory (gotcha #1), so the page's SQL IS the pattern
 _WIN_W = (
@@ -1662,7 +1650,35 @@ def _action_window_seed(_body):
     c = _query("SELECT COUNT(*) FROM sr_local_db.session_log")
     if not c["rows"] or c["rows"][0][0] < 120000:
         st = time.time()
-        _query(WIN_SEED_SQL)
+        # python randomness, deterministic via the fixed seed: per event,
+        # a gap of 20-59s inside a burst or 4-4.25h at a pause boundary
+        # (~1 in 5 non-first events); each user's timeline is the running
+        # sum — no modulo structure, so no visible artifacts
+        rng = random.Random(7)
+        base = datetime(2026, 12, 29, 5, 0, 0)
+        paths = ("bonus-spin", "mega-reel", "spin", "live-roulette")
+        rows = []
+        k = 0
+        for u in range(5000):
+            t = base
+            for idx in range(24):
+                if idx == 0:
+                    gap = 0
+                elif rng.random() < 0.2:
+                    gap = rng.randint(14400, 15300)
+                else:
+                    gap = rng.randint(20, 59)
+                t += timedelta(seconds=gap)
+                rows.append((k, u, f"/casino/slots/{paths[k % 4]}",
+                             t.strftime("%Y-%m-%d %H:%M:%S")))
+                k += 1
+        for j in range(0, len(rows), 10000):
+            chunk = rows[j:j + 10000]
+            vals = ",".join(
+                f"({a}, {b}, '{p}', '{t}')"
+                for a, b, p, t in chunk)
+            _query("INSERT INTO sr_local_db.session_log "
+                   f"(k, user_id, path, event_time) VALUES {vals}")
         seeded = f"yes ({round(time.time() - st, 1)} s)"
     total = _query("SELECT COUNT(*) FROM sr_local_db.session_log")["rows"][0][0]
     return {"columns": ["field", "value"],
@@ -1670,8 +1686,8 @@ def _action_window_seed(_body):
                      ["rows", total],
                      ["seed this click", seeded],
                      ["shape", "5,000 users x 24 events — bursts of "
-                      "20-59s gaps, a ~4h pause before every ~5th "
-                      "event boundary"]],
+                      "20-59s gaps, ~4h pauses at random boundaries "
+                      "(~1 in 5 events)"]],
             "meta": {"rows": total}}
 
 
