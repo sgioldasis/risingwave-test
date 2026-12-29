@@ -111,6 +111,8 @@ body{
 .kpi .v{font-size:20px;font-family:var(--mono);margin-top:2px}
 .kpi .v.warn{color:var(--active)}
 .kpi-sub{font-size:11px;color:var(--muted);margin-top:4px;font-family:var(--mono)}
+.kpi-sub.rw{color:var(--active)}          /* RisingWave-fed: amber, stands out */
+.kpi-sub.rw-down{color:#ff6b6b}           /* and red when the sink's engine is down */
 table.data{border-collapse:collapse;width:100%;font-family:var(--mono);font-size:12px}
 table.data th{color:var(--muted);text-align:left;font-weight:500;
   border-bottom:1px solid var(--line);padding:5px 8px;position:sticky;top:0;
@@ -1048,12 +1050,12 @@ function tableCard(container, title, payload, maxRows, hl){
 }
 function kpi(container, items){
   const wrap = el("div", "kpis");
-  items.forEach(([k, v, warn, sub]) => {
+  items.forEach(([k, v, warn, sub, subCls]) => {
     const kpiEl = el("div", "kpi");
     kpiEl.appendChild(el("div", "k", k));
     const vv = el("div", "v" + (warn ? " warn" : ""), fmt(v));
     kpiEl.appendChild(vv);
-    if (sub) kpiEl.appendChild(el("div", "kpi-sub", sub));
+    if (sub) kpiEl.appendChild(el("div", "kpi-sub" + (subCls ? " " + subCls : ""), sub));
     wrap.appendChild(kpiEl);
   });
   container.appendChild(wrap);
@@ -1312,7 +1314,10 @@ RENDERERS[""] = function(gen){
     "design: wallet_transactions is PRIMARY KEY current state (RisingWave's " +
     "sink upserts into it — re-sent keys collapse, tombstones delete rows: " +
     "pages 12 and 16; with RW down it stalls), while the Routine Load log " +
-    "keeps every event.");
+    "keeps every event. The funnel-windows KPI reads funnel_window_stats, " +
+    "also written by a RisingWave sink — it freezes with RW down too (the " +
+    "3D hero above is the SR-only one: it counts funnel_summary_direct, " +
+    "an RW-free view).");
   stage.insertBefore(kpiNote, kpiRow);
 
   const feats = FEATURE_ORDER.slice(1);
@@ -1360,9 +1365,15 @@ RENDERERS[""] = function(gen){
     grid.appendChild(a);
   });
 
+  let rwUp = null;   // the health strip's verdict, reused by the KPI subs
   function paintHealth(){
     get("/api/health").then(h => {
       if (gen !== routeGen) return;
+      rwUp = null;
+      (h.rows || []).forEach(([svc, ok]) => {
+        if (/risingwave/i.test(svc)) rwUp = !!ok;
+      });
+      paintKpiVals(lastKpis);   // the subs follow the health verdict live
       health.innerHTML = "";
       (h.rows || []).forEach(([svc, ok, err]) => {
         const d = el("div", "dot " + (ok ? "ok" : "bad"));
@@ -1378,12 +1389,17 @@ RENDERERS[""] = function(gen){
 
   let lastKpis = null;
   function paintKpiVals(vals){
+    if (!vals) return;
+    const rwSub = rwUp === false ? "RisingWave sink — DOWN"
+                                 : "RisingWave sink";
     kpiRow.innerHTML = "";  // repaint replaces — must never stack rows
     kpi(kpiRow, [
-      ["page_views_direct", vals[0]],
-      ["wallet_transactions", vals[1]],
-      ["wallet via Routine Load", vals[2]],
-      ["funnel windows", vals[3]],
+      ["page_views_direct", vals[0], false, "SR · Routine Load"],
+      ["wallet_transactions", vals[1], false, rwSub,
+       rwUp === false ? "rw-down" : "rw"],
+      ["wallet via Routine Load", vals[2], false, "SR · Routine Load"],
+      ["funnel windows", vals[3], false, rwSub,
+       rwUp === false ? "rw-down" : "rw"],
     ]);
     // a value that changed since the last paint flashes once (CSS .v.flash)
     if (lastKpis){
