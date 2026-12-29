@@ -1690,15 +1690,28 @@ def _build_window():
                 "error": "The table exists but is empty — press 'Seed the "
                          "session log'.",
                 "meta": {}}
-    # the per-event matrix for ONE user: LAG, LEAD, ROW_NUMBER, the
-    # running session number — one row through every window
-    matrix = _query(_WIN_W + _WIN_S.replace(
-        "FROM w)", "FROM w) ") +
-        "SELECT ROW_NUMBER() OVER (PARTITION BY user_id ORDER BY event_time) "
-        "AS ev_no, user_id, event_time, path, gap_s, "
+    # the per-event matrix for ONE user, WINDOWED AROUND A PAUSE: the
+    # seed's pauses land at different indexes per user and every user's
+    # first ~19 events are one session — starting at ev 1 shows no flip
+    # at all (user catch: "why is session no 1 in the table?"). Pick the
+    # first pause in the data and show the rows around it: the flip lands
+    # mid-table, the 3 rows before it same-session, the 30-minute rule
+    # visibly doing its one job.
+    pick = _query(_WIN_W +
+        " SELECT user_id, ev_no FROM (SELECT user_id, "
+        "ROW_NUMBER() OVER (PARTITION BY user_id ORDER BY event_time) "
+        "AS ev_no, gap_s FROM w) t WHERE gap_s > 1800 "
+        "ORDER BY user_id LIMIT 1")
+    uid, flip_at = pick["rows"][0]
+    lo = max(1, int(flip_at) - 3)
+    matrix = _query(_WIN_W + _WIN_S +
+        ", m AS (SELECT ROW_NUMBER() OVER (PARTITION BY user_id "
+        "ORDER BY event_time) AS ev_no, user_id, path, event_time, gap_s, "
         "LEAD(event_time) OVER (PARTITION BY user_id ORDER BY event_time) "
-        "AS next_ev, session_no FROM s WHERE user_id = 7 "
-        "ORDER BY event_time LIMIT 12")
+        "AS next_ev, session_no FROM s) "
+        "SELECT ev_no, user_id, event_time, path, gap_s, next_ev, session_no "
+        f"FROM m WHERE user_id = {int(uid)} AND ev_no >= {lo} "
+        "ORDER BY ev_no LIMIT 12")
     # the session rollup + the histogram, stacked from the same CTEs
     rollup = _query(_WIN_W + _WIN_S +
         " SELECT user_id, session_no, COUNT(*) AS events, "
@@ -1725,6 +1738,8 @@ def _build_window():
             "rows": [list(r) for r in matrix["rows"]],
             "meta": {"total_rows": total,
                      "sessions": totals,
+                     "picked": {"user": int(uid),
+                                "flip_at": int(flip_at)},
                      "rollup": {"columns": ["user", "session", "events",
                                             "started", "last_seen",
                                             "duration (s)"],

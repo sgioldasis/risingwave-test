@@ -1448,8 +1448,10 @@ class TestWindow:
     def test_window_builder_matrix_rollup_histogram_nesting(
             self, monkeypatch):
         queries = []
-        matrix_rows = [(1, 7, "2026-12-29 05:00:09", "/p", None,
-                        "2026-12-29 05:00:39", 1)]
+        matrix_rows = [(18, 0, "2026-12-29 07:11:39", "/p", 30,
+                        "2026-12-29 07:12:09", 1),
+                       (21, 0, "2026-12-29 07:45:09", "/p", 13860,
+                        "2026-12-29 07:45:39", 2)]
         gap_rows = [["0-1 min", 78659], ["1-5 min", 22000],
                     ["5-30 min", 9341], ["2 h+", 5000]]
 
@@ -1459,7 +1461,10 @@ class TestWindow:
                 return {"columns": ["c"], "rows": [(1,)]}
             if "COUNT(*) FROM sr_local_db.session_log" in sql:
                 return {"columns": ["c"], "rows": [(120000,)]}
-            if "LEAD(event_time)" in sql:
+            # the pick: the first pause in the data (user, ev_no)
+            if "WHERE gap_s > 1800" in sql:
+                return {"columns": ["u", "e"], "rows": [(0, 21)]}
+            if "FROM m WHERE" in sql:
                 return {"columns": ["a"], "rows": matrix_rows}
             if "gap_s < 60" in sql:
                 return {"columns": ["bucket", "c"],
@@ -1470,7 +1475,12 @@ class TestWindow:
         monkeypatch.setattr(server, "_query", fake_query)
         p = server._build_window()
         assert p.get("error") is None
-        assert len(p["rows"]) == 1
+        assert len(p["rows"]) == 2
+        # the pick: the matrix windows AROUND a pause (flip_at 21, lo 18)
+        pick = next(q for q in queries if "WHERE gap_s > 1800" in q)
+        assert "ORDER BY user_id LIMIT 1" in pick
+        assert "ev_no >= 18" in next(q for q in queries if "FROM m WHERE" in q)
+        assert p["meta"]["picked"] == {"user": 0, "flip_at": 21}
         # the two-step CTE is the page's spine: every read goes through it
         cte_reads = [q for q in queries if q.startswith("WITH w AS (")]
         assert len(cte_reads) >= 4
