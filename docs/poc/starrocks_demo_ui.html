@@ -259,7 +259,8 @@ button.act .cap{display:block;font-size:11px;color:var(--muted);font-weight:400}
 .feature-card{position:relative}
 .feature-card .cat-tag{position:absolute;top:10px;right:10px;
   padding:3px 8px;font-size:9px;opacity:.9}
-.card-badges{display:flex;gap:6px;margin-top:9px;flex-wrap:wrap}
+.card-badges{display:flex;gap:6px;margin-top:9px;flex-wrap:wrap;
+  justify-content:flex-end}   /* badges hug the right edge (user ask) */
 .card-badges .cat-tag{position:static}
 .cat.fresh,.cat-tag.fresh{--cat:#7fb5a8}
 .cat[data-fresh="realtime"],.cat-tag[data-fresh="realtime"]{--cat:#5fd39a}
