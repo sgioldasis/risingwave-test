@@ -1392,14 +1392,14 @@ RENDERERS[""] = function(gen){
   function paintKpiVals(vals){
     if (!vals) return;
     const rwSub = rwUp === false ? "RisingWave sink — DOWN"
-                                 : "RisingWave sink";
+                                 : "RisingWave sink · continuous";
     kpiRow.innerHTML = "";  // repaint replaces — must never stack rows
     kpi(kpiRow, [
-      ["page_views_direct", vals[0], false, "SR · Routine Load"],
+      ["page_views_direct", vals[0], false, "SR · Routine Load · ~5 s"],
       ["wallet_transactions", vals[1], false, rwSub,
        rwUp === false ? "rw-down" : "rw"],
-      ["wallet via Routine Load", vals[2], false, "SR · Routine Load"],
-      ["funnel windows", vals[3], false, "SR · scheduled task"],
+      ["wallet via Routine Load", vals[2], false, "SR · Routine Load · ~5 s"],
+      ["funnel windows", vals[3], false, "SR · task · 1 min"],
     ]);
     // a value that changed since the last paint flashes once (CSS .v.flash)
     if (lastKpis){
