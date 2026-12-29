@@ -793,8 +793,11 @@ const FEATURE_ORDER = [_FEATURE_DECL[0],
       return f;
     });
     // the gate ANNOUNCES the RW chapter — it precedes its pages, both in
-    // the tour and on the overview
-    return c.rw ? [_gate, ...pages] : pages;
+    // the tour and on the overview. It must CARRY the chapter too, or the
+    // overview paints it inside the still-open chapter 6 (user catch)
+    if (c.rw){ _gate.chapter = c; _gate.chapterIndex = ci;
+      return [_gate, ...pages]; }
+    return pages;
   })];
 FEATURE_ORDER[0].superset = null;
 // renderers resolve their own entry BY ID — reordering the array can
