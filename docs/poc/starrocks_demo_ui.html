@@ -3337,6 +3337,10 @@ RENDERERS["window-functions"] = function(gen){
       // rose/magenta (the chart's teal/amber stay chart-only, user catch)
       r => ["hl-purple", "hl-blue", "hl-green", "hl-rose",
             "hl-magenta"][(Number(r.session_no) - 1) % 5]);
+    // the whole flip window fits: raise this card's scroll cap so the
+    // 12 rows never scroll internally (user ask)
+    const sc = mDiv.querySelector(".scroll");
+    if (sc) sc.style.maxHeight = "480px";
     if (p.meta && p.meta.rollup)
       tableCard(rDiv, "The session rollup — the islands, measured",
         p.meta.rollup, 8);
