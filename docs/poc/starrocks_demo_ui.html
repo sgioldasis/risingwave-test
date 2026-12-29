@@ -257,10 +257,6 @@ button.act .cap{display:block;font-size:11px;color:var(--muted);font-weight:400}
 .cat[data-cat="Federation"]{--cat:#f1efe8}
 .cat[data-cat="Cost Reduction"]{--cat:#d9c58a}
 .feature-card{position:relative}
-.card-cats{position:absolute;top:10px;right:10px;
-  display:flex;gap:6px;align-items:center}
-.feature-card .card-cats .cat-tag{position:static}
-.cat-tag.sec{opacity:.72}
 .feature-card .cat-tag{position:absolute;top:10px;right:10px;
   padding:3px 8px;font-size:9px;opacity:.9}
 .card-badges{display:flex;gap:6px;margin-top:9px;flex-wrap:wrap}
@@ -1351,16 +1347,14 @@ RENDERERS[""] = function(gen){
     const a = el("a", "feature-card");
     a.href = "#/" + f.id;
     a.appendChild(el("div", "n", String(i + 1).padStart(2, "0")));
-    if (f.cat || f.cat2){
-      const cats = el("div", "card-cats");
-      if (f.cat){ const tag = el("span", "cat-tag"); tag.textContent = f.cat;
-        tag.dataset.cat = f.cat; cats.appendChild(tag); }
-      [].concat(f.cat2 || []).forEach(c => {
-        const t2 = el("span", "cat-tag sec"); t2.textContent = c;
-        t2.dataset.cat = c; cats.appendChild(t2); });
-      a.appendChild(cats);
-    }
     const badges = el("div", "card-badges");
+    if (f.cat){ const tag = el("span", "cat-tag"); tag.textContent = f.cat;
+      tag.dataset.cat = f.cat; a.appendChild(tag); }
+    // secondary badges live in the badges row, each at its own
+    // category color (user ask: distinct colors, next line)
+    [].concat(f.cat2 || []).forEach(c => {
+      const t2 = el("span", "cat-tag"); t2.textContent = c;
+      t2.dataset.cat = c; badges.appendChild(t2); });
     if (f.dbu0){ const dbu = el("span", "cat-tag dbu", "0 DBU");
       dbu.title = "UC Iceberg REST + vended credentials: no Databricks compute, zero DBUs";
       badges.appendChild(dbu); }
