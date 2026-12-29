@@ -1730,7 +1730,7 @@ def _build_window():
         "ORDER BY event_time) AS ev_no, user_id, path, event_time, gap_s, "
         "LEAD(event_time) OVER (PARTITION BY user_id ORDER BY event_time) "
         "AS next_ev, session_no FROM s) "
-        "SELECT user_id, session_no, ev_no, event_time, path, gap_s, next_ev "
+        "SELECT user_id, session_no, ev_no, event_time, gap_s, next_ev, path "
         f"FROM m WHERE user_id = {int(uid)} AND ev_no >= {lo} "
         "ORDER BY ev_no LIMIT 12")
     # the session rollup + the histogram, stacked from the same CTEs
@@ -1762,7 +1762,7 @@ def _build_window():
                    "FROM sr_local_db.session_log")["rows"][0][0]
     pauses = sum(r[1] for r in gap_rows if r[0] in ("30 min-2 h", "2 h+"))
     return {"columns": ["user", "session_no", "ev_no", "event_time",
-                        "path", "gap_s (LAG)", "next event (LEAD)"],
+                        "gap_s (LAG)", "next event (LEAD)", "path"],
             "rows": [list(r) for r in matrix["rows"]],
             "meta": {"total_rows": total,
                      "sessions": totals,
