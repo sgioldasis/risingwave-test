@@ -2046,3 +2046,21 @@ boot recreates the database without touching volume-preserving starts.
   killed it in minutes; the classic equality bloom filter is also a
   table PROPERTY on this build (bloom_filter_columns), not an index
   object, and NGRAMBF serves LIKE instead.
+- The RBAC round (2026-12-29) closed the original shortlist: one role
+  (SELECT on payload_log only), one user, and the bench connecting AS
+  that user with denials kept verbatim — StarRocks names the exact
+  missing privilege in every denial ("you need (at least one of) the
+  SELECT privilege(s) on TABLE wallet_transactions"), so the engine
+  teaches its own model. The probe bought three structural lessons the
+  pitch didn't have: granted ≠ ACTIVE (after GRANT role TO USER the
+  session shows 'Current role(s): NONE. Inactivated role(s): [...]'
+  until SET ROLE); the wall has TWO layers (connecting WITH a database
+  fires the db-level ANY check at connect time — the bench connects to
+  no database, activates the role, qualifies table names); and
+  privileges are per-ACTION (SELECT-only denies INSERT on the same
+  table). The action's password is generated server-side and never
+  echoed, and CREATE USER IF NOT EXISTS silently keeps an existing
+  user's password — the ensure verifies the login and recreates when a
+  stack reset orphaned the user. GRANT USE ON DATABASE is rejected on
+  this build ('GRANT USE' isn't in the grammar); the connect-time
+  database check stands as observed, not solved.

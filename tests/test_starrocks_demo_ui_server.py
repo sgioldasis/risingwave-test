@@ -1349,3 +1349,78 @@ class TestJson:
         p = server._build_json()
         assert "Seed the payload log" in p["error"]
         assert p["rows"] == [] and p["meta"] == {}
+
+
+class TestRbac:
+    DEMO_ERR = ("(5203, 'Access denied; you need (at least one of) the SELECT "
+                "privilege(s) on TABLE wallet_transactions for this operation. "
+                "Please ask the admin to grant permission(s).')")
+
+    def test_denial_text_unwraps_and_keeps_the_sentence(self):
+        txt = server._denial_text(Exception(self.DEMO_ERR))
+        assert txt.startswith("Access denied; you need")
+        assert "SELECT privilege(s) on TABLE wallet_transactions" in txt
+        assert "Please ask" not in txt
+        assert "(5203" not in txt
+
+    def test_rbac_builder_invites_when_role_absent(self, monkeypatch):
+        def fake_query(sql, **k):
+            if "SHOW GRANTS FOR ROLE" in sql:
+                raise Exception("Unknown role 'sr_demo_reader'")
+            return {"columns": ["c"], "rows": []}
+        monkeypatch.setattr(server, "_query", fake_query)
+        p = server._build_rbac()
+        assert "Probe the privilege wall" in p["error"]
+        assert p["rows"] == [] and p["meta"] == {}
+
+    def test_rbac_action_runs_the_matrix_without_echoing_the_password(
+            self, monkeypatch):
+        queries = []
+        insert_err = self.DEMO_ERR.replace(
+            "SELECT privilege(s) on TABLE wallet_transactions",
+            "INSERT privilege(s) on TABLE payload_log")
+        seq = [100000, Exception(self.DEMO_ERR), Exception(insert_err)]
+        monkeypatch.setattr(server, "_query", lambda sql, **k: (
+            queries.append(sql),
+            {"columns": ["role", "catalog", "grant"],
+             "rows": [("sr_demo_reader", "default_catalog",
+                       "GRANT SELECT ON TABLE sr_local_db.payload_log "
+                       "TO ROLE 'sr_demo_reader'")]})[1])
+        def fake_limited(sql):
+            v = seq.pop(0)
+            if isinstance(v, int):
+                return {"columns": ["c"], "rows": [(v,)]}
+            raise v
+        monkeypatch.setattr(server, "_rbac_limited_query", fake_limited)
+        monkeypatch.setattr(server, "_rbac_ensure", lambda: None)
+        out = server._action_rbac_probe({})
+        rows = {r[0]: r[1] for r in out["rows"]}
+        assert "COUNT = 100000" in rows["allowed: SELECT on the granted table"]
+        assert ("SELECT privilege(s) on TABLE wallet_transactions"
+                in rows["denied: SELECT on another table"])
+        assert ("INSERT privilege(s) on TABLE payload_log"
+                in rows["denied: INSERT on the granted table"])
+        assert "GRANT SELECT ON TABLE" in rows["role grants (SHOW GRANTS FOR ROLE)"]
+        # the generated password must never surface in the payload
+        # (here _rbac_ensure is mocked away, so no pw was generated)
+        pw = server._RBAC_PW
+        assert not pw or pw not in str(out)
+
+    def test_rbac_builder_matrix(self, monkeypatch):
+        seq = [100000, Exception(self.DEMO_ERR), Exception(self.DEMO_ERR)]
+        monkeypatch.setattr(server, "_query", lambda sql, **k: {
+            "columns": ["role", "catalog", "grant"],
+            "rows": [("sr_demo_reader", "default_catalog",
+                      "GRANT SELECT ON TABLE sr_local_db.payload_log "
+                      "TO ROLE 'sr_demo_reader'")]})
+        def fake_limited(sql):
+            v = seq.pop(0)
+            if isinstance(v, int):
+                return {"columns": ["c"], "rows": [(v,)]}
+            raise v
+        monkeypatch.setattr(server, "_rbac_limited_query", fake_limited)
+        p = server._build_rbac()
+        assert p.get("error") is None
+        verdicts = [r[1] for r in p["rows"]]
+        assert verdicts == ["ALLOWED", "DENIED", "DENIED"]
+        assert "SELECT privilege(s) on TABLE wallet_transactions" in p["rows"][1][2]

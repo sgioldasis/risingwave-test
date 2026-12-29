@@ -475,7 +475,7 @@ const _FEATURE_DECL = [
    sub:"An aggregate index maintained by the storage engine itself",
    blurb:[
      "A materialized view is a query whose result the engine stores and maintains for you. StarRocks has two kinds, and this page shows the rarer one: the SYNCHRONOUS (rollup) MV, maintained inside the write path — every insert to the base table updates the aggregate in lockstep. There is no REFRESH statement at all: refresh IS the write, lag is zero.",
-     "mv_wallet_type_rollup aggregates SUM / COUNT / MAX per wallet type over wallet_transactions_log. It's the odd one out in this repo: every other MV here is asynchronous and needs an explicit REFRESH (which is where all the staleness-handling work went — pages 16, 18, 26). Zero lag, zero refresh machinery.",
+     "mv_wallet_type_rollup aggregates SUM / COUNT / MAX per wallet type over wallet_transactions_log. It's the odd one out in this repo: every other MV here is asynchronous and needs an explicit REFRESH (which is where all the staleness-handling work went — pages 16, 18, 27). Zero lag, zero refresh machinery.",
      "Why zero lag, zero refresh — structurally, not as a performance trick: there are no two copies to reconcile. The MV is an index INSIDE the base table, and every insert applies its aggregate delta (SUM += value, COUNT += 1, MAX = max(old, new)) in the load's own transaction — the raw row and the aggregate advance on ONE timeline, atomically. An async MV must re-run a query to discover what changed (that is what a REFRESH is); a rollup never re-discovers anything — each arriving row hands the engine its own update: O(row) work during ingest instead of O(history) work after the fact.",
      "Two gotchas, both learned the hard way: COUNT(*) is rejected at creation (use COUNT(real_column)), and a sync MV is NOT a standalone table — querying mv_wallet_type_rollup by name fails with \"Unknown table\". You query the BASE table below and the optimizer serves the aggregate from the MV; that transparency is the feature.",
      "Why the chart does not compare the AGGREGATE KEY twin live: the twin (SQL block below) is fed by its OWN Routine Load consumer, so any snapshot of the two tables catches their offset gap — while the producer runs, the most recent few seconds of rows are always mid-flight, and the drift rolls: which types differ and which side is ahead changes every few seconds (page 2's lesson: comparing two live consumers compares offsets, not data). So the chart reads ONE consumer two ways instead: the rollup-served cells vs a recompute the rollup cannot serve (SUM(amount + 0) — a different aggregate input; EXPLAIN says rollup: mv_wallet_type_rollup vs rollup: wallet_transactions_log) — ONE statement, one snapshot, identical by construction. The identical bars are the zero-lag claim, proven live."],
@@ -595,6 +595,20 @@ const _FEATURE_DECL = [
    vs:{with:"Engine-level resource isolation: BI can't starve MV refresh, refresh can't starve BI.", without:"Shared compute — one heavy dashboard query degrades ingestion and every other dashboard."},
    sql:"-- THE ISOLATION: compute partitioned by who is asking. A CLASSIFIER\n-- pins every superset_demo login to this group (cpu_weight 80,\n-- concurrency limit 10); background MV refreshes run in their own group\n-- (default_mv_wg) — neither can starve the other.\n-- Snapshot bridge: resource_group_snapshot (SR 4.1.7 has no\n-- information_schema table for resource groups)\nCREATE RESOURCE GROUP rg_superset_demo\nTO (user='superset_demo') WITH (cpu_weight=80);\n\n-- THE READS: the chart (the snapshot bridge) and the live table, verbatim:\nSELECT group_name, cpu_weight, mem_limit, updated_at\nFROM sr_local_db.resource_group_snapshot ORDER BY group_name\n\nSHOW RESOURCE GROUPS ALL",
    poll:30},
+  {id:"rbac", dbu0:true, value:{perf:1,dev:3,rti:1,ai:0}, cat:"Operations", title:"RBAC — the privilege wall, probed live",
+   superset:null,
+   doc:"https://docs.starrocks.io/docs/administration/security_privacy/",
+   sub:"One role, one table, a limited user — the denials teach the model",
+   blurb:[
+     "The demo runs everything as root — real deployments don't. This page builds the smallest honest privilege setup and walks into the wall: one ROLE with SELECT on exactly ONE table, one USER holding only that role, and the page's bench connecting AS that user. The denial errors are kept verbatim — StarRocks names the exact missing privilege ('you need (at least one of) the SELECT privilege(s) on TABLE wallet_transactions'), so the engine teaches its own model.",
+     "Two gotchas the probe surfaced, both structural: ① granted ≠ ACTIVE — after GRANT sr_demo_reader TO USER, the user's roles are 'Current role(s): NONE. Inactivated role(s): [sr_demo_reader]' until the session runs SET ROLE (or the admin sets a default role). ② the wall has TWO layers: the table privilege AND the database — connecting WITH a database fires the check at connect time ('you need the ANY privilege(s) on DATABASE sr_local_db'), so the bench connects to NO database, activates the role, and qualifies table names.",
+     "The third lesson is the model's shape: privileges are per-ACTION, not per-table-read — SELECT on payload_log makes INSERT on payload_log DENIED too. And the ladder (role → user, database → table) is why 'just grant SELECT on the table' never works alone. The action's password is generated server-side and never echoed.",
+     "Press the button: it ensures the role and user idempotently (a stack reset orphans the user under an unknown password — the action verifies the login and recreates), then runs the three-probe matrix live."],
+   vs:{with:"Declarative grants the engine enforces everywhere — and denial errors that name the missing privilege, so the model is debuggable from the client.",
+       without:"Shared credentials for everything (every dashboard reads every table), or app-side filtering pretending to be security."},
+   sql:"-- THE ROLE: one grant, one table — the smallest honest setup\nCREATE ROLE IF NOT EXISTS sr_demo_reader;\nGRANT SELECT ON sr_local_db.payload_log TO ROLE sr_demo_reader;\n\n-- THE USER + THE GRANT LADDER: the role rides to the user as a GRANT\nCREATE USER IF NOT EXISTS sr_demo_limited IDENTIFIED BY '<generated server-side>';\nGRANT sr_demo_reader TO USER sr_demo_limited;\n\n-- GOTCHA ① — granted ≠ ACTIVE. Connect and check:\n-- SELECT COUNT(*) FROM sr_local_db.payload_log;\n-- → 'Access denied ... Current role(s): NONE. Inactivated role(s):\n--    [sr_demo_reader]' — the session must ACTIVATE the role:\nSET ROLE sr_demo_reader;\n\n-- GOTCHA ② — the wall has TWO layers. Connecting WITH a database fires\n-- the database-level check at connect time ('you need the ANY\n-- privilege(s) on DATABASE sr_local_db') — connect to NO database and\n-- qualify table names.\n\n-- THE MATRIX, as the limited user (the page runs all three live):\nSELECT COUNT(*) FROM sr_local_db.payload_log;\n-- → 100000  ALLOWED — the granted table\nSELECT COUNT(*) FROM sr_local_db.wallet_transactions;\n-- → DENIED: 'you need (at least one of) the SELECT privilege(s) on\n--    TABLE wallet_transactions' — the error NAMES the missing privilege\nINSERT INTO sr_local_db.payload_log (k, attrs, event_time)\nVALUES (1, NULL, now());\n-- → DENIED: 'you need the INSERT privilege(s) on TABLE payload_log' —\n--    SELECT-only denies writes on the SAME table: per-ACTION privileges\n\n-- THE ADMIN VIEW: what the role holds\nSHOW GRANTS FOR ROLE sr_demo_reader;",
+   actions:[{kind:"rbac-probe", label:"Probe the privilege wall",
+             cap:"Idempotent ensure + a live matrix as the limited user:\n① the role and user (password generated server-side, never echoed);\n② allowed read / denied read / denied INSERT, errors verbatim;\n③ the role's grants from SHOW GRANTS FOR ROLE."}]},
   {id:"dbt-integration", dbu0:true, value:{perf:2,dev:5,rti:1,ai:1}, dbtBuilt:true, cat:"Data Modeling", title:"dbt integration — the models own the DDL",
    superset:null,
    doc:"https://github.com/StarRocks/dbt-starrocks",
@@ -662,7 +676,7 @@ const _FEATURE_DECL = [
    doc:"https://docs.starrocks.io/docs/release_notes/release-4.2/",
    sub:"The lake story completed: reads four ways, and now upsert-grade writes",
    blurb:[
-     "Pages 20–21 read the lake four ways; SR 4.2 completes the story on the WRITE side: ⟦T:sr_lake_write_demo⟧ is an Iceberg table StarRocks CREATED itself (CREATE TABLE through the Lakekeeper REST catalog — no Databricks, no Spark), and 4.2's UPDATE and MERGE INTO now run against it: sub-second, copy-on-write, no sink, no orchestrator.",
+     "Pages 21–22 read the lake four ways; SR 4.2 completes the story on the WRITE side: ⟦T:sr_lake_write_demo⟧ is an Iceberg table StarRocks CREATED itself (CREATE TABLE through the Lakekeeper REST catalog — no Databricks, no Spark), and 4.2's UPDATE and MERGE INTO now run against it: sub-second, copy-on-write, no sink, no orchestrator.",
      "The catalog matrix we probed live is the lesson. INSERT works everywhere. UPDATE/MERGE need Iceberg V2 (SR refuses v3: 'UPDATE is only supported for Iceberg V2 tables') AND a commit endpoint that accepts delete files — UC's vending endpoint rejects them below v3 ('Iceberg delete files are not supported with format version < 3'), an empty intersection on that path; Lakekeeper takes them on v2, so the DML runs here. (Databricks-side verification of the UC scratch INSERT still works — reads instant through the same catalog.)",
      "The proof below is the lake's own commit log — ⟦T:$snapshots⟧, one of 4.2's new Iceberg metadata tables, queryable from SQL: 'append' snapshots for the INSERT, 'overwrite' for every UPDATE/MERGE (copy-on-write rewrites the touched files). Press the button: each click MERGEs one upsert and one new key — both the rows and the snapshot count move."],
    vs:{with:"Upsert-grade lake writes from the serving engine itself: a MERGE INTO is one statement, committed to the lake's own transaction log, readable back through the same catalog — and the commit history is a queryable table.",
@@ -722,7 +736,7 @@ const CHAPTERS = [
     "unique-key", "inverted-index", "computed-columns",
     "delete-via-load", "dbt-integration"]},
   {n: 4, title: "Performance & operations", ids: ["rewrite-join",
-    "benchmark-catalog", "rewrite-rollup", "workload-groups"]},
+    "benchmark-catalog", "rewrite-rollup", "workload-groups", "rbac"]},
   {n: 5, title: "Federation & the lake", ids: ["lake-write",
     "duckdb-bridge"]},
   {n: 6, title: "AI inside the engine", ids: ["python-udfs",
@@ -1384,6 +1398,7 @@ RENDERERS[""] = function(gen){
 
 const BUSY_MESSAGES = {
   "stream-load": "POSTing the batch inside the superset container — then the same-label retry, the malformed load and the flexible partial update — a few seconds of silence is normal…",
+  "rbac-probe": "Ensuring the role and user, then walking into the wall as the limited user — three probes, denials kept verbatim…",
   "json-seed": "Building 100k envelopes with json_object() in one server-side INSERT…SELECT — the bench re-reads the matrix and both traps when this lands…",
   "gin-seed": "Creating the table WITH its GIN index and expanding 2M paths in one INSERT…SELECT (~9s), then the 100-row twins — the bench re-times itself when this lands…",
   "file-drop": "Uploading the CSV twice — demo/ for the labeled pull, inbox/ for the pipe — then waiting for both trigger models: the broker job's lifecycle and the pipe's arrival counter…",
@@ -3245,6 +3260,39 @@ RENDERERS["file-load"] = function(gen){
     }})));
 };
 
+RENDERERS["rbac"] = function(gen){
+  stage.innerHTML = "";
+  blurbCard(stage, FE("rbac").blurb, FE("rbac").vs);
+  const actWrap = el("div"); stage.appendChild(actWrap);
+  const mDiv = el("div"); stage.appendChild(mDiv);
+  const gDiv = el("div"); stage.appendChild(gDiv);
+  sqlDetails(stage, FE("rbac").sql);
+  const paint = (p) => {
+    mDiv.innerHTML = ""; gDiv.innerHTML = "";
+    tableCard(mDiv, "The privilege wall — three probes as the limited user",
+      {columns: p.columns, rows: p.rows}, 4,
+      r => r.verdict === "ALLOWED" ? "hl" : "hl-red");
+    if (p.meta && p.meta.grants)
+      tableCard(gDiv, "The role's grants (SHOW GRANTS FOR ROLE, admin side)",
+        p.meta.grants, 4);
+  };
+  const load = (force = false) => {
+    get("/api/rbac" + (force ? "?force=1" : "")).then(p => {
+      if (gen !== routeGen) return;
+      if (chartError(mDiv, p)) { gDiv.innerHTML = ""; return; }
+      paint(p);
+    });
+  };
+  load();
+  const iv = setInterval(() => {
+    if (!document.body.contains(mDiv)) { clearInterval(iv); return; }
+    load(true);
+  }, 15000);
+  paintActionRow(actWrap, FE("rbac").actions.map(
+    a => ({...a, after: () => [1200, 3500].forEach(ms =>
+      setTimeout(() => load(true), ms))})));
+};
+
 RENDERERS["json-type"] = function(gen){
   stage.innerHTML = "";
   blurbCard(stage, FE("json-type").blurb, FE("json-type").vs);
@@ -4257,6 +4305,19 @@ const LINEAGE = {
       "The pipe — watching s3://sr-file-drops/inbox/": ["file_load_demo"],
       "Latest landed rows": ["file_load_demo"]},
     readNote: "The batch never flows through a connector: the object lands in the bucket and either the LOAD LABEL statement tells the engine to pull it once, or the pipe's own INSERT (visible in its CREATE) fires on arrival. The jobs card reads information_schema.loads — the engine's own ledger of the batches it ran; the pipe card reads information_schema.pipes."},
+
+  "rbac": { nodes: [
+      {id:"rbac_role", label:"sr_demo_reader (role)", type:"L", sub:"SELECT on payload_log only — granted to the user, activated per session", ly:0},
+      {id:"rbac_user", label:"sr_demo_limited (user)", type:"L", sub:"holds only that role; the password is generated server-side and never echoed", ly:1},
+      {id:"rbac_payload", label:"payload_log", type:"T", sub:"the one table the wall opens — everything else denies with the exact missing privilege", ly:2},
+    ], edges: [["rbac_role","rbac_user"], ["rbac_user","rbac_payload"]],
+    surfaces: {
+      "The privilege wall — three probes as the limited user":"rbac_user",
+      "The role's grants (SHOW GRANTS FOR ROLE, admin side)":"rbac_role"},
+    readMatch: {
+      "The privilege wall — three probes as the limited user":["payload_log"],
+      "The role's grants (SHOW GRANTS FOR ROLE, admin side)":["payload_log"]},
+    readNote:"The bench connects AS sr_demo_limited — no database at connect (the db-level check fires at connect time), SET ROLE to activate the grant, then qualified table names. The allowed probe reads payload_log; the two denials are kept verbatim because they name the exact missing privilege."},
 
   "json-type": { nodes: [
       {id:"json_seed", label:"Seed action (one INSERT…SELECT)", type:"L", sub:"100k event envelopes built by json_object() server-side — the schema lives in the data", ly:0},

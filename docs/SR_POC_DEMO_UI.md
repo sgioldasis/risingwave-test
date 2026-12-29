@@ -38,20 +38,21 @@ Every feature carries three badges — on its overview card and in the header:
 
 - **Category** (one per feature, its main benefit): AI Integration (21, 22),
   Ingestion (01, 03, 05, 14), Performance (02, 04, 07, 12, 16, 17, 18),
-  SQL (06, 08, 09), Data Modeling (10, 11, 13, 15), Operations (19),
-  Lakehouse (20), Federation (21, 25), Cost Reduction (26). The RW gate (23) is a divider, not a
+  SQL (06, 08, 09), Data Modeling (10, 11, 13, 15), Operations (19, 20),
+  Lakehouse (21), Federation (22, 26), Cost Reduction (27). The RW gate (23) is a divider, not a
   capability — no badge.
 - **0 DBU** (all features): every SR-served report replaces a
   Databricks-warehouse read. The four features that actually touch Databricks
-  data (18, 20, 25, 26) do it via UC's Iceberg REST catalog with vended
+  data (18, 21, 26, 27) do it via UC's Iceberg REST catalog with vended
   credentials — metadata + storage reads only, no warehouse or cluster, so
   the badge's tooltip spells the mechanism out.
 - **Freshness** (only where the data path earns it): Realtime (01, 02, 03,
   04, 07, 08, 10, 14) = streaming ingest served seconds after landing;
-  Near-realtime (05, 11, 13, 16, 18, 22, 23) = minute-cadence SUBMIT TASK /
+  Near-realtime (05, 11, 13, 16, 18, 23, 24) = minute-cadence SUBMIT TASK /
   async MV refresh — and 05's pipe, which lands a batch file queryable
   within ~5s of its arrival without a continuous stream. No claim on 06 (hourly score versions), 09 (the seeded
-  payload log — a bench, not a flow), 12, 15, 19, 20, 21, 25, 26. The badge's absence is as honest as its presence.
+  payload log — a bench, not a flow), 12, 15, 19, 20 (live probes, no
+  flow), 22, 26, 27. The badge's absence is as honest as its presence.
 `prefers-reduced-motion` renders one static frame.
 
 The data arrives over **SSE** (`/api/stream`): one server thread snapshots the
@@ -70,7 +71,7 @@ GROUPING SETS treemap, and *LLM adjudication*'s risk histogram + routing pie +
 KPI chips (its counts are now full-table, agreeing with the header badges).
 Marks whose values moved flash the same fresh-green glow the hero funnels use
 (`pulseBars`, 700 ms revert); pages keep their ↻ buttons and tick only while
-mounted. Page 22's verdict card stays action-driven by design — the probe
+mounted. Page 23's verdict card stays action-driven by design — the probe
 result carries the nested probabilities the flat `sr_purchase_risk` row lacks.
 
 ## The tour
@@ -100,24 +101,25 @@ result carries the nested probabilities the flat `sr_purchase_risk` row lacks.
 | 17 | The benchmark catalog | SR 4.2's built-in catalog GENERATES TPC-H/TPC-DS/SSB at query time — 6M lineitem rows, zero storage. Table-size + revenue charts over generated data, and the button runs the full nine-aggregate TPC-H Q1, timed (~0.9s) | — |
 | 18 | Query rewrite (rollup) | Identical SQL, two sessions; ON trails OFF by 0-2 min (1-min ASYNC tick + 20-46s force rebuild) — the design, not a bug | query-rewrite-demo |
 | 19 | Workload groups | superset_demo pinned to rg_superset_demo so BI and MV refresh can't starve each other | starrocks-serving-features |
+| 20 | RBAC — the privilege wall, probed live | One role (SELECT on payload_log only), one user holding it, and the bench connecting AS that user — denials kept verbatim (the error NAMES the missing privilege). Two structural gotchas probed: granted ≠ ACTIVE ('Current role(s): NONE. Inactivated role(s)' until SET ROLE) and the wall's two layers (connecting WITH a database fires the db-level check at connect time — connect to no database, activate, qualify). Privileges are per-ACTION: SELECT-only denies INSERT on the same table | — |
 | | **Chapter 5 — Federation & the lake** | | |
-| 20 | StarRocks writes the lake | UPDATE and MERGE INTO on Iceberg (4.2): SR created the demo table itself through the Lakekeeper REST catalog and commits copy-on-write DML sub-second; the page shows the lake's own commit log ($snapshots — append vs overwrite) and the catalog matrix (UC vending takes delete files only on v3, SR's DML wants v2 — Lakekeeper takes v2). The Databricks path is INSERT-only and visible here too: the UC scratch table's rows read back live, and a bounded one-row-per-click append commits to the company's UC schema | — |
-| 21 | The DuckDB bridge — SR reads Databricks pure Delta | One host DuckDB process is a Delta Sharing CLIENT (the OSS client SR/Trino lack) AND a Postgres-wire SERVER (duckflight); SR's `duckdb_bridge` JDBC catalog (vendored pgjdbc) queries it like Postgres, so an SR-hot table joins a Databricks pure-Delta table (columnMapping/identityColumns/catalogManaged — invisible to every Iceberg-shaped door) in ONE statement, live per query. The hop strip shows which link is alive; the matrix is honest about the typewidening tables that keep their Iceberg face. Start: `bin/4_run_duckbridge.sh` (log: /tmp/starrocks_duckbridge.log) | — |
+| 21 | StarRocks writes the lake | UPDATE and MERGE INTO on Iceberg (4.2): SR created the demo table itself through the Lakekeeper REST catalog and commits copy-on-write DML sub-second; the page shows the lake's own commit log ($snapshots — append vs overwrite) and the catalog matrix (UC vending takes delete files only on v3, SR's DML wants v2 — Lakekeeper takes v2). The Databricks path is INSERT-only and visible here too: the UC scratch table's rows read back live, and a bounded one-row-per-click append commits to the company's UC schema | — |
+| 22 | The DuckDB bridge — SR reads Databricks pure Delta | One host DuckDB process is a Delta Sharing CLIENT (the OSS client SR/Trino lack) AND a Postgres-wire SERVER (duckflight); SR's `duckdb_bridge` JDBC catalog (vendored pgjdbc) queries it like Postgres, so an SR-hot table joins a Databricks pure-Delta table (columnMapping/identityColumns/catalogManaged — invisible to every Iceberg-shaped door) in ONE statement, live per query. The hop strip shows which link is alive; the matrix is honest about the typewidening tables that keep their Iceberg face. Start: `bin/4_run_duckbridge.sh` (log: /tmp/starrocks_duckbridge.log) | — |
 | | **Chapter 6 — AI inside the engine** | | |
-| 22 | Python UDFs + AI | User code inside the engine — and in-engine AI on top of it. The engine runs your Python per row: inline `type='Python'`, the CN's Python worker (python_envs validated at startup — bin/python3, full stdlib, pyarrow+grpcio in dist-packages), and the SSRF-guard contrast: native ai_complete is gated, UDFs are trusted user code — so a row can call an LLM, which is exactly what ai_risk is (in-engine AI built on this machinery; page 23 builds the full pipeline on it). The button calls the real ai_risk UDF (no writes) and shows the verdict JSON + worker round-trip; the chart unpacks the WHOLE response, one panel per question — the flag gauge (band = the ≥0.5 threshold, caption says "ms round trip" so the timing can't read as a score), the team choice as an exploded donut slice with the values in the legend (slice labels collided at every width, and the model's probabilities don't always sum to 1 — 80+60+20 seen live), and the urgency distribution over the question's named levels (routine (0) / today (1) / immediate (2) — the score is a position on that scale, not a probability; bare "score 0/1/2" said nothing — user catch: "what is score 0, 1, 2?"), captioned with the level the score sits at/between AND a second line pinning the confidence to that score (a bare "confidence 0.5" under a 60% bar read as the same number twice — user catch: "why is confidence 0.5 while in the chart it is 60%?") with every maximal bucket amber (the score can be fractional, and ties must light both — user catch: "does the chart depict all the information from the llm response?") | — |
-| 23 | LLM adjudication — the RW pipeline's SR twin | The same adapter contract as RisingWave's ai_risk, driven by a `SUBMIT TASK` every 10s (SR's floor) with an anti-join on unseen keys into a PK verdict table; a view unpacks the JSON. Risk-distribution + routing charts over the live verdicts, and the button adjudicates the next unseen purchase on demand (the task's INSERT, once, timed). The dashboard's AI Risk tab toggles between the engines | — |
+| 23 | Python UDFs + AI | User code inside the engine — and in-engine AI on top of it. The engine runs your Python per row: inline `type='Python'`, the CN's Python worker (python_envs validated at startup — bin/python3, full stdlib, pyarrow+grpcio in dist-packages), and the SSRF-guard contrast: native ai_complete is gated, UDFs are trusted user code — so a row can call an LLM, which is exactly what ai_risk is (in-engine AI built on this machinery; page 24 builds the full pipeline on it). The button calls the real ai_risk UDF (no writes) and shows the verdict JSON + worker round-trip; the chart unpacks the WHOLE response, one panel per question — the flag gauge (band = the ≥0.5 threshold, caption says "ms round trip" so the timing can't read as a score), the team choice as an exploded donut slice with the values in the legend (slice labels collided at every width, and the model's probabilities don't always sum to 1 — 80+60+20 seen live), and the urgency distribution over the question's named levels (routine (0) / today (1) / immediate (2) — the score is a position on that scale, not a probability; bare "score 0/1/2" said nothing — user catch: "what is score 0, 1, 2?"), captioned with the level the score sits at/between AND a second line pinning the confidence to that score (a bare "confidence 0.5" under a 60% bar read as the same number twice — user catch: "why is confidence 0.5 while in the chart it is 60%?") with every maximal bucket amber (the score can be fractional, and ties must light both — user catch: "does the chart depict all the information from the llm response?") | — |
+| 24 | LLM adjudication — the RW pipeline's SR twin | The same adapter contract as RisingWave's ai_risk, driven by a `SUBMIT TASK` every 10s (SR's floor) with an anti-join on unseen keys into a PK verdict table; a view unpacks the JSON. Risk-distribution + routing charts over the live verdicts, and the button adjudicates the next unseen purchase on demand (the task's INSERT, once, timed). The dashboard's AI Risk tab toggles between the engines | — |
 | | **Chapter 7 — With RisingWave (behind the gate)** | | |
-| 24 | **The following pages need RisingWave** (section gate) | Everything before this page runs entirely inside StarRocks; the gate polls RW's health live and explains the ⏯️ resume path | — |
-| 25 | Federated hot + cold funnel serving | One SQL surface over RisingWave (JDBC catalog, hot) and Databricks Iceberg (UC REST, cold); the seam is RW's earliest window, not a calendar date. Needs RW live + the VPN | funnel-dashboard |
-| 26 | Live vs cached serving | RW-free at query time once built: MANUAL-refresh MV owns history + a direct window owns the tail; the cutoff prevents double-counting. Its views are built by the RW-dependent setup pass, so an SR-only start can't serve it yet | funnel-dashboard |
+| 25 | **The following pages need RisingWave** (section gate) | Everything before this page runs entirely inside StarRocks; the gate polls RW's health live and explains the ⏯️ resume path | — |
+| 26 | Federated hot + cold funnel serving | One SQL surface over RisingWave (JDBC catalog, hot) and Databricks Iceberg (UC REST, cold); the seam is RW's earliest window, not a calendar date. Needs RW live + the VPN | funnel-dashboard |
+| 27 | Live vs cached serving | RW-free at query time once built: MANUAL-refresh MV owns history + a direct window owns the tail; the cutoff prevents double-counting. Its views are built by the RW-dependent setup pass, so an SR-only start can't serve it yet | funnel-dashboard |
 
 The tour is organized into CHAPTERS (2026-12-28), ordered by each chapter's
 value score ((perf + dev-time + realtime-ingestion + AI) per page, chapter
 rank = its strongest member): **1 Ingestion → 2 The SQL toolbox →
 3 The table models → 4 Performance & operations → 5 Federation & the lake →
-6 AI inside the engine** — and then the **section gate (24)** separates
+6 AI inside the engine** — and then the **section gate (25)** separates
 everything that runs purely inside StarRocks from chapter **7 With
-RisingWave** (25–26). Within a chapter the order is story order (Python UDFs
+RisingWave** (26–27). Within a chapter the order is story order (Python UDFs
 teaches the machinery LLM adjudication runs on); the value scores and their
 evidence live in FEATURE_ORDER (docs/poc/starrocks_demo_ui.html). On an
 SR-only start (the default 📊 click, which skips RisingWave) the tour is
@@ -125,7 +127,7 @@ fully walkable up to the gate; the gate shows RW's live health and the
 one-click resume path instead of letting the last two pages fail
 mysteriously.
 
-The demo pages with live actions (3, 5, 9, 12, 14) carry them:
+The demo pages with live actions (3, 5, 9, 12, 14, 20) carry them:
 
 - **Stream Load a batch** (page 3) — HTTP POST straight to the FE's `/_stream_load`
   (run inside the `superset` container: the FE's `Expect: 100-continue`
@@ -141,6 +143,11 @@ The demo pages with live actions (3, 5, 9, 12, 14) carry them:
   replace), tombstones another (`__op=1`, the row vanishes). `__op` is
   reversed from intuition: 0 upserts, 1 deletes. Never TRUNCATEs; the CLI
   demos (`bin/3_starrocks_*.sh`) own their table resets.
+- **Probe the privilege wall** (page 20) — ensures the demo role and
+  limited user idempotently (password generated server-side, never
+  echoed) and runs the three-probe matrix as that user: the allowed
+  read, the denied cross-table read and the denied INSERT on the
+  granted table — denials kept verbatim.
 - **Seed the payload log** (page 9) — creates `payload_log` with a JSON
   column and builds 100k event envelopes via `json_object()` in one
   server-side INSERT…SELECT; the bench re-reads the extraction matrix,
@@ -156,10 +163,10 @@ The demo pages with live actions (3, 5, 9, 12, 14) carry them:
   rows filtered. The CSV is headerless: this build rejects `FORMAT AS CSV` and
   `SKIP HEADER` inside LOAD LABEL, so a header row would land as data.
 
-Pages 26 and 18 also expose **REFRESH MATERIALIZED VIEW … WITH SYNC MODE**
+Pages 27 and 18 also expose **REFRESH MATERIALIZED VIEW … WITH SYNC MODE**
 (allowlisted to two MVs; the unified MV takes 13-117s — the button disables
 and reports elapsed) and **EXPLAIN both sessions** (shows `MaterializedView:`
-substitution ON vs the raw `IcebergScanNode` OFF). Page 26 pairs the refresh
+substitution ON vs the raw `IcebergScanNode` OFF). Page 27 pairs the refresh
 button with **EXPLAIN REFRESH** (SR 4.2): the plan the 13-117s job *would*
 run — the PCT partition selection, the predicates pushed into the Iceberg
 scan, the `RefreshMode` footer — returned before you commit to running it.
@@ -248,7 +255,7 @@ the block, it renders).
 | Symptom | Cause / fix |
 |---|---|
 | Red `starrocks` dot; every page shows a StarRocks error | Stack down — `./bin/3_run_starrocks_superset_demo.sh` |
-| Page 25 red, page 26 works | RisingWave down after a full-stack build — the federated view can't resolve its hot branch; the cached view was built for exactly this. If RW never started (SR-only), both sit behind the gate (24) |
+| Page 26 red, page 27 works | RisingWave down after a full-stack build — the federated view can't resolve its hot branch; the cached view was built for exactly this. If RW never started (SR-only), both sit behind the gate (25) |
 | Pages 8/16/18 show "is the VPN on?" | The Databricks-cold branch needs the UC catalog → VPN |
 | Stream-load action errors about docker | The `superset` container must be running (the curl executes inside it) |
 | Stream-load cards read "appears once you press …" | Normal before the first click — the demo tables are created by the actions, not the setup; the cards invite instead of erroring |
@@ -264,7 +271,7 @@ the block, it renders).
   the sentinel backfill stays manual-only (it exists solely for mid-stream
   adoption, and a fresh stack needs none).
 - `scripts/starrocks_duckbridge.py` + `bin/4_run_duckbridge.sh` — the DuckDB
-  bridge (page 20): one host DuckDB process that is a Delta Sharing client
+  bridge (page 21): one host DuckDB process that is a Delta Sharing client
   AND a Postgres-wire server (duckflight); SR's `duckdb_bridge` JDBC catalog
   reads Databricks pure Delta through it. Supervised, port-guarded on :5433,
   re-pushes the SR catalog from its heartbeat; `6_down.sh` stops it.

@@ -1461,6 +1461,154 @@ def _build_json():
                                  "rows": by_type["rows"]}}}
 
 
+
+RBAC_ROLE = "sr_demo_reader"
+RBAC_USER = "sr_demo_limited"
+RBAC_TABLE = "sr_local_db.payload_log"  # the one table the role can read
+_RBAC_PW = None  # generated once per server process, never echoed
+
+
+def _denial_text(exc):
+    """SR's denial messages carry the teaching in their first sentence —
+    the exact missing privilege — then a 'Please ask the admin...' tail;
+    pymysql wraps it all as (5203, '...'). Unwrap, keep the sentence."""
+    txt = str(exc)
+    if txt.startswith("(") and "'" in txt:
+        txt = txt.split("'", 1)[1]
+    head = txt.split("Please ask")[0].strip().rstrip(").")
+    return (head or str(exc))[:150]
+
+
+def _rbac_ensure():
+    """Idempotent: role + table grant + user + role activation are DDL the
+    action re-runs every click; the password is generated ONCE per process
+    and never echoed. If a stack reset orphans the user under an unknown
+    password, the limited connection fails and the user is recreated."""
+    global _RBAC_PW
+    import secrets as _secrets
+    if _RBAC_PW is None:
+        _RBAC_PW = _secrets.token_urlsafe(12)
+    _query(f"CREATE ROLE IF NOT EXISTS {RBAC_ROLE}")
+    _query(f"GRANT SELECT ON {RBAC_TABLE} TO ROLE {RBAC_ROLE}")
+    try:
+        _query(f"CREATE USER IF NOT EXISTS {RBAC_USER} "
+               f"IDENTIFIED BY '{_RBAC_PW}'")
+    except Exception:
+        pass  # user exists under another process's password — verify below
+    # CREATE USER IF NOT EXISTS silently keeps an EXISTING user's password
+    # (a stack reset or a prior process's user) — verify the login and
+    # recreate under this process's password when it fails
+    def _pw_ok():
+        try:
+            c = pymysql.connect(host=HOST, port=int(PORT),
+                                user=RBAC_USER, password=_RBAC_PW)
+            c.close()
+            return True
+        except Exception:
+            return False
+    if not _pw_ok():
+        _query(f"DROP USER IF EXISTS {RBAC_USER}")
+        _query(f"CREATE USER {RBAC_USER} IDENTIFIED BY '{_RBAC_PW}'")
+    _query(f"GRANT {RBAC_ROLE} TO USER {RBAC_USER}")
+
+
+def _rbac_limited_query(sql):
+    """Run one statement AS the limited user (no default database: the
+    db-level ANY check fires at connect time — gotcha #1), activating the
+    role first (granted != active — gotcha #2)."""
+    conn = pymysql.connect(host=HOST, port=int(PORT),
+                           user=RBAC_USER, password=_RBAC_PW)
+    try:
+        with conn.cursor() as cur:
+            cur.execute(f"SET ROLE {RBAC_ROLE}")
+            cur.execute(sql)
+            cols = [d[0] for d in cur.description] if cur.description else []
+            return {"columns": cols, "rows": cur.fetchall()}
+    finally:
+        conn.close()
+
+
+def _action_rbac_probe(_body):
+    """Ensures the role/user, then runs the privilege matrix live as the
+    limited user: the allowed read, the denied cross-table read (the error
+    names the exact missing privilege), and the denied INSERT on the
+    GRANTED table (SELECT-only denies writes too)."""
+    t0 = time.time()
+    _rbac_ensure()
+    allowed = _rbac_limited_query(
+        f"SELECT COUNT(*) FROM {RBAC_TABLE}")["rows"][0][0]
+    try:
+        _rbac_limited_query("SELECT COUNT(*) FROM "
+                            "sr_local_db.wallet_transactions")
+        denied_read = "no error?! (unexpected)"
+    except Exception as exc:
+        denied_read = _denial_text(exc)
+    try:
+        _rbac_limited_query(f"INSERT INTO {RBAC_TABLE} "
+                            "(k, attrs, event_time) VALUES (1, NULL, now())")
+        denied_write = "no error?! (unexpected)"
+    except Exception as exc:
+        denied_write = _denial_text(exc)
+    grants = _query(f"SHOW GRANTS FOR ROLE {RBAC_ROLE}")["rows"]
+    return {"columns": ["field", "value"],
+            "rows": [["role", f"{RBAC_ROLE} — SELECT on {RBAC_TABLE} only"],
+                     ["user", f"{RBAC_USER} (password generated server-side, never echoed)"],
+                     ["allowed: SELECT on the granted table",
+                      f"payload_log COUNT = {allowed}"],
+                     ["denied: SELECT on another table", denied_read],
+                     ["denied: INSERT on the granted table", denied_write],
+                     ["role grants (SHOW GRANTS FOR ROLE)",
+                      "; ".join(str(g[2]) for g in grants) or "—"],
+                     ["action took", f"{round(time.time() - t0, 1)} s"]],
+            "meta": {"grants": {"columns": ["role", "catalog", "grant"],
+                                "rows": [list(map(str, g)) for g in grants]}}}
+
+
+def _build_rbac():
+    """The RBAC surface: the role's grants (admin side) + the live
+    privilege matrix as the limited user — every probe re-run per
+    payload, the denied errors kept verbatim (they name the exact
+    missing privilege — the engine teaches its own model)."""
+    try:
+        grants = _query(f"SHOW GRANTS FOR ROLE {RBAC_ROLE}")["rows"]
+    except Exception:
+        return {"columns": [], "rows": [],
+                "error": "The RBAC bench appears once you press 'Probe the "
+                         "privilege wall' — the action creates the role, "
+                         "grants one table and runs the matrix as a limited "
+                         "user.",
+                "meta": {}}
+    try:
+        allowed = _rbac_limited_query(
+            f"SELECT COUNT(*) FROM {RBAC_TABLE}")["rows"][0][0]
+    except Exception:
+        # the user's password changed out from under us (stack reset while
+        # this process stayed up): recreate and retry once
+        _rbac_ensure()
+        allowed = _rbac_limited_query(
+            f"SELECT COUNT(*) FROM {RBAC_TABLE}")["rows"][0][0]
+    try:
+        _rbac_limited_query("SELECT COUNT(*) FROM "
+                            "sr_local_db.wallet_transactions")
+        denied_read = "no error?! (unexpected)"
+    except Exception as exc:
+        denied_read = _denial_text(exc)
+    try:
+        _rbac_limited_query(f"INSERT INTO {RBAC_TABLE} "
+                            "(k, attrs, event_time) VALUES (1, NULL, now())")
+        denied_write = "no error?! (unexpected)"
+    except Exception as exc:
+        denied_write = _denial_text(exc)
+    matrix = [[f"SELECT on {RBAC_TABLE}", "ALLOWED",
+               f"COUNT = {allowed} (the granted table)"],
+              ["SELECT on wallet_transactions", "DENIED", denied_read],
+              [f"INSERT on {RBAC_TABLE}", "DENIED", denied_write]]
+    return {"columns": ["privilege", "verdict", "evidence"],
+            "rows": matrix,
+            "meta": {"grants": {"columns": ["role", "catalog", "grant"],
+                                "rows": [list(map(str, g)) for g in grants]}}}
+
+
 def _action_stream_load(_body):
     """A fixed payload landed the same SKU-001..004 rows on every click,
     so the table never visibly changed (user review 2026-12-20) — each
@@ -2222,6 +2370,7 @@ ACTIONS = {
     "file-drop": _action_file_drop,
     "gin-seed": _action_gin_seed,
     "json-seed": _action_json_seed,
+    "rbac-probe": _action_rbac_probe,
 }
 
 # ------------------------------------------------------------- live stream
@@ -2610,6 +2759,7 @@ ENDPOINTS = {
     "file-load/jobs": (8, _build_file_load),
     "gin": (10, _build_gin),
     "json": (10, _build_json),
+    "rbac": (10, _build_rbac),
     "demo/duckdb-bridge": (5, _build_duckdb_bridge),
     "demo/kafka-ingestion": (10, _build_kafka_ingestion),
     "demo/delete-rows": (10, _build_delete_rows),
