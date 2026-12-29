@@ -1451,9 +1451,9 @@ class TestWindow:
     def test_window_builder_matrix_rollup_histogram_nesting(
             self, monkeypatch):
         queries = []
-        matrix_rows = [(0, 1, 18, "2026-12-29 07:11:39", 30,
+        matrix_rows = [(0, 18, "2026-12-29 07:11:39", 30, 1,
                         "2026-12-29 07:12:09", "/p"),
-                       (0, 2, 21, "2026-12-29 07:45:09", 13860,
+                       (0, 21, "2026-12-29 07:45:09", 13860, 2,
                         "2026-12-29 07:45:39", "/p")]
         # the builder fills ALL five buckets — zeros included (the valley
         # is the point)
