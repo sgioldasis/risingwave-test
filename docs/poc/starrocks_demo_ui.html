@@ -1314,9 +1314,10 @@ RENDERERS[""] = function(gen){
     "design: wallet_transactions is PRIMARY KEY current state (RisingWave's " +
     "sink upserts into it — re-sent keys collapse, tombstones delete rows: " +
     "pages 12 and 16; with RW down it stalls), while the Routine Load log " +
-    "keeps every event. The funnel-windows KPI reads funnel_window_stats, " +
-    "also written by a RisingWave sink — it freezes with RW down too (the " +
-    "3D hero above is the SR-only one: it counts funnel_summary_direct, " +
+    "keeps every event. The funnel-windows KPI reads funnel_window_stats — " +
+    "written by a 1-minute SR scheduled task (SUBMIT TASK re-deriving the " +
+    "windows from the raw tables), so it keeps advancing even with RW down " +
+    "(the 3D hero above is SR-only too: it counts funnel_summary_direct, " +
     "an RW-free view).");
   stage.insertBefore(kpiNote, kpiRow);
 
@@ -1398,8 +1399,7 @@ RENDERERS[""] = function(gen){
       ["wallet_transactions", vals[1], false, rwSub,
        rwUp === false ? "rw-down" : "rw"],
       ["wallet via Routine Load", vals[2], false, "SR · Routine Load"],
-      ["funnel windows", vals[3], false, rwSub,
-       rwUp === false ? "rw-down" : "rw"],
+      ["funnel windows", vals[3], false, "SR · scheduled task"],
     ]);
     // a value that changed since the last paint flashes once (CSS .v.flash)
     if (lastKpis){
