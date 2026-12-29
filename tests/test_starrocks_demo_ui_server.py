@@ -1452,7 +1452,10 @@ class TestWindow:
                         "2026-12-29 07:12:09", 1),
                        (21, 0, "2026-12-29 07:45:09", "/p", 13860,
                         "2026-12-29 07:45:39", 2)]
-        gap_rows = [["0-1 min", 92000], ["2 h+", 23000]]
+        # the builder fills ALL five buckets — zeros included (the valley
+        # is the point)
+        gap_rows = [["0-1 min", 92000], ["1-5 min", 0], ["5-30 min", 0],
+                    ["30 min-2 h", 0], ["2 h+", 23000]]
 
         def fake_query(sql, **k):
             queries.append(sql)

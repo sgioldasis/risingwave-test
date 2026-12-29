@@ -3335,22 +3335,32 @@ RENDERERS["window-functions"] = function(gen){
       if (chartError(div, p)) { mDiv.innerHTML = ""; rDiv.innerHTML = ""; return; }
       paint(p);
       const gaps = (p.meta && p.meta.gaps) || {rows: []};
-      // the color carries the rule: buckets UNDER the 30-minute threshold
-      // stay teal (same session), buckets past it run amber (a new one) —
-      // the empty valley between them is why the threshold is safe
-      const over = r => ["30 min-2 h", "2 h+"].includes(String(r[0]));
+      // TWO NAMED SERIES, not one recolored series: the legend says what
+      // the colors mean (teal = the session continues, amber = a new one
+      // starts), and ALL five buckets render — the three zero bars are
+      // the valley the 30-minute threshold sits in (user catch: with
+      // zero buckets dropped the two bars read as adjacent and the
+      // valley was invisible)
+      const byBucket = {};
+      gaps.rows.forEach(r => { byBucket[String(r[0])] = r[1]; });
+      const buckets = ["0-1 min", "1-5 min", "5-30 min", "30 min-2 h", "2 h+"];
       mount(div, {
+        legend: Object.assign({}, baseChart().legend,
+          {data: ["session continues", "a new session starts"]}),
         xAxis: {type: "category",
-          data: gaps.rows.map(r => String(r[0])),
+          data: buckets,
           name: "gap to the previous event",
           nameTextStyle: {color: C.muted, fontSize: 10},
           axisLabel: {color: C.muted, fontSize: 10, interval: 0}},
         yAxis: {type: "value", name: "events",
           nameTextStyle: {color: C.muted, fontSize: 10},
           axisLabel: {color: C.muted, fontSize: 10}},
-        series: [{type: "bar", data: gaps.rows.map(r => ({
-          value: r[1],
-          itemStyle: {color: over(r) ? C.amber : C.teal}}))}],
+        series: [
+          {name: "session continues", type: "bar", itemStyle: {color: C.teal},
+           data: buckets.map(b => b === "2 h+" ? 0 : (byBucket[b] || 0))},
+          {name: "a new session starts", type: "bar", itemStyle: {color: C.amber},
+           data: buckets.map(b => b === "2 h+" ? (byBucket[b] || 0) : 0)},
+        ],
       });
       // the chart-to-table arithmetic, spelled out: every amber gap is a
       // pause, every pause starts exactly one session, and each user's

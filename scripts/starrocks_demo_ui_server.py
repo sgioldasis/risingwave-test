@@ -1731,10 +1731,14 @@ def _build_window():
         "WHEN gap_s < 300 THEN '1-5 min' WHEN gap_s < 1800 THEN '5-30 min' "
         "WHEN gap_s < 7200 THEN '30 min-2 h' ELSE '2 h+' END AS bucket, "
         "COUNT(*) FROM w WHERE gap_s IS NOT NULL GROUP BY 1")
-    order = {"0-1 min": 0, "1-5 min": 1, "5-30 min": 2,
-             "30 min-2 h": 3, "2 h+": 4}
-    gap_rows = sorted([[r[0], r[1]] for r in gaps["rows"]],
-                      key=lambda r: order.get(r[0], 99))
+    # ALL five buckets, zeros included — the valley (three empty buckets
+    # between the clusters) IS the chart's point; grouped-out zeros would
+    # hide it and the two bars would read as adjacent, not separated
+    # (user catch: "I still don't understand the chart" — the valley was
+    # invisible because zero buckets never rendered)
+    buckets = ["0-1 min", "1-5 min", "5-30 min", "30 min-2 h", "2 h+"]
+    counts = {r[0]: r[1] for r in gaps["rows"]}
+    gap_rows = [[b, counts.get(b, 0)] for b in buckets]
     totals = _query(_WIN_W + _WIN_S +
         " SELECT COUNT(*) FROM (SELECT user_id, session_no FROM s "
         "GROUP BY user_id, session_no) t")["rows"][0][0]
