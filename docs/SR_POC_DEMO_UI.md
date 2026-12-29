@@ -47,9 +47,10 @@ Every feature carries three badges — on its overview card and in the header:
   credentials — metadata + storage reads only, no warehouse or cluster, so
   the badge's tooltip spells the mechanism out.
 - **Freshness** (only where the data path earns it): Realtime (01, 02, 03,
-  04, 05, 07, 08, 09, 12) = streaming ingest served seconds after landing;
-  Near-realtime (10, 11, 14, 16, 20, 21) = minute-cadence SUBMIT TASK / async
-  MV refresh. No claim on 06 (hourly score versions), 13, 17, 18, 19, 23,
+  04, 07, 08, 09, 12) = streaming ingest served seconds after landing;
+  Near-realtime (05, 10, 11, 14, 16, 20, 21) = minute-cadence SUBMIT TASK /
+  async MV refresh — and 05's pipe, which lands a batch file queryable
+  within ~5s of its arrival without a continuous stream. No claim on 06 (hourly score versions), 13, 17, 18, 19, 23,
   24. The badge's absence is as honest as its presence.
 `prefers-reduced-motion` renders one static frame.
 
@@ -76,7 +77,7 @@ result carries the nested probabilities the flat `sr_purchase_risk` row lacks.
 
 | # | Page | What it teaches | Source dashboard |
 |---:|---|---|---|
-| | **Chapter 1 — Realtime ingestion** | | |
+| | **Chapter 1 — Ingestion** | | |
 | 1 | Kafka ingestion — Routine Load | The consumer the DATABASE runs: point it at a topic and the engine subscribes, parses and lands rows continuously — no connector, no consumer fleet. The health panel: every load's live STATE, topic, committed progress and lag (a RUNNING job at zero lag = the realtime claim, checkable). The ops vocabulary is documented from live incidents: PAUSED loads are auto-resumed by the start script (CN-outage self-heal), and the cold-start NEEDS_SCHEDULE trap — the FE computes schedulable slots at CREATE, a CN still settling contributes none ('we only support 0*16 tasks') — is survived by a bounded retry (5 attempts, 12s apart) in the shared loader | — |
 | 2 | Ingest-maintained aggregates | Real-time Kafka ingestion + aggregates maintained at ingest, compared against a query-time recompute — identical numbers at ALL times by construction: the ingest side is served by three day-grain SYNC ROLLUPS over the raw tables (engine-maintained in the raw load's own transaction — one consumer, zero lag, no REFRESH), both sides read in one statement (one snapshot), same measure (events). The AGGREGATE KEY table (three independent Routine Load writers merging into one row — the merge-rule lesson) stays as the page's SQL-block exhibit: its parallel consumers carry an offset gap, and comparing two live consumers compares offsets, not data | funnel-dashboard |
 | 3 | Stream Load (HTTP ingestion) | Plain-HTTP POST with an idempotent label — exactly-once by construction; each click lands a fresh randomized batch + one malformed row that SR filters and KEEPS in `_statistics_.rejected_records` (SR 4.2's rejection ledger; the capture syncs lazily — one ↻ if the newest row lags) + one flexible partial update (SR 4.2: one key, one column — `partial_update_mode=flexible_row` merges without reading the row, so price/loaded_at keep their first-write values) | — |
@@ -110,7 +111,7 @@ result carries the nested probabilities the flat `sr_purchase_risk` row lacks.
 
 The tour is organized into CHAPTERS (2026-12-28), ordered by each chapter's
 value score ((perf + dev-time + realtime-ingestion + AI) per page, chapter
-rank = its strongest member): **1 Realtime ingestion → 2 The SQL toolbox →
+rank = its strongest member): **1 Ingestion → 2 The SQL toolbox →
 3 The table models → 4 Performance & operations → 5 Federation & the lake →
 6 AI inside the engine** — and then the **section gate (22)** separates
 everything that runs purely inside StarRocks from chapter **7 With
