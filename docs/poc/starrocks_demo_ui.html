@@ -126,6 +126,7 @@ table.data tr.hl-teal td{background:rgba(239,159,39,.10);box-shadow:inset 2px 0 
    as linked (user catch). Alternating purple/blue, session parity */
 table.data tr.hl-green td{background:rgba(168,197,107,.16);box-shadow:inset 3px 0 0 #a8c56b}
 table.data tr.hl-blue td{background:rgba(106,158,214,.16);box-shadow:inset 3px 0 0 #6a9ed6}
+table.data tr.hl-magenta td{background:rgba(217,140,201,.15);box-shadow:inset 3px 0 0 #d98cc9}
 table.data tr.hl-red td{background:rgba(239,68,68,.12);box-shadow:inset 2px 0 0 #ef4444}
 table.data tr:hover td{background:rgba(239,159,39,.05)}
 .scroll{max-height:320px;overflow:auto;scrollbar-width:thin}
@@ -3330,7 +3331,10 @@ RENDERERS["window-functions"] = function(gen){
     // firing (user ask: "all the rows in the same session same color")
     tableCard(mDiv, "One user's events through every window — rows colored by session (each color boundary is the 30-minute rule firing)",
       {columns: p.columns, rows: p.rows}, 12,
-      r => Number(r.session_no) % 2 === 0 ? "hl-blue" : "hl-green");
+      // a rainbow: one hue per session, cycling — purple/blue/green/
+      // rose/magenta (the chart's teal/amber stay chart-only, user catch)
+      r => ["hl-purple", "hl-blue", "hl-green", "hl-rose",
+            "hl-magenta"][(Number(r.session_no) - 1) % 5]);
     if (p.meta && p.meta.rollup)
       tableCard(rDiv, "The session rollup — the islands, measured",
         p.meta.rollup, 8);
