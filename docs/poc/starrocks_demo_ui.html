@@ -3325,11 +3325,6 @@ RENDERERS["window-functions"] = function(gen){
     if (p.meta && p.meta.rollup)
       tableCard(rDiv, "The session rollup — the islands, measured",
         p.meta.rollup, 8);
-    if (p.meta && p.meta.nesting)
-      tableCard(rDiv, "Gotcha ① — the nesting prohibition, probed live",
-        {columns: ["attempt", "the engine's answer"],
-         rows: [["LAG inside SUM(…) OVER", p.meta.nesting]]}, 2,
-        () => "hl-red");
   };
   const chart = (force = false) => {
     get("/api/window" + (force ? "?force=1" : "")).then(p => {
@@ -4392,12 +4387,10 @@ const LINEAGE = {
     ], edges: [["win_seed","session_log"]],
     surfaces: {
       "One user's events through every window — the LAG gap, LEAD's next event, the running session number":"session_log",
-      "The session rollup — the islands, measured":"session_log",
-      "Gotcha ① — the nesting prohibition, probed live":"session_log"},
+      "The session rollup — the islands, measured":"session_log"},
     readMatch: {
       "One user's events through every window — the LAG gap, LEAD's next event, the running session number":["session_log"],
-      "The session rollup — the islands, measured":["session_log"],
-      "Gotcha ① — the nesting prohibition, probed live":["session_log"]},
+      "The session rollup — the islands, measured":["session_log"]},
     readNote:"No session table exists — sessions are a READ, not storage: the same session_log runs through the two-step CTE (gaps, then the running flip-sum) on every query. The matrix walks one user through every window; the rollup and histogram aggregate the islands the windows drew."},
 
   "json-type": { nodes: [

@@ -1464,13 +1464,6 @@ class TestWindow:
                 return {"columns": ["a"], "rows": hist_rows}
             if "COUNT(*) FROM (SELECT user_id, session_no" in sql:
                 return {"columns": ["c"], "rows": [(10000,)]}
-            # the nesting probe is the only query that has LAG and SUM
-            # in the SAME select level — the legit reads all start with
-            # the two-step CTE
-            if (not sql.startswith("WITH w AS (")
-                    and "LAG(event_time) OVER" in sql and "SUM(" in sql):
-                raise Exception("(1064, 'Nesting of analytic expressions is "
-                                "not allowed: sum(CASE WHEN...')")
             return {"columns": ["c"], "rows": []}
         monkeypatch.setattr(server, "_query", fake_query)
         p = server._build_window()
@@ -1484,7 +1477,8 @@ class TestWindow:
                    for q in cte_reads)
         assert p["meta"]["sessions"] == 10000
         assert p["meta"]["histogram"]["rows"] == hist_rows
-        assert "Nesting of analytic expressions" in p["meta"]["nesting"]
+        # the nesting prohibition is taught in blurb + SQL — no error card
+        assert "nesting" not in p["meta"]
 
     def test_window_builder_invites_before_the_seed(self, monkeypatch):
         def fake_query(sql, **k):

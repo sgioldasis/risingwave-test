@@ -1713,23 +1713,6 @@ def _build_window():
     totals = _query(_WIN_W + _WIN_S +
         " SELECT COUNT(*) FROM (SELECT user_id, session_no FROM s "
         "GROUP BY user_id, session_no) t")["rows"][0][0]
-    # the nesting prohibition, probed live — the error IS the lesson
-    try:
-        _query("SELECT SUM(CASE WHEN TIMESTAMPDIFF(SECOND, "
-               "LAG(event_time) OVER (PARTITION BY user_id ORDER BY "
-               "event_time), event_time) IS NULL THEN 1 ELSE 0 END) "
-               "OVER (PARTITION BY user_id) FROM sr_local_db.session_log "
-               "LIMIT 1")
-        nesting = "no error?! (unexpected)"
-    except Exception as exc:
-        nesting = _clean_match_error(exc)
-        # the engine appends the offending expression's echo (internal
-        # identifiers included) — the RULE is the sentence; stop there
-        # (user catch: the raw text clipped mid-token and unreadable)
-        if "not allowed" in nesting:
-            nesting = nesting.split("not allowed")[0] + "not allowed"
-        nesting = nesting.replace(
-            "Getting analyzing error. Detail message: ", "")
     return {"columns": ["ev_no", "user", "event_time", "path",
                         "gap_s (LAG)", "next event (LEAD)", "session_no"],
             "rows": [list(r) for r in matrix["rows"]],
@@ -1741,8 +1724,7 @@ def _build_window():
                                 "rows": [list(r) for r in rollup["rows"]]},
                      "histogram": {"columns": ["events in session",
                                                "sessions"],
-                                   "rows": [list(r) for r in hist["rows"]]},
-                     "nesting": nesting}}
+                                   "rows": [list(r) for r in hist["rows"]]}}}
 
 
 def _action_stream_load(_body):
