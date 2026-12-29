@@ -387,7 +387,7 @@ function baseChart(){
 const _FEATURE_DECL = [
   {id:"", title:"Overview", sub:"Start here",
    doc:"https://docs.starrocks.io/docs/introduction/Features/"},
-  {id:"ingest-aggregates", dbu0:true, value:{perf:4,dev:3,rti:5,ai:1}, fresh:"realtime", cat:"Performance", title:"Ingest-maintained aggregates (AGGREGATE KEY)",
+  {id:"ingest-aggregates", dbu0:true, value:{perf:4,dev:3,rti:5,ai:1}, fresh:"realtime", cat:"Ingestion", title:"Ingest-maintained aggregates (AGGREGATE KEY)",
    superset:"funnel-dashboard",
    doc:"https://docs.starrocks.io/docs/loading/kafka/RoutineLoad/",
    sub:"Aggregation paid at ingest instead of at query time",
@@ -479,7 +479,7 @@ const _FEATURE_DECL = [
    poll:0,
    actions:[{kind:"delete-via-load", label:"Fire a CDC tombstone",
              cap:"Upserts 3 rows, corrects one (__op=0), tombstones another (__op=1). __op is reversed from intuition: 0 upserts, 1 deletes."}]},
-  {id:"sync-rollup-mv", dbu0:true, value:{perf:4,dev:4,rti:4,ai:1}, fresh:"realtime", cat:"Performance", title:"Synchronous rollup MV (zero-lag aggregation)",
+  {id:"sync-rollup-mv", dbu0:true, value:{perf:4,dev:4,rti:4,ai:1}, fresh:"realtime", cat:"Ingestion", title:"Synchronous rollup MV (zero-lag aggregation)",
    superset:"wallet-upsert-demo",
    doc:"https://docs.starrocks.io/docs/sql-reference/sql-statements/materialized_view/CREATE_MATERIALIZED_VIEW/",
    sub:"An aggregate index maintained by the storage engine itself",

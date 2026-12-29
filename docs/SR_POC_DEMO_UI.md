@@ -37,7 +37,7 @@ orbit, scroll to zoom;
 Every feature carries three badges — on its overview card and in the header:
 
 - **Category** (one per feature, its main benefit): AI Integration (21, 22),
-  Ingestion (01, 03, 05, 15), Performance (02, 04, 07, 13, 17, 18, 19),
+  Ingestion (01, 02, 03, 04, 05, 15), Performance (07, 13, 17, 18, 19),
   SQL (06, 08, 09, 10), Data Modeling (11, 12, 14, 16), Operations (20, 21, 22),
   Lakehouse (23), Federation (24, 28), Cost Reduction (29). The RW gate (23) is a divider, not a
   capability — no badge.
