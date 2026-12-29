@@ -2064,3 +2064,17 @@ boot recreates the database without touching volume-preserving starts.
   stack reset orphaned the user. GRANT USE ON DATABASE is rejected on
   this build ('GRANT USE' isn't in the grammar); the connect-time
   database check stands as observed, not solved.
+- The window-functions round (2026-12-29) taught the SQL surface the
+  demo used on every page but never explained: gaps-and-islands
+  sessionization over 120k seeded clickstream events (5,000 users,
+  bursts of 20-59s gaps plus ~4h pauses, seeded by one server-side
+  INSERT…SELECT). The probe's sharpest finding shaped the page before
+  it existed: StarRocks REJECTS nesting analytic expressions — LAG
+  inside SUM(…OVER) errors with 'Nesting of analytic expressions is
+  not allowed' — so the two-step CTE (gaps in w, the running
+  gap-flip SUM in s) is not a style choice but the only legal shape;
+  the page reproduces the error verbatim and teaches the canonical
+  pattern the engine enforces. The data got its own honesty pass: the
+  blurb first said "bimodal (5 and 20)" and the live histogram said
+  four bands (4/5/13/20 — the seed jitter widened it), so the text
+  was corrected to the data, not the other way around.
