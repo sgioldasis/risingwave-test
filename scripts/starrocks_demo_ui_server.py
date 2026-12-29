@@ -1341,6 +1341,126 @@ def _build_gin():
                                "rows": twins}}}
 
 
+
+JSON_DDL = (
+    "CREATE TABLE IF NOT EXISTS sr_local_db.payload_log ("
+    "k BIGINT, attrs JSON, event_time DATETIME) "
+    "DUPLICATE KEY (k) DISTRIBUTED BY HASH(k)"
+)
+# 100k realistic funnel-event envelopes in one server-side expansion
+JSON_SEED_SQL = (
+    "INSERT INTO sr_local_db.payload_log (k, attrs, event_time) "
+    "SELECT rn, json_object('type', CASE rn % 3 WHEN 0 THEN 'view' "
+    "WHEN 1 THEN 'cart' ELSE 'purchase' END, 'user', 1000 + rn % 50, "
+    "'amount', CASE rn % 3 WHEN 2 THEN 10 + rn % 90 ELSE NULL END, "
+    "'step', json_object('path', '/casino/slots/bonus-spin', "
+    "'n', rn % 5)), now() "
+    "FROM (SELECT (row_number() OVER ()) AS rn FROM sr_local_db.dim_users "
+    "LIMIT 100000) d"
+)
+# ONE row, EVERY extractor — the function matrix the page's table reads
+_JSON_MATRIX = [
+    ("attrs->'type'  (returns JSON)",
+     "SELECT attrs->'type' FROM sr_local_db.payload_log LIMIT 1"),
+    ("json_string(attrs->'type')",
+     "SELECT json_string(attrs->'type') FROM sr_local_db.payload_log LIMIT 1"),
+    ("CAST(attrs->'type' AS STRING)",
+     "SELECT CAST(attrs->'type' AS STRING) FROM sr_local_db.payload_log LIMIT 1"),
+    ("get_json_string(attrs, '$.type')",
+     "SELECT get_json_string(attrs, '$.type') FROM sr_local_db.payload_log LIMIT 1"),
+    ("get_json_int(attrs, '$.user')",
+     "SELECT get_json_int(attrs, '$.user') FROM sr_local_db.payload_log LIMIT 1"),
+    ("attrs->'step'->'path'  (nested)",
+     "SELECT attrs->'step'->'path' FROM sr_local_db.payload_log LIMIT 1"),
+    ("json_query(attrs, '$.step.path')",
+     "SELECT json_query(attrs, '$.step.path') FROM sr_local_db.payload_log LIMIT 1"),
+]
+
+
+def _action_json_seed(_body):
+    """Creates payload_log (a JSON column, not text with braces in it) and
+    expands 100k funnel-event envelopes in one server-side INSERT…SELECT."""
+    t0 = time.time()
+    _query(JSON_DDL)
+    seeded = "no (already populated)"
+    c = _query("SELECT COUNT(*) FROM sr_local_db.payload_log")
+    if not c["rows"] or c["rows"][0][0] < 100000:
+        st = time.time()
+        _query(JSON_SEED_SQL)
+        seeded = f"yes ({round(time.time() - st, 1)} s)"
+    total = _query("SELECT COUNT(*) FROM sr_local_db.payload_log")["rows"][0][0]
+    return {"columns": ["field", "value"],
+            "rows": [["table", "sr_local_db.payload_log (attrs JSON)"],
+                     ["rows", total],
+                     ["seed this click", seeded],
+                     ["schema note", "the schema lives IN the data — "
+                      "new keys need no ALTER"]],
+            "meta": {"rows": total}}
+
+
+def _build_json():
+    """The JSON bench: one row through every extractor (the function
+    matrix), the group-by-over-extracted-fields aggregation, and the two
+    quoting/truthiness traps — all probed live on this build."""
+    exists = _query("SELECT COUNT(*) FROM information_schema.tables "
+                    "WHERE table_schema = 'sr_local_db' "
+                    "AND table_name = 'payload_log'")
+    if not exists["rows"] or not exists["rows"][0][0]:
+        return {"columns": [], "rows": [],
+                "error": "The JSON bench appears once you press 'Seed the "
+                         "payload log' — the action creates the table with "
+                         "a JSON column and loads 100k event envelopes.",
+                "meta": {}}
+    total = _query("SELECT COUNT(*) FROM sr_local_db.payload_log")["rows"][0][0]
+    if not total:
+        return {"columns": [], "rows": [],
+                "error": "The table exists but is empty — press 'Seed the "
+                         "payload log'.",
+                "meta": {}}
+    matrix = []
+    for label, sql in _JSON_MATRIX:
+        r = _query(sql)
+        matrix.append([label, str(r["rows"][0][0]) if r["rows"] else "—"])
+    # the quoting trap: the JSON-encoded form never equals the bare text
+    q_json = _query("SELECT COUNT(*) FROM sr_local_db.payload_log "
+                    "WHERE attrs->'type' = 'cart'")["rows"][0][0]
+    q_cast = _query("SELECT COUNT(*) FROM sr_local_db.payload_log "
+                    "WHERE CAST(attrs->'type' AS STRING) = 'cart'")["rows"][0][0]
+    trap = [["the quoting trap: attrs->'type' = 'cart'",
+             f"{q_json} rows — NEVER matches: the arrow returns the "
+             "JSON-ENCODED form (the value WITH quotes), not cart"],
+            ["the fixed form: CAST(attrs->'type' AS STRING) = 'cart'",
+             f"{q_cast} rows — extract as text first, then compare"]]
+    # the three nothings: JSON null, missing key, SQL NULL
+    r = _query("SELECT attrs->'amount' IS NULL, attrs->'nope' IS NULL, "
+               "get_json_string(attrs, '$.amount') IS NULL "
+               "FROM sr_local_db.payload_log "
+               "WHERE get_json_string(attrs, '$.type') = 'view' LIMIT 1")
+    nulls = r["rows"][0] if r["rows"] else (None, None, None)
+    fmt = lambda v: "1 (yes)" if v is not None and int(v) == 1 else (
+        "0 (no)" if v is not None else "—")
+    three = [["JSON null (amount on a view event)",
+              f"attrs->'amount' IS NULL → {fmt(nulls[0])}"],
+             ["missing key ($.nope)",
+              f"attrs->'nope' IS NULL → {fmt(nulls[1])}"],
+             ["through get_json_string",
+              f"get_json_string(attrs, '$.amount') IS NULL → {fmt(nulls[2])} "
+              "— the extractors COLLAPSE the three nothings into SQL NULL"]]
+    # the aggregation the chart reads: per-type counts + purchase sums
+    by_type = _query("SELECT get_json_string(attrs, '$.type') AS t, COUNT(*), "
+                     "SUM(CAST(attrs->'amount' AS DOUBLE)) "
+                     "FROM sr_local_db.payload_log GROUP BY 1 ORDER BY 2 DESC")
+    return {"columns": ["extractor", "on one row"],
+            "rows": matrix,
+            "meta": {"total_rows": total,
+                     "trap": {"columns": ["predicate", "rows"], "rows": trap},
+                     "three_nullocks": {"columns": ["case", "result"],
+                                        "rows": three},
+                     "by_type": {"columns": ["type (extracted)", "events",
+                                             "sum(amount)"],
+                                 "rows": by_type["rows"]}}}
+
+
 def _action_stream_load(_body):
     """A fixed payload landed the same SKU-001..004 rows on every click,
     so the table never visibly changed (user review 2026-12-20) — each
@@ -2101,6 +2221,7 @@ ACTIONS = {
     "uc-append": _action_uc_append,
     "file-drop": _action_file_drop,
     "gin-seed": _action_gin_seed,
+    "json-seed": _action_json_seed,
 }
 
 # ------------------------------------------------------------- live stream
@@ -2488,6 +2609,7 @@ ENDPOINTS = {
     "demo/load-contract": (5, _build_load_contract),
     "file-load/jobs": (8, _build_file_load),
     "gin": (10, _build_gin),
+    "json": (10, _build_json),
     "demo/duckdb-bridge": (5, _build_duckdb_bridge),
     "demo/kafka-ingestion": (10, _build_kafka_ingestion),
     "demo/delete-rows": (10, _build_delete_rows),

@@ -2022,3 +2022,27 @@ boot recreates the database without touching volume-preserving starts.
   grammar entirely (while the FE config shows internal lake-scheduler
   colocate machinery — users just can't create groups), exactly what
   the probe-first step is for.
+- The JSON round (2026-12-29) filled the SQL toolbox's last gap: the
+  COLUMN type every load in the demo rides but no page taught. The
+  probe found the extraction family is a matrix, not one operator —
+  attrs->'type' returns the JSON-ENCODED value ('"cart"', quotes
+  included; the quoting trap: WHERE attrs->'type' = 'cart' matches
+  NOTHING), CAST and get_json_string return text, and the ->>' text
+  arrow is REJECTED on this build. The three nothings (JSON null, a
+  missing key, SQL NULL) all read NULL through every extractor — and
+  the by-type aggregate keeps the honest edge: view/cart events carry
+  a JSON-null amount so their SUM is NULL, not 0, not hidden. The
+  build itself argued for json_object(): hand-concatenating envelope
+  strings through three escaping layers (python heredoc → python
+  string → SQL string) broke three times before the escape-free
+  constructor replaced the surgery — the SQL block got simpler too.
+  The bloom-filter probe that preceded it killed the shortlist's
+  other half cleanly: on this stack the columnar scan + warm datacache
+  is so fast at demo scale that the rowset-skipping win is
+  noise-dominated (2M rows: 18.3 vs 12.4ms; wider tables at 5M went
+  NEGATIVE — 22.7 vs 14.2ms, the BF's own probe cost exceeds the
+  scan it saves) — the page would have needed the "trust me at
+  production scale" asterisk the demo's honesty bar rejects. Probes
+  killed it in minutes; the classic equality bloom filter is also a
+  table PROPERTY on this build (bloom_filter_columns), not an index
+  object, and NGRAMBF serves LIKE instead.

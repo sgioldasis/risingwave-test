@@ -1281,3 +1281,71 @@ class TestGin:
         p = server._build_gin()
         assert "Seed the path log" in p["error"]
         assert p["rows"] == [] and p["meta"] == {}
+
+
+class TestJson:
+    def test_json_seed_creates_table_and_reseeds_when_small(self, monkeypatch):
+        queries = []
+        counts = iter([0, 100000])  # first COUNT triggers the seed
+
+        def fake_query(sql, **k):
+            queries.append(sql)
+            if "COUNT(*) FROM sr_local_db.payload_log" in sql:
+                return {"columns": ["c"], "rows": [(next(counts),)]}
+            return {"columns": ["c"], "rows": []}
+        monkeypatch.setattr(server, "_query", fake_query)
+        out = server._action_json_seed({})
+        rows = {r[0]: r[1] for r in out["rows"]}
+        ddl = next(s for s in queries
+                   if "CREATE TABLE IF NOT EXISTS sr_local_db.payload_log" in s)
+        assert "attrs JSON" in ddl
+        seed = next(s for s in queries if "json_object(" in s)
+        # escape-free envelope building; JSON null via a NULL argument
+        assert "FROM sr_local_db.dim_users" in seed and "LIMIT 100000" in seed
+        assert "ELSE NULL END" in seed
+        assert rows["rows"] == 100000
+        assert "no ALTER" in rows["schema note"]
+
+    def test_json_builder_matrix_traps_and_nulls(self, monkeypatch):
+        queries = []
+
+        def fake_query(sql, **k):
+            queries.append(sql)
+            if "information_schema.tables" in sql:
+                return {"columns": ["c"], "rows": [(1,)]}
+            if "COUNT(*) FROM sr_local_db.payload_log" in sql and "WHERE" not in sql:
+                return {"columns": ["c"], "rows": [(100000,)]}
+            if "attrs->'type' = 'cart'" in sql:
+                return {"columns": ["c"], "rows": [(0,)]}
+            if "CAST(attrs->'type' AS STRING) = 'cart'" in sql:
+                return {"columns": ["c"], "rows": [(33334,)]}
+            if "get_json_string(attrs, '$.type') AS t" in sql:
+                return {"columns": ["t", "c", "s"],
+                        "rows": [("cart", 33334, None),
+                                 ("purchase", 33333, 1849860.0)]}
+            if "attrs->'amount' IS NULL, attrs->'nope' IS NULL" in sql:
+                return {"columns": ["a", "b", "c"], "rows": [(1, 1, 1)]}
+            return {"columns": ["c"], "rows": [('"cart"',)]}
+        monkeypatch.setattr(server, "_query", fake_query)
+        p = server._build_json()
+        assert p.get("error") is None
+        assert len(p["rows"]) == len(server._JSON_MATRIX)
+        # the quoting trap: the raw arrow matches 0, the CAST matches
+        trap = p["meta"]["trap"]["rows"]
+        assert trap[0][1].startswith("0 rows") and "NEVER matches" in trap[0][1]
+        assert trap[1][1].startswith("33334 rows")
+        # the three nothings all collapse to NULL
+        nulls = p["meta"]["three_nullocks"]["rows"]
+        assert all("1 (yes)" in r[1] for r in nulls)
+        # the by-type table keeps the JSON-null sum as None — not 0
+        assert p["meta"]["by_type"]["rows"][0][2] is None
+
+    def test_json_builder_invites_before_the_seed(self, monkeypatch):
+        def fake_query(sql, **k):
+            if "information_schema.tables" in sql:
+                return {"columns": ["c"], "rows": [(0,)]}
+            return {"columns": ["c"], "rows": []}
+        monkeypatch.setattr(server, "_query", fake_query)
+        p = server._build_json()
+        assert "Seed the payload log" in p["error"]
+        assert p["rows"] == [] and p["meta"] == {}

@@ -475,7 +475,7 @@ const _FEATURE_DECL = [
    sub:"An aggregate index maintained by the storage engine itself",
    blurb:[
      "A materialized view is a query whose result the engine stores and maintains for you. StarRocks has two kinds, and this page shows the rarer one: the SYNCHRONOUS (rollup) MV, maintained inside the write path — every insert to the base table updates the aggregate in lockstep. There is no REFRESH statement at all: refresh IS the write, lag is zero.",
-     "mv_wallet_type_rollup aggregates SUM / COUNT / MAX per wallet type over wallet_transactions_log. It's the odd one out in this repo: every other MV here is asynchronous and needs an explicit REFRESH (which is where all the staleness-handling work went — pages 15, 17, 25). Zero lag, zero refresh machinery.",
+     "mv_wallet_type_rollup aggregates SUM / COUNT / MAX per wallet type over wallet_transactions_log. It's the odd one out in this repo: every other MV here is asynchronous and needs an explicit REFRESH (which is where all the staleness-handling work went — pages 16, 18, 26). Zero lag, zero refresh machinery.",
      "Why zero lag, zero refresh — structurally, not as a performance trick: there are no two copies to reconcile. The MV is an index INSIDE the base table, and every insert applies its aggregate delta (SUM += value, COUNT += 1, MAX = max(old, new)) in the load's own transaction — the raw row and the aggregate advance on ONE timeline, atomically. An async MV must re-run a query to discover what changed (that is what a REFRESH is); a rollup never re-discovers anything — each arriving row hands the engine its own update: O(row) work during ingest instead of O(history) work after the fact.",
      "Two gotchas, both learned the hard way: COUNT(*) is rejected at creation (use COUNT(real_column)), and a sync MV is NOT a standalone table — querying mv_wallet_type_rollup by name fails with \"Unknown table\". You query the BASE table below and the optimizer serves the aggregate from the MV; that transparency is the feature.",
      "Why the chart does not compare the AGGREGATE KEY twin live: the twin (SQL block below) is fed by its OWN Routine Load consumer, so any snapshot of the two tables catches their offset gap — while the producer runs, the most recent few seconds of rows are always mid-flight, and the drift rolls: which types differ and which side is ahead changes every few seconds (page 2's lesson: comparing two live consumers compares offsets, not data). So the chart reads ONE consumer two ways instead: the rollup-served cells vs a recompute the rollup cannot serve (SUM(amount + 0) — a different aggregate input; EXPLAIN says rollup: mv_wallet_type_rollup vs rollup: wallet_transactions_log) — ONE statement, one snapshot, identical by construction. The identical bars are the zero-lag claim, proven live."],
@@ -570,6 +570,20 @@ const _FEATURE_DECL = [
    vs:{with:"Every rollup granularity in ONE scan of the base join.", without:"Four queries — or a UNION ALL of four GROUP BYs — four scans of the expensive join."},
    sql:"-- THE MECHANISM: ONE scan, FOUR granularities. GROUPING() = 1 marks a\n-- dimension collapsed to its '(all countries)' / '(all days)' row.\n-- The four sets: per country / per day / per both / the grand total.\n-- The alternative is four queries —\n-- four scans of the expensive join. The table below shows the flags flip\n-- as rows move between levels\nSELECT COALESCE(u.country, '(all countries)') AS country,\n  COALESCE(CAST(DATE(p.event_time) AS VARCHAR), '(all days)') AS day,\n  COUNT(*) AS page_views,\n  GROUPING(u.country) AS g_country, GROUPING(DATE(p.event_time)) AS g_day\nFROM sr_local_db.page_views_direct p\n  JOIN sr_local_db.dim_users u ON p.user_id = u.user_id\nGROUP BY GROUPING SETS ((u.country), (DATE(p.event_time)),\n  (u.country, DATE(p.event_time)), ())",
    poll:30},
+  {id:"json-type", dbu0:true, value:{perf:2,dev:4,rti:1,ai:0}, cat:"SQL", title:"JSON columns — the schema that lives in the data",
+   superset:null,
+   doc:"https://docs.starrocks.io/docs/sql-reference/sql-functions/json_functions/construct_json/json_object/",
+   sub:"Semi-structured payloads as a first-class column type — extracted, aggregated, and trap-checked",
+   blurb:[
+     "Every load in this demo rides a JSON payload — Routine Load's JSONPaths, Stream Load's batch array — but no page taught the COLUMN type. attrs JSON stores the whole envelope as a first-class value: no ALTER to add a key, no string parsing in the client. The page's table holds 100k funnel-event envelopes built by json_object() in one server-side INSERT…SELECT — the type matters at read time: the same column feeds GROUP BY, SUM and predicates through the extraction functions.",
+     "The extraction family is a matrix, not one operator: attrs->'type' returns the JSON-ENCODED value ('\"cart\"' — quotes included); CAST(attrs->'type' AS STRING) and get_json_string() return the text; get_json_int/get_json_double type it; json_query takes a full path; attrs->'step'->'path' chains. On this build the ->>' text-arrow is REJECTED (probed) — text extraction goes through CAST or the get_json_* family.",
+     "Two traps carry the page, both live below: ① the quoting trap — WHERE attrs->'type' = 'cart' matches NOTHING (the arrow returns '\"cart\"', quotes and all); extract as text first. ② the three nothings — JSON null (an explicit null in the envelope), a MISSING key, and SQL NULL all read as NULL through every extractor: the envelope's null, its absent key and the database's NULL are indistinguishable once extracted. The by-type table shows the honest edge: view/cart events carry a JSON-null amount, so their SUM is NULL — not 0, not hidden.",
+     "Press the button: the action creates payload_log and loads 100k envelopes (~3s) — then the bench re-reads the matrix, the traps and the per-type aggregates on demand."],
+   vs:{with:"One JSON column, the schema inside the data: new keys need no ALTER, extraction composes with GROUP BY/SUM/predicates, and the traps are learnable in one page.",
+       without:"Every semi-structured field becomes a VARCHAR with braces in it — string parsing in the client, or a schema change for each new key."},
+   sql:"-- THE TABLE: the envelope is the value — a JSON column, not text\nCREATE TABLE IF NOT EXISTS sr_local_db.payload_log (\n  k BIGINT, attrs JSON, event_time DATETIME\n) DUPLICATE KEY (k) DISTRIBUTED BY HASH(k);\n\n-- THE SEED: 100k envelopes in one statement — json_object() builds the\n-- JSON without quote-escaping gymnastics (JSON null = a NULL argument)\nINSERT INTO sr_local_db.payload_log (k, attrs, event_time)\nSELECT rn, json_object('type', CASE rn % 3 WHEN 0 THEN 'view'\n                         WHEN 1 THEN 'cart' ELSE 'purchase' END,\n  'user', 1000 + rn % 50,\n  'amount', CASE rn % 3 WHEN 2 THEN 10 + rn % 90 ELSE NULL END,\n  'step', json_object('path', '/casino/slots/bonus-spin', 'n', rn % 5)),\n  now()\nFROM (SELECT (row_number() OVER ()) AS rn FROM sr_local_db.dim_users\n      LIMIT 100000) d\n\n-- THE EXTRACTION FAMILY (the page's matrix, one row each):\nSELECT attrs->'type'                      -- → '\"cart\"'  (JSON-encoded!)\nSELECT CAST(attrs->'type' AS STRING)      -- → cart\nSELECT get_json_string(attrs, '$.type')   -- → cart\nSELECT get_json_int(attrs, '$.user')      -- → 1007\nSELECT attrs->'step'->'path'              -- → '\"/casino/slots/bonus-spin\"'\nSELECT json_query(attrs, '$.step.path')   -- → '\"/casino/slots/bonus-spin\"'\n-- NOT on this build (probed): the ->>' text arrow — use CAST or get_json_*\n\n-- THE TRAPS:\n-- ① the quoting trap: the arrow's result is JSON-ENCODED, so this\n--    matches NOTHING (the value is '\"cart\"', quotes included):\nSELECT COUNT(*) FROM payload_log WHERE attrs->'type' = 'cart';        -- → 0\n--    extract as text first:\nSELECT COUNT(*) FROM payload_log\nWHERE CAST(attrs->'type' AS STRING) = 'cart';                         -- → 33334\n-- ② the three nothings — JSON null, a missing key and SQL NULL all\n--    read NULL through every extractor:\nSELECT (attrs->'amount') IS NULL, (attrs->'nope') IS NULL\nFROM payload_log WHERE get_json_string(attrs, '$.type') = 'view' LIMIT 1;\n--    → 1, 1 — the envelope's null and its absent key are the same NULL\n\n-- THE AGGREGATE: the schema lives in the data — GROUP BY an extracted\n-- field, SUM the typed extraction (view/cart sums are NULL: JSON null\n-- is not 0 and does not hide)\nSELECT get_json_string(attrs, '$.type') AS t, COUNT(*),\n       SUM(CAST(attrs->'amount' AS DOUBLE))\nFROM payload_log GROUP BY 1 ORDER BY 2 DESC",
+   actions:[{kind:"json-seed", label:"Seed the payload log",
+             cap:"One statement, one table:\n① payload_log — 100k event envelopes via json_object();\n② the bench re-reads the extraction matrix, both traps and the per-type aggregates."}]},
   {id:"workload-groups", dbu0:true, value:{perf:2,dev:3,rti:1,ai:1}, cat:"Operations", title:"Workload groups (BI can't starve the MVs)",
    superset:"starrocks-serving-features",
    doc:"https://docs.starrocks.io/docs/administration/management/resource_management/resource_group/",
@@ -648,7 +662,7 @@ const _FEATURE_DECL = [
    doc:"https://docs.starrocks.io/docs/release_notes/release-4.2/",
    sub:"The lake story completed: reads four ways, and now upsert-grade writes",
    blurb:[
-     "Pages 19–20 read the lake four ways; SR 4.2 completes the story on the WRITE side: ⟦T:sr_lake_write_demo⟧ is an Iceberg table StarRocks CREATED itself (CREATE TABLE through the Lakekeeper REST catalog — no Databricks, no Spark), and 4.2's UPDATE and MERGE INTO now run against it: sub-second, copy-on-write, no sink, no orchestrator.",
+     "Pages 20–21 read the lake four ways; SR 4.2 completes the story on the WRITE side: ⟦T:sr_lake_write_demo⟧ is an Iceberg table StarRocks CREATED itself (CREATE TABLE through the Lakekeeper REST catalog — no Databricks, no Spark), and 4.2's UPDATE and MERGE INTO now run against it: sub-second, copy-on-write, no sink, no orchestrator.",
      "The catalog matrix we probed live is the lesson. INSERT works everywhere. UPDATE/MERGE need Iceberg V2 (SR refuses v3: 'UPDATE is only supported for Iceberg V2 tables') AND a commit endpoint that accepts delete files — UC's vending endpoint rejects them below v3 ('Iceberg delete files are not supported with format version < 3'), an empty intersection on that path; Lakekeeper takes them on v2, so the DML runs here. (Databricks-side verification of the UC scratch INSERT still works — reads instant through the same catalog.)",
      "The proof below is the lake's own commit log — ⟦T:$snapshots⟧, one of 4.2's new Iceberg metadata tables, queryable from SQL: 'append' snapshots for the INSERT, 'overwrite' for every UPDATE/MERGE (copy-on-write rewrites the touched files). Press the button: each click MERGEs one upsert and one new key — both the rows and the snapshot count move."],
    vs:{with:"Upsert-grade lake writes from the serving engine itself: a MERGE INTO is one statement, committed to the lake's own transaction log, readable back through the same catalog — and the commit history is a queryable table.",
@@ -703,7 +717,7 @@ const CHAPTERS = [
   {n: 1, title: "Ingestion", ids: ["kafka-ingestion",
     "ingest-aggregates", "stream-load", "sync-rollup-mv", "file-load"]},
   {n: 2, title: "The SQL toolbox", ids: ["asof-join",
-    "approximate-distincts", "grouping-sets"]},
+    "approximate-distincts", "grouping-sets", "json-type"]},
   {n: 3, title: "The table models", ids: ["upsert-semantics",
     "unique-key", "inverted-index", "computed-columns",
     "delete-via-load", "dbt-integration"]},
@@ -1246,7 +1260,7 @@ RENDERERS[""] = function(gen){
     "TABLE MODELS over the same topic, so their gap moves both ways by " +
     "design: wallet_transactions is PRIMARY KEY current state (RisingWave's " +
     "sink upserts into it — re-sent keys collapse, tombstones delete rows: " +
-    "pages 9 and 13; with RW down it stalls), while the Routine Load log " +
+    "pages 10 and 14; with RW down it stalls), while the Routine Load log " +
     "keeps every event.");
   stage.insertBefore(kpiNote, kpiRow);
 
@@ -1370,6 +1384,7 @@ RENDERERS[""] = function(gen){
 
 const BUSY_MESSAGES = {
   "stream-load": "POSTing the batch inside the superset container — then the same-label retry, the malformed load and the flexible partial update — a few seconds of silence is normal…",
+  "json-seed": "Building 100k envelopes with json_object() in one server-side INSERT…SELECT — the bench re-reads the matrix and both traps when this lands…",
   "gin-seed": "Creating the table WITH its GIN index and expanding 2M paths in one INSERT…SELECT (~9s), then the 100-row twins — the bench re-times itself when this lands…",
   "file-drop": "Uploading the CSV twice — demo/ for the labeled pull, inbox/ for the pipe — then waiting for both trigger models: the broker job's lifecycle and the pipe's arrival counter…",
   "delete-via-load": "POSTing three loads (upsert, correction, tombstone)…",
@@ -3230,6 +3245,55 @@ RENDERERS["file-load"] = function(gen){
     }})));
 };
 
+RENDERERS["json-type"] = function(gen){
+  stage.innerHTML = "";
+  blurbCard(stage, FE("json-type").blurb, FE("json-type").vs);
+  const actWrap = el("div"); stage.appendChild(actWrap);
+  const div = chartCard(stage, "Events per extracted type — GROUP BY over a JSON column");
+  const mDiv = el("div"); stage.appendChild(mDiv);
+  const tDiv = el("div"); stage.appendChild(tDiv);
+  sqlDetails(stage, FE("json-type").sql);
+  const paint = (p) => {
+    mDiv.innerHTML = ""; tDiv.innerHTML = "";
+    tableCard(mDiv, "The extraction matrix — one row through every extractor",
+      {columns: p.columns, rows: p.rows}, 8);
+    const meta = p.meta || {};
+    if (meta.trap) tableCard(mDiv, "Trap ① — the quoting trap, live",
+      meta.trap, 4, r => r.predicate && r.predicate.includes("fixed form") ? "hl" : "hl-red");
+    if (meta.three_nullocks) tableCard(mDiv,
+      "Trap ② — the three nothings (JSON null, missing key, SQL NULL)",
+      meta.three_nullocks, 4, () => "hl-teal");
+    if (meta.by_type) tableCard(tDiv,
+      "Per-type aggregates — SUM over a typed extraction (view/cart carry a JSON-null amount: their sum is NULL, not 0)",
+      meta.by_type, 6);
+  };
+  const chart = (force = false) => {
+    get("/api/json" + (force ? "?force=1" : "")).then(p => {
+      if (gen !== routeGen) return;
+      if (chartError(div, p)) { mDiv.innerHTML = ""; tDiv.innerHTML = ""; return; }
+      paint(p);
+      const byType = (p.meta && p.meta.by_type) || {rows: []};
+      mount(div, {
+        xAxis: {type: "category",
+          data: byType.rows.map(r => String(r[0])),
+          axisLabel: {color: C.muted, fontSize: 10, interval: 0}},
+        yAxis: {type: "value", name: "events",
+          nameTextStyle: {color: C.muted, fontSize: 10},
+          axisLabel: {color: C.muted, fontSize: 10}},
+        series: [{type: "bar", data: byType.rows.map(r => r[1])}],
+      });
+    });
+  };
+  chart();
+  const iv = setInterval(() => {
+    if (!document.body.contains(div)) { clearInterval(iv); return; }
+    chart(true);
+  }, 15000);
+  paintActionRow(actWrap, FE("json-type").actions.map(
+    a => ({...a, after: () => [1500, 5000, 9000].forEach(ms =>
+      setTimeout(() => chart(true), ms))})));
+};
+
 RENDERERS["inverted-index"] = function(gen){
   stage.innerHTML = "";
   blurbCard(stage, FE("inverted-index").blurb, FE("inverted-index").vs);
@@ -4193,6 +4257,22 @@ const LINEAGE = {
       "The pipe — watching s3://sr-file-drops/inbox/": ["file_load_demo"],
       "Latest landed rows": ["file_load_demo"]},
     readNote: "The batch never flows through a connector: the object lands in the bucket and either the LOAD LABEL statement tells the engine to pull it once, or the pipe's own INSERT (visible in its CREATE) fires on arrival. The jobs card reads information_schema.loads — the engine's own ledger of the batches it ran; the pipe card reads information_schema.pipes."},
+
+  "json-type": { nodes: [
+      {id:"json_seed", label:"Seed action (one INSERT…SELECT)", type:"L", sub:"100k event envelopes built by json_object() server-side — the schema lives in the data", ly:0},
+      {id:"payload_log", label:"payload_log", type:"T", sub:"DUPLICATE KEY with an attrs JSON column — extracted, aggregated and trap-checked at read time", ly:1},
+    ], edges: [["json_seed","payload_log"]],
+    surfaces: {
+      "The extraction matrix — one row through every extractor":"payload_log",
+      "Trap ① — the quoting trap, live":"payload_log",
+      "Trap ② — the three nothings (JSON null, missing key, SQL NULL)":"payload_log",
+      "Per-type aggregates — SUM over a typed extraction (view/cart carry a JSON-null amount: their sum is NULL, not 0)":"payload_log"},
+    readMatch: {
+      "The extraction matrix — one row through every extractor":["payload_log"],
+      "Trap ① — the quoting trap, live":["payload_log"],
+      "Trap ② — the three nothings (JSON null, missing key, SQL NULL)":["payload_log"],
+      "Per-type aggregates — SUM over a typed extraction (view/cart carry a JSON-null amount: their sum is NULL, not 0)":["payload_log"]},
+    readNote:"One JSON column, no derived tables: every card reads the same payload_log — the matrix through the extraction functions, the traps as COUNT queries, the aggregates via GROUP BY over get_json_string. The envelope's schema is invisible to the table's DDL on purpose."},
 
   "inverted-index": { nodes: [
       {id:"gin_seed", label:"Seed action (one INSERT…SELECT)", type:"L", sub:"2M funnel URLs expanded server-side over dim_users' row stream; the GIN index is maintained per row at load", ly:0},
