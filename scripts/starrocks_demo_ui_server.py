@@ -1150,6 +1150,197 @@ def _build_file_load():
                      "endpoint": _MINIO_SR_ENDPOINT}}
 
 
+GIN_DDL = (
+    "CREATE TABLE IF NOT EXISTS sr_local_db.path_log ("
+    "k BIGINT, path STRING, event_time DATETIME, "
+    "INDEX path_gin (path) USING GIN(\"parser\" = \"english\")) "
+    "DUPLICATE KEY (k) DISTRIBUTED BY HASH(k)"
+)
+# the failure-mode twins: identical 100 rows, two DDL decisions
+GIN_TWIN_PLAIN_DDL = (
+    "CREATE TABLE IF NOT EXISTS sr_local_db.path_log_plain ("
+    "k BIGINT, path STRING, event_time DATETIME) "
+    "DUPLICATE KEY (k) DISTRIBUTED BY HASH(k)"
+)
+GIN_TWIN_BARE_DDL = (
+    "CREATE TABLE IF NOT EXISTS sr_local_db.path_log_bare ("
+    "k BIGINT, path STRING, event_time DATETIME, "
+    "INDEX path_bare_gin (path) USING GIN) "
+    "DUPLICATE KEY (k) DISTRIBUTED BY HASH(k)"
+)
+GIN_TWIN_SEED_SQL = (
+    "INSERT INTO sr_local_db.{t} (k, path, event_time) "
+    + " UNION ALL ".join(
+        f"SELECT {i}, '"
+        + ("/checkout/step-1?error=card_declined&ref=" if i % 2 == 0
+           else "/home?id=") + str(i) + "', now()"
+        for i in range(100))
+)
+GIN_SEED_SQL = (
+    "INSERT INTO sr_local_db.path_log (k, path, event_time) "
+    "SELECT rn, concat("
+    "CASE rn % 8 "
+    "WHEN 0 THEN concat('/casino/slots/', CASE rn % 5 WHEN 0 THEN "
+    "'bonus-spin' WHEN 1 THEN 'mega-reel' ELSE 'spin' END) "
+    "WHEN 1 THEN concat('/casino/live/', CASE rn % 4 WHEN 0 THEN "
+    "'roulette' WHEN 1 THEN 'blackjack' ELSE 'baccarat' END) "
+    "WHEN 2 THEN concat('/sports/live/football/match-', rn % 500) "
+    "WHEN 3 THEN concat('/sports/prematch/tennis/match-', rn % 300) "
+    "WHEN 4 THEN concat('/checkout/step-', 1 + rn % 3) "
+    "WHEN 5 THEN concat('/cart/item-', rn % 200) "
+    "WHEN 6 THEN '/home' "
+    "ELSE concat('/promotions/', CASE rn % 3 WHEN 0 THEN 'welcome-offer' "
+    "WHEN 1 THEN 'free-bet' ELSE 'cashback' END) END, "
+    "CASE "
+    "WHEN rn % 17 = 0 THEN concat('?error=timeout&step=', rn % 5) "
+    "WHEN rn % 23 = 0 THEN concat('?error=card_declined&amount=', rn % 900) "
+    "WHEN rn % 31 = 0 THEN concat('?error=page_not_found&from=', rn % 40) "
+    "WHEN rn % 13 = 0 THEN concat('?ref=goal-replay-', rn % 90) "
+    "ELSE '' END, "
+    "'&utm_source=', CASE rn % 6 WHEN 0 THEN 'google' WHEN 1 THEN "
+    "'newsletter' WHEN 2 THEN 'affiliate-live-score' ELSE 'direct' END, "
+    "'&utm_campaign=', CASE rn % 5 WHEN 0 THEN 'champions-league-week-' "
+    "ELSE 'daily-casino-' END, rn % 30, "
+    "'&session_id=se-', lpad(CAST(rn % 10000000 AS STRING), 8, '0f1e2d'), "
+    "'&device=', CASE rn % 3 WHEN 0 THEN 'ios-webview-17' WHEN 1 THEN "
+    "'android-chrome-121' ELSE 'desktop-firefox-122' END), now() "
+    "FROM (SELECT (row_number() OVER ()) AS rn FROM sr_local_db.dim_users "
+    "LIMIT 2000000) d"
+)
+# best-of-3 per predicate: min is the least-noise estimator for a timing
+# bench (a median over 3 busy-engine samples still eats one outlier)
+_GIN_PREDICATES = [
+    ("LIKE '%error%' (the scan)",
+     "SELECT COUNT(*) FROM sr_local_db.path_log WHERE path LIKE '%error%'"),
+    ("MATCH_ANY 'error' (the OR)",
+     "SELECT COUNT(*) FROM sr_local_db.path_log WHERE path MATCH_ANY 'error'"),
+    ("MATCH_ALL 'checkout error' (the AND)",
+     "SELECT COUNT(*) FROM sr_local_db.path_log "
+     "WHERE path MATCH_ALL 'checkout error'"),
+]
+
+
+
+def _clean_match_error(exc):
+    """pymysql wraps the SR error as (1064, 'sentence.: BE:10001') — the
+    sentence IS the teaching (the loud failure's text), so unwrap it."""
+    txt = str(exc)
+    if "'" in txt:
+        txt = txt.split("'")[1]
+    return txt[:160]
+
+def _action_gin_seed(_body):
+    """Creates the path_log table WITH its GIN index declared in the DDL
+    (on this build you cannot retrofit one — the post-hoc CREATE INDEX
+    path succeeds but the index is never served, and no BUILD INDEX
+    exists), loads 2M funnel URLs in ONE server-side INSERT…SELECT, and
+    seeds two 100-row twins that demonstrate the failure modes live:
+    the plain twin (no index — MATCH fails loudly) and the bare-GIN twin
+    (parser defaults to none — MATCH answers 0 with no error)."""
+    t0 = time.time()
+    _query(GIN_DDL)
+    seeded = "no (already populated)"
+    c = _query("SELECT COUNT(*) FROM sr_local_db.path_log")
+    if not c["rows"] or c["rows"][0][0] < 2000000:
+        st = time.time()
+        _query(GIN_SEED_SQL)
+        seeded = f"yes ({round(time.time() - st, 1)} s)"
+    total = _query("SELECT COUNT(*) FROM sr_local_db.path_log")["rows"][0][0]
+    # the twins: identical data, two DDL decisions
+    for ddl, table in ((GIN_TWIN_PLAIN_DDL, "path_log_plain"),
+                       (GIN_TWIN_BARE_DDL, "path_log_bare")):
+        _query(ddl)
+        c = _query(f"SELECT COUNT(*) FROM sr_local_db.{table}")
+        if not c["rows"] or c["rows"][0][0] == 0:
+            _query(GIN_TWIN_SEED_SQL.format(t=table))
+    # spot checks the receipt can show honestly
+    like_n = _query("SELECT COUNT(*) FROM sr_local_db.path_log "
+                    "WHERE path LIKE '%error%'")["rows"][0][0]
+    match_n = _query("SELECT COUNT(*) FROM sr_local_db.path_log "
+                     "WHERE path MATCH_ANY 'error'")["rows"][0][0]
+    try:
+        _query("SELECT COUNT(*) FROM sr_local_db.path_log_plain "
+               "WHERE path MATCH_ANY 'error'")
+        plain = "no error?!"
+    except Exception as exc:
+        plain = _clean_match_error(exc)
+    bare_match = _query("SELECT COUNT(*) FROM sr_local_db.path_log_bare "
+                        "WHERE path MATCH_ANY 'error'")["rows"][0][0]
+    bare_like = _query("SELECT COUNT(*) FROM sr_local_db.path_log_bare "
+                       "WHERE path LIKE '%error%'")["rows"][0][0]
+    return {"columns": ["field", "value"],
+            "rows": [["table", "sr_local_db.path_log"],
+                     ["index", "path_gin — USING GIN(\"parser\"=\"english\")"],
+                     ["rows", total],
+                     ["seed this click", seeded],
+                     ["scan agrees with the index",
+                      f"LIKE {like_n} = MATCH_ANY {match_n}"
+                      if like_n == match_n else
+                      f"MISMATCH: LIKE {like_n} vs MATCH_ANY {match_n}"],
+                     ["plain twin (no index): MATCH_ANY 'error'",
+                      f"fails loudly — {plain}"],
+                     ["bare twin (parser=none): MATCH_ANY 'error'",
+                      f"{bare_match} while LIKE '%error%' = {bare_like} — "
+                      "the index answers, the parser never splits"],
+                     ["action took", f"{round(time.time() - t0, 1)} s"]],
+            "meta": {"rows": total}}
+
+
+def _build_gin():
+    """The text-search bench: the same predicate over 2M paths, three
+    ways — the LIKE scan vs the index-served MATCH family — plus the
+    twins' live failure modes. The EXPLAIN on this build never names the
+    index reader, so the proof is behavioral: the predicate that errors
+    on the plain twin works here, and best-of-3 timings do the rest."""
+    exists = _query("SELECT COUNT(*) FROM information_schema.tables "
+                    "WHERE table_schema = 'sr_local_db' "
+                    "AND table_name = 'path_log'")
+    if not exists["rows"] or not exists["rows"][0][0]:
+        return {"columns": [], "rows": [],
+                "error": "The search bench appears once you press 'Seed "
+                         "the path log' — the action creates the table "
+                         "WITH its GIN index and loads 2M funnel URLs in "
+                         "one statement.",
+                "meta": {}}
+    total = _query("SELECT COUNT(*) FROM sr_local_db.path_log")["rows"][0][0]
+    if not total:
+        return {"columns": [], "rows": [],
+                "error": "The table exists but is empty — press 'Seed the "
+                         "path log' to load the 2M paths.",
+                "meta": {}}
+    preds = []
+    for label, sql in _GIN_PREDICATES:
+        best, count = None, None
+        for _ in range(3):
+            t0 = time.perf_counter()
+            count = _query(sql)["rows"][0][0]
+            dt = (time.perf_counter() - t0) * 1000
+            best = dt if best is None else min(best, dt)
+        preds.append([label, count, round(best, 1)])
+    # the twins, live: the loud error and the silent zero
+    try:
+        _query("SELECT COUNT(*) FROM sr_local_db.path_log_plain "
+               "WHERE path MATCH_ANY 'error'")
+        plain = "no error (unexpected)"
+    except Exception as exc:
+        plain = _clean_match_error(exc)
+    bare_match = _query("SELECT COUNT(*) FROM sr_local_db.path_log_bare "
+                        "WHERE path MATCH_ANY 'error'")["rows"][0][0]
+    bare_like = _query("SELECT COUNT(*) FROM sr_local_db.path_log_bare "
+                       "WHERE path LIKE '%error%'")["rows"][0][0]
+    twins = [[
+        "plain twin — no index",
+        f"MATCH_ANY 'error' → fails loudly: {plain}"],
+        ["bare twin — USING GIN, parser defaults to none",
+         f"MATCH_ANY 'error' → {bare_match} rows, while LIKE '%error%' → "
+         f"{bare_like} rows on identical data — the silent zero"]]
+    return {"columns": ["predicate", "count", "best of 3 (ms)"],
+            "rows": preds,
+            "meta": {"total_rows": total,
+                     "twins": {"columns": ["mode", "live result"],
+                               "rows": twins}}}
+
+
 def _action_stream_load(_body):
     """A fixed payload landed the same SKU-001..004 rows on every click,
     so the table never visibly changed (user review 2026-12-20) — each
@@ -1909,6 +2100,7 @@ ACTIONS = {
     "lake-merge": _action_lake_merge,
     "uc-append": _action_uc_append,
     "file-drop": _action_file_drop,
+    "gin-seed": _action_gin_seed,
 }
 
 # ------------------------------------------------------------- live stream
@@ -2295,6 +2487,7 @@ ENDPOINTS = {
     "demo/load-rejections": (10, _build_load_rejections),
     "demo/load-contract": (5, _build_load_contract),
     "file-load/jobs": (8, _build_file_load),
+    "gin": (10, _build_gin),
     "demo/duckdb-bridge": (5, _build_duckdb_bridge),
     "demo/kafka-ingestion": (10, _build_kafka_ingestion),
     "demo/delete-rows": (10, _build_delete_rows),

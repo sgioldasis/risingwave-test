@@ -1992,3 +1992,33 @@ boot recreates the database without touching volume-preserving starts.
   string, not NULL. Lazy-table honesty held throughout: the contract
   chart answers its own absence with an invite, never the global
   classifier (which would blame RW for a StarRocks-only page).
+- The inverted-index round (2026-12-29) probed before building and
+  found the feature under a different name: on 4.2.1 the DDL keyword is
+  GIN, not INVERTED INDEX (the index-type grammar: {GIN, VECTOR, BITMAP,
+  NGRAMBF}), and its sharpest edges ARE the demo: the index must be
+  declared in the CREATE DDL — the post-hoc CREATE INDEX "succeeds" but
+  is never served and no BUILD INDEX exists, so text search cannot be
+  retrofitted (dim_users' 100M rows stay unindexed; recreating a
+  load-bearing table for a demo index was rejected); the parser IS the
+  feature — a bare USING GIN stores parser="none" and MATCH_ANY
+  'error' answers 0 with NO error on rows containing 'error' (wrong
+  parser = silently wrong answers, the quietest failure class in the
+  demo); MATCH without GIN fails loudly ("Match can only used as a
+  pushdown predicate on column with GIN", BE:10001) — and because
+  EXPLAIN never names the index reader on this build, the proof is
+  behavioral: the same predicate that errors on a no-index twin works
+  on the indexed table. The page (2M funnel URLs seeded by ONE
+  server-side INSERT…SELECT over dim_users' row stream) runs the same
+  predicate three ways — LIKE scan ~110-190ms vs MATCH_ANY ~11-40ms
+  vs MATCH_ALL ~6-30ms — and teaches the scaling rule (at 40-char
+  paths the gap was 18-vs-12ms: rows × text length is the multiplier;
+  short enums don't need GIN). The category-badge call: Performance,
+  not Data Modeling — the badge is the feature's main BENEFIT (the
+  10×), the DDL story is the mechanism; the chapter stays "The table
+  models" because categories and chapters are deliberately independent
+  (ingest-aggregates already wore Performance inside the Ingestion
+  chapter). The colocate-join probe that preceded it killed feature #2
+  cleanly: the COLOCATE WITH keyword is absent from this build's
+  grammar entirely (while the FE config shows internal lake-scheduler
+  colocate machinery — users just can't create groups), exactly what
+  the probe-first step is for.

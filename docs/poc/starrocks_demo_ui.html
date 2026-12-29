@@ -424,6 +424,20 @@ const _FEATURE_DECL = [
    vs:{with:"Declarative scheduled upsert-refresh (SUBMIT TASK) — idempotent by key, no external orchestrator.", without:"Your own scheduler plus MERGE/upsert plumbing to keep the summary current."},
    sql:"-- THE TABLE MODEL: UNIQUE KEY — re-inserting a key REPLACES the whole\n-- row (no partial-column updates, no delete-via-load: the simple model)\nCREATE TABLE sr_local_db.wallet_type_totals_unique (\n  type VARCHAR(32) NOT NULL, total DECIMAL(38,9), updated_at DATETIME\n) UNIQUE KEY (type) DISTRIBUTED BY HASH(type);\n\n-- THE SCHEDULE: the ENGINE runs the refresh — no external orchestrator.\n-- Wrapped in SUBMIT TASK wallet_type_totals_unique_refresh\n-- SCHEDULE EVERY (INTERVAL 1 MINUTE). Idempotent by key: each tick\n-- re-upserts whole rows. Its twin wallet_type_totals_agg (AGGREGATE KEY)\n-- merges at ingest instead — same result, opposite timing\nINSERT INTO wallet_type_totals_unique\nSELECT type, SUM(amount) total, now()\nFROM wallet_transactions_direct_kafka GROUP BY type\n\n-- THE READS: the page's table and the task registry, verbatim:\nSELECT type, total, updated_at\nFROM sr_local_db.wallet_type_totals_unique ORDER BY total DESC\n\nSELECT TASK_NAME, SCHEDULE, CREATOR FROM information_schema.tasks\nWHERE `DATABASE` = \'sr_local_db\'\n\n-- the chart's second series — the AGGREGATE twin (its DDL is on page 4):\nSELECT type, total_amount, event_count, last_event_time\nFROM sr_local_db.wallet_type_totals_agg ORDER BY type",
    poll:15},
+  {id:"inverted-index", dbu0:true, value:{perf:4,dev:3,rti:1,ai:0}, cat:"Performance", title:"Inverted index (GIN) — text search inside the engine",
+   superset:null,
+   doc:"https://docs.starrocks.io/docs/table_design/index/inverted_index/",
+   sub:"A term→row map built at load time — MATCH predicates consult it, %LIKE% never can",
+   blurb:[
+     "A %LIKE% predicate cannot use any sorted structure — every query is a full scan of the text column. The inverted index (called GIN on this build — the DDL keyword is USING GIN, not INVERTED INDEX) is the search-engine primitive inside the OLAP engine: at load time it builds a term→row map over the column, with a tokenizer (\"parser\") deciding what a term IS. MATCH_ANY 'error timeout' is the OR of the terms, MATCH_ALL the AND — predicates that only exist because the index does.",
+     "The page's table: 2M funnel URLs (~120 chars each), seeded by ONE server-side INSERT…SELECT over dim_users' row stream. Best-of-3 timings: the LIKE scan ~110-180ms, MATCH_ANY ~11-35ms, MATCH_ALL ~6-30ms — an order of magnitude that grows with row count × text length (the same predicates over 40-char paths: 18ms vs 12ms, barely distinguishable — text length is the multiplier). And the COUNTS agree exactly: the index answers with the same rows the scan finds.",
+     "Three gotchas carry the page, all probed live: ① the index is a CREATE-time decision — the post-hoc CREATE INDEX 'succeeds' but is never served, and this build has no BUILD INDEX, so text search cannot be retrofitted onto an existing table (dim_users, at 100M rows, stays unindexed here); ② the parser IS the feature: a bare USING GIN stores parser=\"none\" and tokenizes nothing — MATCH_ANY 'error' answers 0 with NO error on rows containing 'error' (the bare twin demonstrates it live below); ③ MATCH without GIN fails loudly (the plain twin) — the index's presence is behaviorally visible, because EXPLAIN never names the index reader on this build.",
+     "Press the button: the action creates the table WITH the index in its DDL, loads 2M paths in one statement, and seeds two 100-row twins — identical data, two DDL decisions — so the failure modes render as live results, not screenshots."],
+   vs:{with:"Term→row maps maintained by the engine at load: MATCH predicates hit them, counts identical to the scan, timings an order of magnitude better as text grows.",
+       without:"Every text predicate is a full scan — or the text ships to Elasticsearch and 'find me the failing paths' becomes two systems' problem."},
+   sql:"-- THE TABLE: the index is declared IN the DDL — on this build you cannot\n-- retrofit one (the post-hoc CREATE INDEX succeeds but is never served;\n-- there is no BUILD INDEX). The keyword is GIN here, not INVERTED INDEX.\n-- THE PARSER IS THE FEATURE: a bare USING GIN stores parser=\"none\" and\n-- tokenizes nothing — MATCH_ANY 'error' would answer 0 with NO error.\nCREATE TABLE IF NOT EXISTS sr_local_db.path_log (\n  k BIGINT, path STRING, event_time DATETIME,\n  INDEX path_gin (path) USING GIN(\"parser\" = \"english\")\n) DUPLICATE KEY (k) DISTRIBUTED BY HASH(k);\n\n-- THE SEED: 2M funnel URLs in ONE statement — server-side expansion\n-- over dim_users' row stream (~9s; the index is maintained per row)\nINSERT INTO sr_local_db.path_log (k, path, event_time)\nSELECT rn, concat(\n  CASE rn % 8 WHEN 0 THEN concat('/casino/slots/', …) … END,\n  CASE WHEN rn % 17 = 0 THEN concat('?error=timeout&step=', rn % 5)\n       WHEN rn % 23 = 0 THEN concat('?error=card_declined&amount=', rn % 900)\n       WHEN rn % 31 = 0 THEN concat('?error=page_not_found&from=', rn % 40)\n       ELSE '' END,\n  '&utm_source=', …, '&session_id=se-', lpad(CAST(rn % 10000000 AS STRING), 8, '0f1e2d'))\nFROM (SELECT (row_number() OVER ()) AS rn FROM sr_local_db.dim_users\n      LIMIT 2000000) d\n\n-- THE PREDICATE FAMILY: same rows, three ways (the page runs each 3x,\n-- best-of-3 = the least-noise estimator)\nSELECT COUNT(*) FROM path_log WHERE path LIKE '%error%';               -- the scan\nSELECT COUNT(*) FROM path_log WHERE path MATCH_ANY 'error';            -- the OR\nSELECT COUNT(*) FROM path_log WHERE path MATCH_ALL 'checkout error';   -- the AND\n\n-- THE FAILURE MODES (two 100-row twins, identical data, two DDL choices):\n-- path_log_plain — no index:\nSELECT COUNT(*) FROM path_log_plain WHERE path MATCH_ANY 'error';\n-- → 'Match can only used as a pushdown predicate on column with GIN'\n--    (BE:10001) — the LOUD failure\n-- path_log_bare — bare USING GIN (parser=\"none\"):\nSELECT COUNT(*) FROM path_log_bare WHERE path MATCH_ANY 'error';  -- → 0\nSELECT COUNT(*) FROM path_log_bare WHERE path LIKE '%error%';     -- → 50\n-- the SILENT failure: the index answers, the parser never splits\n\n-- MATCH_ANY = term OR; MATCH_ALL = term AND. The english parser splits\n-- on punctuation too: '/checkout/step-1?error=card_declined' yields\n-- checkout, step, error, card, declined — tokens the predicates name.",
+   actions:[{kind:"gin-seed", label:"Seed the path log",
+             cap:"One statement, three tables:\n① path_log — 2M funnel URLs, created WITH its GIN index;\n② two 100-row twins (no index / parser=none) demonstrating the failure modes;\n③ the receipt shows scan-vs-index agreement and both failures."}]},
   {id:"stream-load", dbu0:true, value:{perf:3,dev:4,rti:5,ai:1}, fresh:"realtime", cat:"Ingestion", title:"Stream Load — HTTP ingestion, exactly-once labels",
    superset:null,
    doc:"https://docs.starrocks.io/docs/sql-reference/sql-statements/loading_unloading/STREAM_LOAD/",
@@ -461,7 +475,7 @@ const _FEATURE_DECL = [
    sub:"An aggregate index maintained by the storage engine itself",
    blurb:[
      "A materialized view is a query whose result the engine stores and maintains for you. StarRocks has two kinds, and this page shows the rarer one: the SYNCHRONOUS (rollup) MV, maintained inside the write path — every insert to the base table updates the aggregate in lockstep. There is no REFRESH statement at all: refresh IS the write, lag is zero.",
-     "mv_wallet_type_rollup aggregates SUM / COUNT / MAX per wallet type over wallet_transactions_log. It's the odd one out in this repo: every other MV here is asynchronous and needs an explicit REFRESH (which is where all the staleness-handling work went — pages 14, 16, 24). Zero lag, zero refresh machinery.",
+     "mv_wallet_type_rollup aggregates SUM / COUNT / MAX per wallet type over wallet_transactions_log. It's the odd one out in this repo: every other MV here is asynchronous and needs an explicit REFRESH (which is where all the staleness-handling work went — pages 15, 17, 25). Zero lag, zero refresh machinery.",
      "Why zero lag, zero refresh — structurally, not as a performance trick: there are no two copies to reconcile. The MV is an index INSIDE the base table, and every insert applies its aggregate delta (SUM += value, COUNT += 1, MAX = max(old, new)) in the load's own transaction — the raw row and the aggregate advance on ONE timeline, atomically. An async MV must re-run a query to discover what changed (that is what a REFRESH is); a rollup never re-discovers anything — each arriving row hands the engine its own update: O(row) work during ingest instead of O(history) work after the fact.",
      "Two gotchas, both learned the hard way: COUNT(*) is rejected at creation (use COUNT(real_column)), and a sync MV is NOT a standalone table — querying mv_wallet_type_rollup by name fails with \"Unknown table\". You query the BASE table below and the optimizer serves the aggregate from the MV; that transparency is the feature.",
      "Why the chart does not compare the AGGREGATE KEY twin live: the twin (SQL block below) is fed by its OWN Routine Load consumer, so any snapshot of the two tables catches their offset gap — while the producer runs, the most recent few seconds of rows are always mid-flight, and the drift rolls: which types differ and which side is ahead changes every few seconds (page 2's lesson: comparing two live consumers compares offsets, not data). So the chart reads ONE consumer two ways instead: the rollup-served cells vs a recompute the rollup cannot serve (SUM(amount + 0) — a different aggregate input; EXPLAIN says rollup: mv_wallet_type_rollup vs rollup: wallet_transactions_log) — ONE statement, one snapshot, identical by construction. The identical bars are the zero-lag claim, proven live."],
@@ -634,7 +648,7 @@ const _FEATURE_DECL = [
    doc:"https://docs.starrocks.io/docs/release_notes/release-4.2/",
    sub:"The lake story completed: reads four ways, and now upsert-grade writes",
    blurb:[
-     "Pages 18–19 read the lake four ways; SR 4.2 completes the story on the WRITE side: ⟦T:sr_lake_write_demo⟧ is an Iceberg table StarRocks CREATED itself (CREATE TABLE through the Lakekeeper REST catalog — no Databricks, no Spark), and 4.2's UPDATE and MERGE INTO now run against it: sub-second, copy-on-write, no sink, no orchestrator.",
+     "Pages 19–20 read the lake four ways; SR 4.2 completes the story on the WRITE side: ⟦T:sr_lake_write_demo⟧ is an Iceberg table StarRocks CREATED itself (CREATE TABLE through the Lakekeeper REST catalog — no Databricks, no Spark), and 4.2's UPDATE and MERGE INTO now run against it: sub-second, copy-on-write, no sink, no orchestrator.",
      "The catalog matrix we probed live is the lesson. INSERT works everywhere. UPDATE/MERGE need Iceberg V2 (SR refuses v3: 'UPDATE is only supported for Iceberg V2 tables') AND a commit endpoint that accepts delete files — UC's vending endpoint rejects them below v3 ('Iceberg delete files are not supported with format version < 3'), an empty intersection on that path; Lakekeeper takes them on v2, so the DML runs here. (Databricks-side verification of the UC scratch INSERT still works — reads instant through the same catalog.)",
      "The proof below is the lake's own commit log — ⟦T:$snapshots⟧, one of 4.2's new Iceberg metadata tables, queryable from SQL: 'append' snapshots for the INSERT, 'overwrite' for every UPDATE/MERGE (copy-on-write rewrites the touched files). Press the button: each click MERGEs one upsert and one new key — both the rows and the snapshot count move."],
    vs:{with:"Upsert-grade lake writes from the serving engine itself: a MERGE INTO is one statement, committed to the lake's own transaction log, readable back through the same catalog — and the commit history is a queryable table.",
@@ -691,8 +705,8 @@ const CHAPTERS = [
   {n: 2, title: "The SQL toolbox", ids: ["asof-join",
     "approximate-distincts", "grouping-sets"]},
   {n: 3, title: "The table models", ids: ["upsert-semantics",
-    "unique-key", "computed-columns", "delete-via-load",
-    "dbt-integration"]},
+    "unique-key", "inverted-index", "computed-columns",
+    "delete-via-load", "dbt-integration"]},
   {n: 4, title: "Performance & operations", ids: ["rewrite-join",
     "benchmark-catalog", "rewrite-rollup", "workload-groups"]},
   {n: 5, title: "Federation & the lake", ids: ["lake-write",
@@ -1232,7 +1246,7 @@ RENDERERS[""] = function(gen){
     "TABLE MODELS over the same topic, so their gap moves both ways by " +
     "design: wallet_transactions is PRIMARY KEY current state (RisingWave's " +
     "sink upserts into it — re-sent keys collapse, tombstones delete rows: " +
-    "pages 9 and 12; with RW down it stalls), while the Routine Load log " +
+    "pages 9 and 13; with RW down it stalls), while the Routine Load log " +
     "keeps every event.");
   stage.insertBefore(kpiNote, kpiRow);
 
@@ -1356,6 +1370,7 @@ RENDERERS[""] = function(gen){
 
 const BUSY_MESSAGES = {
   "stream-load": "POSTing the batch inside the superset container — then the same-label retry, the malformed load and the flexible partial update — a few seconds of silence is normal…",
+  "gin-seed": "Creating the table WITH its GIN index and expanding 2M paths in one INSERT…SELECT (~9s), then the 100-row twins — the bench re-times itself when this lands…",
   "file-drop": "Uploading the CSV twice — demo/ for the labeled pull, inbox/ for the pipe — then waiting for both trigger models: the broker job's lifecycle and the pipe's arrival counter…",
   "delete-via-load": "POSTing three loads (upsert, correction, tombstone)…",
   "seed-history": "Producing ~1.7k synthetic events to Redpanda…",
@@ -3215,6 +3230,56 @@ RENDERERS["file-load"] = function(gen){
     }})));
 };
 
+RENDERERS["inverted-index"] = function(gen){
+  stage.innerHTML = "";
+  blurbCard(stage, FE("inverted-index").blurb, FE("inverted-index").vs);
+  const actWrap = el("div"); stage.appendChild(actWrap);
+  const div = chartCard(stage, "The same predicate over 2M paths — best of 3 runs (ms)");
+  const tbl = el("div"); stage.appendChild(tbl);
+  const gt = el("div"); stage.appendChild(gt);
+  sqlDetails(stage, FE("inverted-index").sql);
+  const paint = (p) => {
+    tbl.innerHTML = ""; gt.innerHTML = "";
+    tableCard(tbl, "The predicate family — counts and timings (the index answers with the scan's rows)",
+      {columns: p.columns, rows: p.rows}, 6);
+    if (p.meta && p.meta.twins)
+      tableCard(gt, "The failure modes — two 100-row twins, identical data, two DDL decisions",
+        p.meta.twins, 4, r => r.mode.startsWith("bare") ? "hl-teal" : "hl-red");
+  };
+  const chart = (force = false) => {
+    get("/api/gin" + (force ? "?force=1" : "")).then(p => {
+      if (gen !== routeGen) return;
+      if (chartError(div, p)) { tbl.innerHTML = ""; gt.innerHTML = ""; return; }
+      paint(p);
+      // one hue per predicate family: the scan runs the warm-red, the
+      // index-served MATCHes run the tour's amber/teal — the color says
+      // which side does the work before the ms values land
+      mount(div, {
+        xAxis: {type: "category",
+          data: p.rows.map(r => String(r[0]).replace(/ \(the .*\)/, "")),
+          axisLabel: {color: C.muted, fontSize: 10, interval: 0}},
+        yAxis: {type: "value", name: "ms (best of 3)",
+          nameTextStyle: {color: C.muted, fontSize: 10},
+          axisLabel: {color: C.muted, fontSize: 10}},
+        series: [{type: "bar", data: p.rows.map((r, i) => ({
+          value: r[2],
+          itemStyle: {color: i === 0 ? "#e07a5f" : (i === 1 ? C.amber : C.teal)}}))}],
+      });
+    });
+  };
+  chart();
+  const iv = setInterval(() => {
+    if (!document.body.contains(div)) { clearInterval(iv); return; }
+    chart(true);
+  }, 15000);
+  paintActionRow(actWrap, FE("inverted-index").actions.map(
+    a => ({...a, after: () => {
+      // the seed loads 2M rows in one server-side statement (~9s) — these
+      // catches render the bench once the count settles
+      [2000, 7000, 12000].forEach(ms => setTimeout(() => chart(true), ms));
+    }})));
+};
+
 RENDERERS["delete-via-load"] = function(gen){
   stage.innerHTML = "";
   blurbCard(stage, FE("delete-via-load").blurb, FE("delete-via-load").vs);
@@ -4128,6 +4193,18 @@ const LINEAGE = {
       "The pipe — watching s3://sr-file-drops/inbox/": ["file_load_demo"],
       "Latest landed rows": ["file_load_demo"]},
     readNote: "The batch never flows through a connector: the object lands in the bucket and either the LOAD LABEL statement tells the engine to pull it once, or the pipe's own INSERT (visible in its CREATE) fires on arrival. The jobs card reads information_schema.loads — the engine's own ledger of the batches it ran; the pipe card reads information_schema.pipes."},
+
+  "inverted-index": { nodes: [
+      {id:"gin_seed", label:"Seed action (one INSERT…SELECT)", type:"L", sub:"2M funnel URLs expanded server-side over dim_users' row stream; the GIN index is maintained per row at load", ly:0},
+      {id:"path_log", label:"path_log", type:"T", sub:"DUPLICATE KEY + INDEX path_gin USING GIN(\"parser\"=\"english\") — the index lives INSIDE the table's DDL", ly:1},
+    ], edges: [["gin_seed","path_log"]],
+    surfaces: {
+      "The predicate family — counts and timings (the index answers with the scan's rows)":"path_log",
+      "The failure modes — two 100-row twins, identical data, two DDL decisions":"path_log"},
+    readMatch: {
+      "The predicate family — counts and timings (the index answers with the scan's rows)":["path_log"],
+      "The failure modes — two 100-row twins, identical data, two DDL decisions":["path_log"]},
+    readNote:"The GIN index is not a dataflow node — it lives INSIDE path_log (declared in its DDL, maintained at load, never named by EXPLAIN on this build). The bench card runs the same predicate three ways over the same rows; the twins card reads the two 100-row tables whose only difference is their DDL: path_log_plain (no index — MATCH fails loudly) and path_log_bare (parser=none — MATCH answers 0 silently)."},
 
   "rewrite-rollup": { nodes: [
       {id:"databricks_uc", label:"databricks_uc", type:"C", sub:"external catalog — UC's Iceberg REST endpoint (needs the VPN)", ly:0},

@@ -9,6 +9,7 @@ Run from the repo root:  .venv/bin/python -m pytest
 """
 
 import json
+import re
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from types import SimpleNamespace
@@ -1181,3 +1182,102 @@ def test_kafka_ingestion_survives_odd_columns(fake_sr):
     assert out["rows"] == [["wallet_type_totals_agg_load", "not-json",
                             "", "PAUSED", "", ""]]
     assert out.get("error") is None
+
+
+class TestGin:
+    GIN_MATCH_ERR = ("(1064, 'Match can only used as a pushdown predicate "
+                     "on column with GIN in a single query.: BE:10001')")
+
+    def _fake_query(self, queries, path_log_counts=(2000000,), twin_counts={}):
+        """canned answers keyed by shape; path_log_counts serves the main
+        table's bare COUNTs in order (the seed path: first 0 -> seeds);
+        twin_counts maps a twin table to an int (every query), an Ellipsis
+        (the plain twin: its MATCH probe fails loudly, its COUNT answers),
+        or a dict {match: n, like: n} (the bare twin's two probes)."""
+        seq = {"path_log": list(path_log_counts)}
+
+        def fake_query(sql, **k):
+            queries.append(sql)
+            if "information_schema.tables" in sql:
+                return {"columns": ["c"], "rows": [(1,)]}
+            for table, canned in twin_counts.items():
+                if f"FROM sr_local_db.{table}" in sql:
+                    if "MATCH_ANY" in sql:
+                        if canned is Ellipsis:
+                            raise Exception(self.GIN_MATCH_ERR)
+                        v = canned.get("match") if isinstance(canned, dict) \
+                            else canned
+                        return {"columns": ["c"], "rows": [(v,)]}
+                    if "LIKE '%error%'" in sql and isinstance(canned, dict):
+                        return {"columns": ["c"],
+                                "rows": [(canned.get("like"),)]}
+                    # the bare COUNT (the seed trigger) answers 0
+                    return {"columns": ["c"], "rows": [(0,)]}
+            # the predicate probes BEFORE the bare-COUNT branch: the
+            # spot-checks carry the same "COUNT(*) FROM path_log" shape
+            if "MATCH_ANY 'error'" in sql or "MATCH_ALL 'checkout error'" in sql:
+                return {"columns": ["c"],
+                        "rows": [(32198 if "MATCH_ALL" in sql else 257569,)]}
+            if "LIKE '%error%'" in sql:
+                return {"columns": ["c"], "rows": [(257569,)]}
+            if re.search(r"COUNT\(\*\) FROM sr_local_db\.path_log\b", sql):
+                lst = seq["path_log"]
+                v = lst.pop(0) if len(lst) > 1 else lst[0]
+                return {"columns": ["c"], "rows": [(v,)]}
+            return {"columns": ["c"], "rows": [(0,)]}
+        return fake_query
+
+    def test_gin_seed_creates_indexed_table_and_twins(self, monkeypatch):
+        queries = []
+        monkeypatch.setattr(server, "_query",
+                            self._fake_query(queries, path_log_counts=(0, 2000000),
+                                             twin_counts={"path_log_plain": Ellipsis,
+                                                          "path_log_bare": {
+                                                              "match": 0,
+                                                              "like": 50}}))
+        out = server._action_gin_seed({})
+        rows = {r[0]: r[1] for r in out["rows"]}
+        ddl = next(s for s in queries
+                   if "CREATE TABLE IF NOT EXISTS sr_local_db.path_log" in s)
+        # the index rides IN the DDL, parser=english — and the keyword is
+        # GIN on this build, not INVERTED INDEX (probed live)
+        assert 'INDEX path_gin (path) USING GIN("parser" = "english")' in ddl
+        seed = next(s for s in queries if "row_number() OVER ()" in s)
+        assert "FROM sr_local_db.dim_users" in seed and "LIMIT 2000000" in seed
+        twin_seed = next(s for s in queries if "UNION ALL" in s)
+        assert "path_log_plain" in twin_seed or "path_log_bare" in twin_seed
+        assert rows["rows"] == 2000000
+        assert rows["scan agrees with the index"] == "LIKE 257569 = MATCH_ANY 257569"
+        plain = rows["plain twin (no index): MATCH_ANY 'error'"]
+        assert "fails loudly" in plain
+        assert "Match can only used as a pushdown predicate" in plain
+        assert "0 while LIKE '%error%' = 50" in \
+            rows["bare twin (parser=none): MATCH_ANY 'error'"]
+
+    def test_gin_builder_runs_predicates_and_twins(self, monkeypatch):
+        queries = []
+        monkeypatch.setattr(server, "_query", self._fake_query(queries))
+        p = server._build_gin()
+        assert p.get("error") is None  # the success payload omits the key
+        assert len(p["rows"]) == 3
+        # best-of-3: each predicate query ran 3 times
+        like_runs = [q for q in queries if "LIKE '%error%'" in q
+                     and "path_log_bare" not in q]
+        assert len(like_runs) == 3
+        assert all(isinstance(r[2], (int, float)) for r in p["rows"])
+        twins = p["meta"]["twins"]
+        assert "fails loudly" in twins["rows"][0][1]
+        assert "the silent zero" in twins["rows"][1][1]
+
+    def test_gin_builder_invites_before_the_seed(self, monkeypatch):
+        queries = []
+
+        def fake_query(sql, **k):
+            queries.append(sql)
+            if "information_schema.tables" in sql:
+                return {"columns": ["c"], "rows": [(0,)]}
+            return {"columns": ["c"], "rows": []}
+        monkeypatch.setattr(server, "_query", fake_query)
+        p = server._build_gin()
+        assert "Seed the path log" in p["error"]
+        assert p["rows"] == [] and p["meta"] == {}
