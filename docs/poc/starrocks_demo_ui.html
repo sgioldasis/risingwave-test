@@ -4386,11 +4386,13 @@ const LINEAGE = {
       {id:"session_log", label:"session_log", type:"T", sub:"the raw event stream — sessionization turns it into islands at read time", ly:1},
     ], edges: [["win_seed","session_log"]],
     surfaces: {
+      "Events per session — the histogram the gaps actually yield":"session_log",
       "One user's events through every window — the LAG gap, LEAD's next event, the running session number":"session_log",
       "The session rollup — the islands, measured":"session_log"},
     readMatch: {
-      "One user's events through every window — the LAG gap, LEAD's next event, the running session number":["session_log"],
-      "The session rollup — the islands, measured":["session_log"]},
+      "Events per session — the histogram the gaps actually yield":["session_log", "s"],
+      "One user's events through every window — the LAG gap, LEAD's next event, the running session number":["session_log", "s"],
+      "The session rollup — the islands, measured":["session_log", "s"]},
     readNote:"No session table exists — sessions are a READ, not storage: the same session_log runs through the two-step CTE (gaps, then the running flip-sum) on every query. The matrix walks one user through every window; the rollup and histogram aggregate the islands the windows drew."},
 
   "json-type": { nodes: [
