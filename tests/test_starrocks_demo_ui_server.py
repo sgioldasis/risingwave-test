@@ -1452,8 +1452,7 @@ class TestWindow:
                         "2026-12-29 07:12:09", 1),
                        (21, 0, "2026-12-29 07:45:09", "/p", 13860,
                         "2026-12-29 07:45:39", 2)]
-        gap_rows = [["0-1 min", 78659], ["1-5 min", 22000],
-                    ["5-30 min", 9341], ["2 h+", 5000]]
+        gap_rows = [["0-1 min", 92000], ["2 h+", 23000]]
 
         def fake_query(sql, **k):
             queries.append(sql)
@@ -1470,7 +1469,9 @@ class TestWindow:
                 return {"columns": ["bucket", "c"],
                         "rows": [(r[0], r[1]) for r in gap_rows]}
             if "COUNT(*) FROM (SELECT user_id, session_no" in sql:
-                return {"columns": ["c"], "rows": [(10000,)]}
+                return {"columns": ["c"], "rows": [(28000,)]}
+            if "COUNT(DISTINCT user_id)" in sql:
+                return {"columns": ["c"], "rows": [(5000,)]}
             return {"columns": ["c"], "rows": []}
         monkeypatch.setattr(server, "_query", fake_query)
         p = server._build_window()
@@ -1489,7 +1490,9 @@ class TestWindow:
         # distribution read stops at w (it IS the gaps)
         assert any("SUM(CASE WHEN gap_s IS NULL OR gap_s > 1800" in q
                    for q in cte_reads)
-        assert p["meta"]["sessions"] == 10000
+        assert p["meta"]["sessions"] == 28000
+        # the chart-to-table arithmetic: pauses + users = sessions
+        assert p["meta"]["pauses"] == 23000 and p["meta"]["users"] == 5000
         # the gap distribution IS the mechanism chart: two clusters,
         # nothing in the 30min-2h valley
         assert p["meta"]["gaps"]["rows"] == gap_rows

@@ -591,7 +591,7 @@ const _FEATURE_DECL = [
    blurb:[
      "The demo USES window functions on nearly every page (the funnel's window stats, the rewrites' grain) but never taught them. This page builds the daily-analytics pattern they exist for: sessionization — turning a raw event stream into sessions. The rule: a session ends after 30 minutes of inactivity. The mechanics: LAG pulls the previous event's time, TIMESTAMPDIFF makes the gap a number, and a running SUM of the gap-flip flag assigns every event to its session — gaps-and-islands in three windows.",
      "The probe's sharpest finding shapes the whole page: StarRocks REJECTS nesting analytic expressions — putting LAG inside the SUM(…) OVER errors with 'Nesting of analytic expressions is not allowed' (probed live, the error is on the page). The fix is the canonical two-step: a CTE computes the gaps, the next level assigns sessions. The pattern isn't a workaround — it's how sessionization is written everywhere, and the engine enforces it.",
-     "The bench: 120k clickstream events (5,000 users × 24, bursts of 20-59s gaps and ~4h pauses) seeded in one server-side INSERT…SELECT. The chart below is the mechanism, not an outcome: the gap between consecutive events clusters in TWO places — ~110k seconds-long bursts and 5,000 multi-hour pauses — with NOTHING in the 30-min-2h valley, which is exactly why the 30-minute threshold can't misfire. 10,000 sessions come out the other side. The rollup shows per-session events, start, and duration; the matrix walks ONE user's events through every window — LAG's gap, LEAD's next event, ROW_NUMBER, and the running session number flipping at the pause.",
+     "The bench: 120k clickstream events (5,000 users × 24, bursts of 20-59s gaps and ~4h pauses) seeded in one server-side INSERT…SELECT. The chart below is the mechanism, not an outcome: the gap between consecutive events clusters in TWO places — 92,000 bursts of 20-59s and 23,000 pauses of ~4h — with NOTHING between them (the 1-5min, 5-30min and 30min-2h buckets are all ZERO), which is why the 30-minute threshold can't misfire. 28,000 sessions come out the other side. The rollup shows per-session events, start, and duration; the matrix walks ONE user's events through every window — LAG's gap, LEAD's next event, ROW_NUMBER, and the running session number flipping at the pause.",
      "Press the button: the action seeds the log (~1s), then the bench re-runs the matrix, the rollup and the histogram."],
    vs:{with:"Gaps-and-islands in one SQL pattern — LAG, TIMESTAMPDIFF, a running SUM of the flip: no client-side stitching, no sessionizer service.",
        without:"Pulling raw events into the app and stitching sessions in code — or a sessionizer service to maintain."},
@@ -3352,6 +3352,15 @@ RENDERERS["window-functions"] = function(gen){
           value: r[1],
           itemStyle: {color: over(r) ? C.amber : C.teal}}))}],
       });
+      // the chart-to-table arithmetic, spelled out: every amber gap is a
+      // pause, every pause starts exactly one session, and each user's
+      // FIRST session needs no pause — so pauses + users = sessions
+      const pauses = (p.meta && p.meta.pauses) || 0;
+      const users = (p.meta && p.meta.users) || 0;
+      const sessions = (p.meta && p.meta.sessions) || 0;
+      div.appendChild(el("div", "sql",
+        `${pauses} pauses + ${users} users = ${sessions} sessions — ` +
+        "every amber gap starts exactly one (user 0's two pauses → three sessions)"));
     });
   };
   chart();

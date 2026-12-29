@@ -1619,15 +1619,20 @@ WIN_DDL = (
 # every ~5th event boundary -> sessions of varying length per user
 WIN_SEED_SQL = (
     "INSERT INTO sr_local_db.session_log (k, user_id, path, event_time) "
-    "SELECT rn, rn % 5000, "
+    "WITH g AS ("
+    "SELECT rn, rn % 5000 AS user_id, "
     "concat('/casino/slots/', CASE rn % 4 WHEN 0 THEN 'bonus-spin' "
-    "WHEN 1 THEN 'mega-reel' WHEN 2 THEN 'spin' ELSE 'live-roulette' END), "
-    "date_add('2026-12-29 05:00:00', INTERVAL ((rn - 1) DIV 5000) * 30 "
-    "+ CASE WHEN (((rn % 5000) * 31 + ((rn - 1) DIV 5000) * 17) % 5 = 0 "
-    "AND ((rn - 1) DIV 5000) > 0) THEN 14400 + (rn * 3) % 900 ELSE 0 END "
-    "+ (rn * 7) % 40 SECOND) "
+    "WHEN 1 THEN 'mega-reel' WHEN 2 THEN 'spin' ELSE 'live-roulette' END) "
+    "AS path, ((rn - 1) DIV 5000) AS idx, "
+    "CASE WHEN ((rn - 1) DIV 5000) = 0 THEN 0 "
+    "WHEN (((rn % 5000) * 31 + ((rn - 1) DIV 5000) * 17) % 5 = 0) "
+    "THEN 14400 + (rn * 3) % 900 ELSE 20 + (rn * 7) % 40 END AS gap_s "
     "FROM (SELECT (row_number() OVER ()) AS rn FROM sr_local_db.dim_users "
-    "LIMIT 120000) d"
+    "LIMIT 120000) d) "
+    "SELECT rn, user_id, path, "
+    "date_add('2026-12-29 05:00:00', INTERVAL SUM(gap_s) OVER "
+    "(PARTITION BY user_id ORDER BY idx) SECOND) "
+    "FROM g"
 )
 # the two-step sessionization, verbatim — the nesting prohibition makes
 # the CTE mandatory (gotcha #1), so the page's SQL IS the pattern
@@ -1733,6 +1738,9 @@ def _build_window():
     totals = _query(_WIN_W + _WIN_S +
         " SELECT COUNT(*) FROM (SELECT user_id, session_no FROM s "
         "GROUP BY user_id, session_no) t")["rows"][0][0]
+    users = _query("SELECT COUNT(DISTINCT user_id) "
+                   "FROM sr_local_db.session_log")["rows"][0][0]
+    pauses = sum(r[1] for r in gap_rows if r[0] in ("30 min-2 h", "2 h+"))
     return {"columns": ["ev_no", "user", "event_time", "path",
                         "gap_s (LAG)", "next event (LEAD)", "session_no"],
             "rows": [list(r) for r in matrix["rows"]],
@@ -1745,7 +1753,9 @@ def _build_window():
                                             "duration (s)"],
                                 "rows": [list(r) for r in rollup["rows"]]},
                      "gaps": {"columns": ["gap bucket", "events"],
-                              "rows": gap_rows}}}
+                              "rows": gap_rows},
+                     "users": users,
+                     "pauses": pauses}}
 
 
 def _action_stream_load(_body):
