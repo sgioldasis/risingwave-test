@@ -1944,3 +1944,51 @@ boot recreates the database without touching volume-preserving starts.
   aggregate — served by the sync MV") left with the old chart. A twin
   kept for its merge-rules lesson does not need a live chart; a drift
   kept for honesty does not belong on the page whose claim it contradicts.
+- The file-drops round (2026-12-29) gave the demo its third ingestion
+  leg — batch files from object storage, the leg every real producer
+  eventually needs (nightly exports, partner drops, backfills). One
+  click runs BOTH trigger models StarRocks offers: the PULL (a labeled
+  Broker Load the engine executes — job lifecycle in
+  information_schema.loads, exactly-once per label) and the WATCH (a
+  Pipe polling s3 inbox/ every 5s, loading each NEW file with per-file
+  exactly-once tracking). The page's hard-won grammar, all probed
+  live: FILES() takes EVERY parameter as "key"="value" pairs including
+  the path itself; LOAD LABEL on 4.2.1 rejects FORMAT AS CSV and SKIP
+  HEADER (CSV is the default and files must be headerless — a header
+  row lands as data); INTO TABLE takes the UNQUALIFIED name; CREATE
+  PIPE validates the path AT CREATION (the pattern must match ≥1
+  existing file, so the first upload happens before the pipe exists).
+  The pipeline's sharpest edge: the pipe dedups by file PATH — a
+  re-uploaded same-name file is skipped even with new content, even
+  after the table was truncated (its ledger already counts that key);
+  the demo action dodges it with epoch-suffixed names, and the page
+  teaches the rule ("new data needs a new file name"). A labeled load
+  registration was once silently lost under load (the job never
+  appeared in the ledger; resubmitting was NOT rejected) — the action
+  now resubmits once on silence, safe because the label contract makes
+  identical resubmissions idempotent ("Label Already Exists").
+  The two-times design came from the user's "loaded_at is behind"
+  catch: the column held the CSV's own stamp while the user expected
+  the landing time. The honest fix is BOTH columns — event_time (what
+  the file SAYS happened) and loaded_at (the engine's landing stamp,
+  filled by DEFAULT now() for any column the load doesn't map on the
+  pull path, by the pipe's SELECT *, now() on the watch path; a
+  broker-load column transform was probed and is rejected on this
+  build). A stale file now SHOWS its latency instead of hiding it.
+  Two more user catches fixed the read paths: "latest landed rows"
+  sorted by event_time so a just-landed file with old stamps sat past
+  the LIMIT (the card promises the LANDING order — sort by loaded_at),
+  and the jobs panel filtered to the pull labels so a manual upload's
+  pipe arrival was invisible (the ledger holds BOTH models' rows —
+  BROKER labels and pipe-file_drops_pipe-task-* INSERTs — now
+  interleaved newest-first and labeled pull ·/arrival ·). The
+  malformed-data story was probed live rather than assumed: an
+  unparseable VALUE in a NULLABLE column lands as NULL (the row
+  survives; filtered_rows stays 0; max_filter_ratio never engages);
+  rows are FILTERED only when a NOT NULL column receives NULL — then
+  max_filter_ratio 0 fails the whole load, and a tolerance lets the
+  good rows land with the rejects kept in _statistics_.rejected_records
+  (the Stream Load page's ledger); an EMPTY CSV field is an empty
+  string, not NULL. Lazy-table honesty held throughout: the contract
+  chart answers its own absence with an invite, never the global
+  classifier (which would blame RW for a StarRocks-only page).

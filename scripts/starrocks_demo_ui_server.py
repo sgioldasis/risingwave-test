@@ -907,6 +907,247 @@ DELETE_LOAD_DDL = (
     "tx_id VARCHAR(64) NOT NULL, note VARCHAR(64), amount DECIMAL(38,9)) "
     "PRIMARY KEY (tx_id) DISTRIBUTED BY HASH(tx_id)"
 )
+FILES_LOAD_DDL = (
+    "CREATE TABLE IF NOT EXISTS sr_local_db.file_load_demo ("
+    "label VARCHAR(64), item_id VARCHAR(32), qty INT, "
+    "price DECIMAL(38, 9), event_time DATETIME, "
+    "loaded_at DATETIME DEFAULT now()) "
+    "DUPLICATE KEY (label) DISTRIBUTED BY HASH(label)"
+)
+
+# The file-drop demo's object storage: the stack's own MinIO. The SERVER
+# reaches it via the host-published port (9301); the SQL statements SR
+# executes name the docker-internal endpoint (minio-0:9301) — both are in
+# the compose network. Credentials are the sandbox's root pair.
+_MINIO_ENDPOINT = os.environ.get("MINIO_ENDPOINT", "http://localhost:9301")
+_MINIO_ACCESS_KEY = os.environ.get("MINIO_ACCESS_KEY", "hummockadmin")
+_MINIO_SECRET_KEY = os.environ.get("MINIO_SECRET_KEY", "hummockadmin")
+_MINIO_BUCKET = os.environ.get("MINIO_BUCKET", "sr-file-drops")
+# The endpoint SR itself connects to (inside the docker network) — what the
+# generated SQL must say, regardless of where the server runs.
+_MINIO_SR_ENDPOINT = "http://minio-0:9301"
+
+
+def _s3_client():
+    import boto3  # a declared dependency (pyproject) — lazily imported:
+    #                none of the other demo-UI builders touch object storage
+    return boto3.client(
+        "s3", endpoint_url=_MINIO_ENDPOINT,
+        aws_access_key_id=_MINIO_ACCESS_KEY,
+        aws_secret_access_key=_MINIO_SECRET_KEY, region_name="us-east-1")
+
+
+def _ensure_bucket(s3=None):
+    s3 = s3 or _s3_client()
+    from botocore.exceptions import ClientError
+    try:
+        s3.head_bucket(Bucket=_MINIO_BUCKET)
+    except ClientError:
+        try:
+            s3.create_bucket(Bucket=_MINIO_BUCKET)
+        except ClientError as exc:
+            # a concurrent create or an ownership race is fine — anything
+            # else is a real storage problem the page should surface
+            if "BucketAlready" not in str(exc):
+                raise
+
+
+def _broker_load_sql(label, key):
+    """The working LOAD LABEL form on this build (4.2.1, probed live
+    2026-12-29): INTO TABLE takes the UNQUALIFIED name (the label's db
+    prefix sets the database), and BOTH `FORMAT AS CSV` and
+    `SKIP HEADER n` are REJECTED — CSV is the default and the file is
+    deliberately headerless, because a header row would land as data.
+    The S3 credentials ride in the statement, scoped to this load."""
+    return (
+        f"LOAD LABEL sr_local_db.{label}\n"
+        f'(DATA INFILE("s3://{_MINIO_BUCKET}/{key}")\n'
+        f"INTO TABLE file_load_demo\n"
+        f'COLUMNS TERMINATED BY ","\n'
+        f"(label, item_id, qty, price, event_time))\n"
+        f"WITH BROKER (\n"
+        f'  "aws.s3.access_key" = "{_MINIO_ACCESS_KEY}",\n'
+        f'  "aws.s3.secret_key" = "{_MINIO_SECRET_KEY}",\n'
+        f'  "aws.s3.endpoint" = "{_MINIO_SR_ENDPOINT}",\n'
+        f'  "aws.s3.enable_path_style_access" = "true",\n'
+        f'  "aws.s3.region" = "us-east-1"\n'
+        f")")
+
+
+def _pipe_files_loaded():
+    p = _query("SELECT LOAD_STATUS FROM information_schema.pipes "
+               "WHERE PIPE_NAME = 'file_drops_pipe'")
+    if not p["rows"]:
+        return None
+    try:
+        return json.loads(p["rows"][0][0]).get("loadedFiles")
+    except Exception:
+        return None
+
+
+def _ensure_pipe():
+    """The arrival-trigger watcher over inbox/. Created lazily, and only
+    AFTER the first inbox upload: CREATE PIPE validates the path AT
+    CREATION — the pattern must match at least one existing file
+    (probed live 2026-12-29: an empty path fails the CREATE outright)."""
+    p = _query("SELECT PIPE_NAME FROM information_schema.pipes "
+               "WHERE PIPE_NAME = 'file_drops_pipe'")
+    if p["rows"]:
+        return
+    _query(
+        "CREATE PIPE sr_local_db.file_drops_pipe\n"
+        'PROPERTIES ("AUTO_INGEST" = "TRUE", "POLL_INTERVAL" = "5")\n'
+        "AS INSERT INTO sr_local_db.file_load_demo\n"
+        "SELECT *, now() FROM FILES(\n"
+        f'  "path" = "s3://{_MINIO_BUCKET}/inbox/*.csv",\n'
+        '  "format" = "csv",\n'
+        '  "csv.column_separator" = ",",\n'
+        f'  "aws.s3.access_key" = "{_MINIO_ACCESS_KEY}",\n'
+        f'  "aws.s3.secret_key" = "{_MINIO_SECRET_KEY}",\n'
+        f'  "aws.s3.endpoint" = "{_MINIO_SR_ENDPOINT}",\n'
+        '  "aws.s3.enable_path_style_access" = "true",\n'
+        '  "aws.s3.region" = "us-east-1")')
+
+
+def _action_file_drop(_body):
+    """One click = both trigger models on the same batch size: the PULL
+    (a labeled Broker Load the click submits — PENDING → LOADING →
+    FINISHED) and the WATCH (the file also lands in inbox/, where the
+    pipe polls every 5s and loads each new file on arrival, no
+    submission at all). The inbox copy's rows carry a -pipe label suffix
+    so the two triggers are distinguishable per row."""
+    _query(FILES_LOAD_DDL)
+    s3 = _s3_client()
+    _ensure_bucket(s3)
+    label = _next_label("sr_demo_ui_files")
+    n_items = random.randint(8, 12)
+    # UTC — the demo's convention (the producers emit UTC ISO stamps); a
+    # host-local now() read ~2h ahead of every other page's times
+    now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+    lines = [f"{label},SKU-{i:03d},{random.randint(1, 15)},"
+             f"{round(random.uniform(0.5, 300), 2)},{now}"
+             for i in range(1, n_items + 1)]
+    body = ("\n".join(lines) + "\n").encode()
+    t0 = time.time()
+    # the pipe's inbox copy: same rows, -pipe label suffix
+    pipe_lines = [f"{label}-pipe,{l.split(',', 1)[1]}" for l in lines]
+    pipe_body = ("\n".join(pipe_lines) + "\n").encode()
+    pipe_key = f"inbox/{label}.csv"
+    baseline = _pipe_files_loaded()
+    s3.put_object(Bucket=_MINIO_BUCKET, Key=f"demo/{label}.csv", Body=body)
+    s3.put_object(Bucket=_MINIO_BUCKET, Key=pipe_key, Body=pipe_body)
+    _ensure_pipe()
+    # the PULL: submit the labeled load, poll its lifecycle. A submission's
+    # registration can be silently lost under load (seen live 2026-12-29:
+    # the ledger never showed the label, and re-submitting it was NOT
+    # rejected) — the label contract makes the identical retry safe: the
+    # FE rejects a duplicate with "Label Already Exists", so retrying can
+    # never double-load. Same bounded-retry shape as the shared loader.
+    state, progress, sink, filtered = "PENDING", "", None, None
+    pull_sql = _broker_load_sql(label, f"demo/{label}.csv")
+    for attempt in range(2):
+        try:
+            _query(pull_sql)
+        except Exception as exc:
+            # a duplicate label means the job IS registered — just slow;
+            # anything else on the second attempt is a real failure
+            if attempt > 0 and "already exists" not in str(exc).lower():
+                raise
+        for _ in range(8):
+            time.sleep(1)
+            p = _query("SELECT STATE, PROGRESS, SINK_ROWS, FILTERED_ROWS "
+                       "FROM information_schema.loads "
+                       f"WHERE LABEL = '{label}'")
+            if p["rows"]:
+                state, progress, sink, filtered = p["rows"][0]
+                if state in ("FINISHED", "CANCELLED", "FAILED"):
+                    break
+        if state in ("FINISHED", "CANCELLED", "FAILED") or sink is not None:
+            break
+    # the WATCH: wait for the pipe's loadedFiles counter to move past the
+    # baseline — the arrival trigger, no submission involved
+    arrival = "pending (the pipe polls every 5s)"
+    pipe_files = baseline
+    for _ in range(12):
+        time.sleep(1)
+        pipe_files = _pipe_files_loaded()
+        if pipe_files is not None and (baseline is None
+                                       or pipe_files > baseline):
+            arrival = "landed"
+            break
+    # the receipt's "rows landed" is THIS batch's SINK_ROWS — the table
+    # accumulates every click's batch (DUPLICATE KEY appends), so also
+    # report the table total or the number reads as the table's count
+    total = None
+    c = _query("SELECT COUNT(*) FROM sr_local_db.file_load_demo")
+    if c["rows"]:
+        total = c["rows"][0][0]
+    return {"columns": ["field", "value"],
+            "rows": [["file (pulled)", f"s3://{_MINIO_BUCKET}/demo/{label}.csv"],
+                     ["file (watched)", f"s3://{_MINIO_BUCKET}/{pipe_key}"],
+                     ["file bytes (each)", len(body)],
+                     ["label", label],
+                     ["rows in file", n_items],
+                     ["job state (pull)", state],
+                     ["progress", progress or "—"],
+                     ["rows landed (this batch, pulled)", sink if sink is not None else "—"],
+                     ["rows filtered (this batch)", filtered if filtered is not None else "—"],
+                     ["pipe files loaded (total)", pipe_files if pipe_files is not None else "—"],
+                     ["pipe arrival this click", arrival],
+                     ["table now holds", total if total is not None else "—"],
+                     ["submit + poll", f"{round(time.time() - t0, 1)} s"]],
+            "meta": {"label": label}}
+
+
+def _build_file_load():
+    """The batch-load jobs the engine tracked for this demo table, plus
+    the landed rows. information_schema.loads is the lifecycle ledger:
+    STATE, PROGRESS, SINK_ROWS/FILTERED_ROWS and the per-time
+    CREATE/START/COMMIT/FINISH columns — the batch cousin of the Kafka
+    page's Routine Load health panel. The pipe's ledger
+    (information_schema.pipes) rides along as the arrival trigger's
+    counter: loadedFiles moves without any submission."""
+    # BOTH trigger models' ledger rows: the labeled pulls AND the pipe's
+    # own arrival inserts (labels like pipe-file_drops_pipe-task-*) —
+    # a user's manual upload never appears in the pull filter alone
+    # (user catch: savas_file_c loaded by the pipe was invisible here)
+    jobs = _query(
+        "SELECT LABEL, STATE, PROGRESS, SINK_ROWS, FILTERED_ROWS, "
+        "CREATE_TIME FROM information_schema.loads "
+        "WHERE LABEL LIKE 'sr_demo_ui_files%' "
+        "OR (DB_NAME = 'sr_local_db' AND TABLE_NAME = 'file_load_demo') "
+        "ORDER BY CREATE_TIME DESC LIMIT 8")
+    pipe = _query(
+        "SELECT STATE, LOAD_STATUS FROM information_schema.pipes "
+        "WHERE PIPE_NAME = 'file_drops_pipe'")
+    pipe_meta = None
+    if pipe["rows"]:
+        state, status = pipe["rows"][0]
+        try:
+            st = json.loads(status)
+            pipe_meta = {"state": state,
+                         "loaded_files": st.get("loadedFiles"),
+                         "loaded_bytes": st.get("loadedBytes"),
+                         "last_loaded_time": st.get("lastLoadedTime")}
+        except Exception:
+            pipe_meta = {"state": state}
+    landed = _demo_table_rows(
+        "file_load_demo",
+        "SELECT label, item_id, qty, price, event_time, loaded_at "
+        "FROM sr_local_db.file_load_demo "
+        # "latest landed" = the LANDING order, not the file's event time —
+        # a stale-stamped file loaded now must top the list (user catch:
+        # 07:36 pipe rows invisible under an event_time sort)
+        "ORDER BY loaded_at DESC, item_id LIMIT 10",
+        "The file_load_demo table appears once you press 'Drop a file "
+        "and load it' above.")
+    return {"columns": jobs["columns"], "rows": jobs["rows"],
+            "meta": {"landed": {"columns": landed["columns"],
+                                "rows": landed["rows"],
+                                "error": landed.get("error")},
+                     "pipe": pipe_meta,
+                     "bucket": f"s3://{_MINIO_BUCKET}",
+                     "endpoint": _MINIO_SR_ENDPOINT}}
 
 
 def _action_stream_load(_body):
@@ -1667,6 +1908,7 @@ ACTIONS = {
     "bench-query": _action_bench_query,
     "lake-merge": _action_lake_merge,
     "uc-append": _action_uc_append,
+    "file-drop": _action_file_drop,
 }
 
 # ------------------------------------------------------------- live stream
@@ -2052,6 +2294,7 @@ ENDPOINTS = {
     "demo/stream-load-rows": (10, _build_stream_load_rows),
     "demo/load-rejections": (10, _build_load_rejections),
     "demo/load-contract": (5, _build_load_contract),
+    "file-load/jobs": (8, _build_file_load),
     "demo/duckdb-bridge": (5, _build_duckdb_bridge),
     "demo/kafka-ingestion": (10, _build_kafka_ingestion),
     "demo/delete-rows": (10, _build_delete_rows),

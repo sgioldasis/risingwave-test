@@ -422,7 +422,7 @@ const _FEATURE_DECL = [
      "The 1-minute SUBMIT TASK INSERTs the per-type SUM from wallet_transactions_direct_kafka; the insert is idempotent because the key upserts. Its twin, wallet_type_totals_agg (AGGREGATE KEY), maintains the same numbers at ingest instead.",
      "The two bars below always agree — they differ in WHEN the work happens, not WHAT the result is."],
    vs:{with:"Declarative scheduled upsert-refresh (SUBMIT TASK) — idempotent by key, no external orchestrator.", without:"Your own scheduler plus MERGE/upsert plumbing to keep the summary current."},
-   sql:"-- THE TABLE MODEL: UNIQUE KEY — re-inserting a key REPLACES the whole\n-- row (no partial-column updates, no delete-via-load: the simple model)\nCREATE TABLE sr_local_db.wallet_type_totals_unique (\n  type VARCHAR(32) NOT NULL, total DECIMAL(38,9), updated_at DATETIME\n) UNIQUE KEY (type) DISTRIBUTED BY HASH(type);\n\n-- THE SCHEDULE: the ENGINE runs the refresh — no external orchestrator.\n-- Wrapped in SUBMIT TASK wallet_type_totals_unique_refresh\n-- SCHEDULE EVERY (INTERVAL 1 MINUTE). Idempotent by key: each tick\n-- re-upserts whole rows. Its twin wallet_type_totals_agg (AGGREGATE KEY)\n-- merges at ingest instead — same result, opposite timing\nINSERT INTO wallet_type_totals_unique\nSELECT type, SUM(amount) total, now()\nFROM wallet_transactions_direct_kafka GROUP BY type\n\n-- THE READS: the page's table and the task registry, verbatim:\nSELECT type, total, updated_at\nFROM sr_local_db.wallet_type_totals_unique ORDER BY total DESC\n\nSELECT TASK_NAME, SCHEDULE, CREATOR FROM information_schema.tasks\nWHERE `DATABASE` = \'sr_local_db\'\n\n-- the chart's second series — the AGGREGATE twin (its DDL is on page 6):\nSELECT type, total_amount, event_count, last_event_time\nFROM sr_local_db.wallet_type_totals_agg ORDER BY type",
+   sql:"-- THE TABLE MODEL: UNIQUE KEY — re-inserting a key REPLACES the whole\n-- row (no partial-column updates, no delete-via-load: the simple model)\nCREATE TABLE sr_local_db.wallet_type_totals_unique (\n  type VARCHAR(32) NOT NULL, total DECIMAL(38,9), updated_at DATETIME\n) UNIQUE KEY (type) DISTRIBUTED BY HASH(type);\n\n-- THE SCHEDULE: the ENGINE runs the refresh — no external orchestrator.\n-- Wrapped in SUBMIT TASK wallet_type_totals_unique_refresh\n-- SCHEDULE EVERY (INTERVAL 1 MINUTE). Idempotent by key: each tick\n-- re-upserts whole rows. Its twin wallet_type_totals_agg (AGGREGATE KEY)\n-- merges at ingest instead — same result, opposite timing\nINSERT INTO wallet_type_totals_unique\nSELECT type, SUM(amount) total, now()\nFROM wallet_transactions_direct_kafka GROUP BY type\n\n-- THE READS: the page's table and the task registry, verbatim:\nSELECT type, total, updated_at\nFROM sr_local_db.wallet_type_totals_unique ORDER BY total DESC\n\nSELECT TASK_NAME, SCHEDULE, CREATOR FROM information_schema.tasks\nWHERE `DATABASE` = \'sr_local_db\'\n\n-- the chart's second series — the AGGREGATE twin (its DDL is on page 4):\nSELECT type, total_amount, event_count, last_event_time\nFROM sr_local_db.wallet_type_totals_agg ORDER BY type",
    poll:15},
   {id:"stream-load", dbu0:true, value:{perf:3,dev:4,rti:5,ai:1}, fresh:"realtime", cat:"Ingestion", title:"Stream Load — HTTP ingestion, exactly-once labels",
    superset:null,
@@ -461,13 +461,28 @@ const _FEATURE_DECL = [
    sub:"An aggregate index maintained by the storage engine itself",
    blurb:[
      "A materialized view is a query whose result the engine stores and maintains for you. StarRocks has two kinds, and this page shows the rarer one: the SYNCHRONOUS (rollup) MV, maintained inside the write path — every insert to the base table updates the aggregate in lockstep. There is no REFRESH statement at all: refresh IS the write, lag is zero.",
-     "mv_wallet_type_rollup aggregates SUM / COUNT / MAX per wallet type over wallet_transactions_log. It's the odd one out in this repo: every other MV here is asynchronous and needs an explicit REFRESH (which is where all the staleness-handling work went — pages 6, 7, 10). Zero lag, zero refresh machinery.",
+     "mv_wallet_type_rollup aggregates SUM / COUNT / MAX per wallet type over wallet_transactions_log. It's the odd one out in this repo: every other MV here is asynchronous and needs an explicit REFRESH (which is where all the staleness-handling work went — pages 14, 16, 24). Zero lag, zero refresh machinery.",
      "Why zero lag, zero refresh — structurally, not as a performance trick: there are no two copies to reconcile. The MV is an index INSIDE the base table, and every insert applies its aggregate delta (SUM += value, COUNT += 1, MAX = max(old, new)) in the load's own transaction — the raw row and the aggregate advance on ONE timeline, atomically. An async MV must re-run a query to discover what changed (that is what a REFRESH is); a rollup never re-discovers anything — each arriving row hands the engine its own update: O(row) work during ingest instead of O(history) work after the fact.",
      "Two gotchas, both learned the hard way: COUNT(*) is rejected at creation (use COUNT(real_column)), and a sync MV is NOT a standalone table — querying mv_wallet_type_rollup by name fails with \"Unknown table\". You query the BASE table below and the optimizer serves the aggregate from the MV; that transparency is the feature.",
      "Why the chart does not compare the AGGREGATE KEY twin live: the twin (SQL block below) is fed by its OWN Routine Load consumer, so any snapshot of the two tables catches their offset gap — while the producer runs, the most recent few seconds of rows are always mid-flight, and the drift rolls: which types differ and which side is ahead changes every few seconds (page 2's lesson: comparing two live consumers compares offsets, not data). So the chart reads ONE consumer two ways instead: the rollup-served cells vs a recompute the rollup cannot serve (SUM(amount + 0) — a different aggregate input; EXPLAIN says rollup: mv_wallet_type_rollup vs rollup: wallet_transactions_log) — ONE statement, one snapshot, identical by construction. The identical bars are the zero-lag claim, proven live."],
    vs:{with:"Zero-lag aggregate maintained by the engine itself — no REFRESH jobs, no staleness window, queries hit an index.", without:"Aggregate the full log at query time (cost grows with the log) or maintain a summary table with your own triggers/jobs."},
    sql:"-- THE TABLES: one base table, two aggregates over the SAME column — built\n-- by different mechanisms, compared live by the chart. The base is the\n-- DUPLICATE KEY log from page 2; the chart's TEAL bars read its twin\n-- wallet_type_totals_agg, an AGGREGATE KEY table whose column annotations\n-- ARE the merge rules: each event arrives -> total_amount SUM adds the\n-- amount, event_count SUM adds 1, last_event_time REPLACE keeps the\n-- newest — maintained by INGESTION (a Routine Load, the page 1 pattern),\n-- not by a query\nCREATE TABLE sr_local_db.wallet_type_totals_agg (\n  type VARCHAR(16),\n  total_amount DECIMAL(38,9) SUM,\n  event_count BIGINT SUM,\n  last_event_time DATETIME REPLACE\n) AGGREGATE KEY (type) DISTRIBUTED BY HASH (type);\n\n-- THE MECHANISM: a SYNCHRONOUS (rollup) MV over that base — every write\n-- updates this aggregate in lockstep; refresh IS the write; NO REFRESH\n-- statement exists. Gotcha: COUNT(*) is rejected here — COUNT(real_column)\n-- works\nCREATE MATERIALIZED VIEW mv_wallet_type_rollup AS\nSELECT type, SUM(amount) AS total_amount, COUNT(transaction_id) AS event_count,\n       MAX(event_time) AS last_event_time\nFROM sr_local_db.wallet_transactions_log GROUP BY type\n\n-- THE READS: the chart's two sides — ONE statement, one snapshot.\n-- The AMBER side groups by the bare column — the optimizer serves it\n-- from the rollup (EXPLAIN: rollup: mv_wallet_type_rollup, and the\n-- scan output IS the pre-aggregated column sum(mv_sum_amount)). A sync\n-- MV is NOT a standalone table: querying mv_wallet_type_rollup by name\n-- fails with \"Unknown table\" — that transparency is the feature. The\n-- TEAL side sums the expression amount + 0 — a different aggregate\n-- input the rollup cannot serve (EXPLAIN: rollup:\n-- wallet_transactions_log): a true recompute of the same measure, from\n-- the same rows, in the same snapshot.\nSELECT COALESCE(m.type, r.type) AS type,\n  m.total AS mv_total, r.total AS raw_total,\n  m.cnt AS event_count, m.last AS last_event_time\nFROM (SELECT type, SUM(amount) AS total, COUNT(transaction_id) AS cnt,\n        MAX(event_time) AS last\n      FROM sr_local_db.wallet_transactions_log GROUP BY type) m\n        -- ^ the AGGREGATE side (rollup-served cells)\nFULL OUTER JOIN (SELECT type, SUM(amount + 0) AS total  -- +0 → raw scan\n      FROM sr_local_db.wallet_transactions_log GROUP BY type) r\n        -- ^ the RECOMPUTE side (raw)\nON m.type = r.type\nORDER BY type\n\n-- THE AGGREGATE KEY TWIN — the page's second ingest-maintained\n-- mechanism, kept for its merge-rules lesson (the column annotations\n-- ARE the merge rules). It is NOT charted live: it is fed by its own\n-- Routine Load consumer, so a snapshot comparison against the rollup\n-- catches their offset gap — a rolling few-seconds drift (page 2's\n-- lesson: comparing two live consumers compares offsets, not data).\n-- Identical by construction needs one consumer — the construction\n-- above reads one.\nSELECT type, total_amount, event_count, last_event_time\nFROM sr_local_db.wallet_type_totals_agg ORDER BY type",
    poll:10},
+  {id:"file-load", dbu0:true, value:{perf:2,dev:3,rti:2,ai:0}, fresh:"realtime", cat:"Ingestion", title:"File drops — batch ingestion from object storage",
+   superset:null,
+   doc:"https://docs.starrocks.io/docs/loading/loading_concepts/broker_load/",
+   sub:"No connector, no push: a file lands in MinIO, the engine pulls the batch",
+   blurb:[
+     "Not every producer is a stream. A nightly export, a partner drop, a backfill: the file lands in object storage and StarRocks pulls the batch itself — Broker Load tracks it as a labeled job the engine owns (PENDING → LOADING → FINISHED in information_schema.loads, the batch cousin of Routine Load's exactly-once labels), and the FILES() table function is the one-statement variant: SELECT * FROM FILES(\"path\" = \"s3://…\") reads the object and infers the schema, INSERT … SELECT loads it — no staging, no external tool.",
+     "Both forms take the S3 credentials IN THE STATEMENT (aws.s3.* properties) — scoped to the load, not a stored catalog. And both are version-honest here: this build (4.2.1) rejects FORMAT AS CSV and SKIP HEADER inside LOAD LABEL (probed live) — the CSV is HEADERLESS by design; the FILES() route does have csv.skip_header. A filtered load surfaces its reason via the tracking SQL information_schema.load_tracking_logs points at.",
+     "And the page runs BOTH trigger models on one click: the PULL — a labeled job your click submits — and the WATCH — the file also lands in inbox/, where a PIPE polls every 5s and loads each new file on arrival, no submission at all (its per-file bookkeeping lives in information_schema.pipes). Rows the pipe lands carry a -pipe label suffix, so the two triggers are distinguishable per row. Pipe gotchas probed live: CREATE PIPE validates the path AT CREATION — the pattern must match at least one existing file, so the first upload happens before the pipe is created — and the pipe dedups by file PATH: a re-uploaded same-name file is skipped even with new content (its exactly-once-per-file guarantee), so new data needs a new file name.",
+     "What if the file is malformed? Probed live: an unparseable VALUE (qty='N/A', price='oops') in a NULLABLE column lands as NULL — the row survives, filtered_rows stays 0, max_filter_ratio never engages. The row is only FILTERED when a NOT NULL column receives NULL (a \\N field, or a NULL-producing cast) — then max_filter_ratio decides: 0 fails the whole load, a tolerance lets the good rows land and, with log_rejected_record_num=-1, the kept-rejected rows join _statistics_.rejected_records — the SAME ledger the Stream Load page reads. And an EMPTY CSV field is an empty string, not NULL: ',SKU-1' satisfies a NOT NULL label. A structurally broken file (unparseable as the declared format) fails the load outright.",
+     "Press the button: a fresh randomized CSV uploads to s3://sr-file-drops/demo/, a Broker Load pulls it in, and the jobs panel shows the lifecycle while the table below shows the landed rows."],
+   vs:{with:"Batch files are a LOAD LABEL the engine owns — progress, state and exactly-once labels included, credentials scoped to the statement.",
+       without:"An external Spark/job lands the batch through a JDBC writer, or a cron pushes rows through a client holding DB credentials."},
+   sql:"-- THE TABLE: batch rows land as rows (the log model — every batch\n-- appends; the label column groups each click's rows). TWO times on\n-- purpose: event_time is what the file SAYS happened; loaded_at is the\n-- engine's landing stamp — DEFAULT now() fills it for any column the\n-- load doesn't map, so a stale file still shows HOW LATE it landed.\nCREATE TABLE IF NOT EXISTS sr_local_db.file_load_demo (\n  label VARCHAR(64), item_id VARCHAR(32), qty INT,\n  price DECIMAL(38, 9), event_time DATETIME,\n  loaded_at DATETIME DEFAULT now()\n) DUPLICATE KEY (label) DISTRIBUTED BY HASH(label);\n\n-- THE LOAD: a labeled batch the engine pulls from object storage.\n-- Gotchas probed live on 4.2.1: INTO TABLE takes the UNQUALIFIED name\n-- (the label's db prefix sets the database), and this build REJECTS both\n-- FORMAT AS CSV and SKIP HEADER — CSV is the default and the file is\n-- deliberately headerless, because a header row would land as data.\n-- The S3 credentials ride IN the statement: scoped to this load.\n-- MALFORMED DATA (probed live): an unparseable value in a NULLABLE\n-- column lands as NULL (the row survives; filtered_rows stays 0).\n-- A row is FILTERED only when a NOT NULL column gets NULL (a \\N field):\n-- then max_filter_ratio 0 fails the whole load, a tolerance lands the\n-- good rows and log_rejected_record_num=-1 keeps the rejected rows in\n-- _statistics_.rejected_records (the Stream Load page's ledger).\nLOAD LABEL sr_local_db.<label>\n(DATA INFILE(\"s3://sr-file-drops/demo/<label>.csv\")\nINTO TABLE file_load_demo\nCOLUMNS TERMINATED BY \",\"\n(label, item_id, qty, price, event_time))\n-- loaded_at is NOT mapped: the table's DEFAULT now() stamps landing\nWITH BROKER (\n  \"aws.s3.access_key\" = \"hummockadmin\",\n  \"aws.s3.secret_key\" = \"hummockadmin\",\n  \"aws.s3.endpoint\" = \"http://minio-0:9301\",\n  \"aws.s3.enable_path_style_access\" = \"true\",\n  \"aws.s3.region\" = \"us-east-1\"\n);\n\n-- THE JOB LEDGER: BOTH trigger models' loads — the labeled pulls\n-- (BROKER) and the pipe's arrival inserts (INSERT, labels\n-- pipe-file_drops_pipe-task-*), newest first\nSELECT LABEL, STATE, PROGRESS, SINK_ROWS, FILTERED_ROWS, CREATE_TIME\nFROM information_schema.loads\nWHERE LABEL LIKE 'sr_demo_ui_files%'\n   OR (DB_NAME = 'sr_local_db' AND TABLE_NAME = 'file_load_demo')\nORDER BY CREATE_TIME DESC LIMIT 8\n\n-- THE ONE-STATEMENT VARIANT: the FILES() table function — schema\n-- inference included, and THIS route has csv.skip_header (unlike\n-- LOAD LABEL on this build). Every parameter is a \"key\" = \"value\" pair,\n-- INCLUDING the path.\nINSERT INTO sr_local_db.file_load_demo\nSELECT * FROM FILES(\n  \"path\" = \"s3://sr-file-drops/demo/<label>.csv\",\n  \"format\" = \"csv\",\n  \"csv.column_separator\" = \",\",\n  \"csv.skip_header\" = \"1\",\n  \"aws.s3.access_key\" = \"hummockadmin\",\n  \"aws.s3.secret_key\" = \"hummockadmin\",\n  \"aws.s3.endpoint\" = \"http://minio-0:9301\",\n  \"aws.s3.enable_path_style_access\" = \"true\",\n  \"aws.s3.region\" = \"us-east-1\");\n\n-- THE ARRIVAL TRIGGER: a PIPE watches inbox/ and loads each new file\n-- itself — no submission, no schedule in your code. Gotchas probed live:\n-- CREATE PIPE validates the path AT CREATION (the pattern must match at\n-- least one existing file), so the first upload happens before this runs;\n-- and the pipe dedups by file PATH — a re-uploaded same-name file is\n-- skipped even with new content, so new data needs a new file name.\nCREATE PIPE sr_local_db.file_drops_pipe\nPROPERTIES (\n  \"AUTO_INGEST\" = \"TRUE\",\n  \"POLL_INTERVAL\" = \"5\"\n)\nAS INSERT INTO sr_local_db.file_load_demo\nSELECT *, now() FROM FILES(\n  \"path\" = \"s3://sr-file-drops/inbox/*.csv\",\n  \"format\" = \"csv\",\n  \"csv.column_separator\" = \",\",\n  \"aws.s3.access_key\" = \"hummockadmin\",\n  \"aws.s3.secret_key\" = \"hummockadmin\",\n  \"aws.s3.endpoint\" = \"http://minio-0:9301\",\n  \"aws.s3.enable_path_style_access\" = \"true\",\n  \"aws.s3.region\" = \"us-east-1\");\n\n-- THE PIPE'S LEDGER: its per-file bookkeeping — loadedFiles moves\n-- without any submission\nSELECT PIPE_NAME, STATE, LOAD_STATUS\nFROM information_schema.pipes\nWHERE PIPE_NAME = 'file_drops_pipe'\n\n-- THE READS: the page's two surfaces\nSELECT LABEL, STATE, PROGRESS, SINK_ROWS, FILTERED_ROWS, CREATE_TIME\nFROM information_schema.loads\nWHERE LABEL LIKE 'sr_demo_ui_files%' ORDER BY LABEL DESC;\n\nSELECT label, item_id, qty, price, event_time, loaded_at\nFROM sr_local_db.file_load_demo\n-- LATEST LANDED = the LANDING order (not the file's event time):\n-- a stale-stamped file loaded now must top this list (user catch)\nORDER BY loaded_at DESC, item_id LIMIT 10",
+   actions:[{kind:"file-drop", label:"Drop a file and load it",
+             cap:"One click, three steps:\n① a fresh randomized CSV uploads to MinIO;\n② a labeled Broker Load pulls it in (PENDING → LOADING → FINISHED);\n③ the receipt shows the job state, rows landed and rows filtered."}]},
   {id:"rewrite-rollup", dbu0:true, value:{perf:4,dev:3,rti:1,ai:1}, fresh:"near", cat:"Performance", title:"Transparent query rewrite — async MV over Iceberg",
    superset:"query-rewrite-demo",
    doc:"https://docs.starrocks.io/docs/using_starrocks/async_mv/use_cases/query_rewrite_with_materialized_views/",
@@ -672,7 +687,7 @@ const _FEATURE_DECL = [
 // start never walks into RW-dependent pages mid-tour.
 const CHAPTERS = [
   {n: 1, title: "Realtime ingestion", ids: ["kafka-ingestion",
-    "ingest-aggregates", "stream-load", "sync-rollup-mv"]},
+    "ingest-aggregates", "stream-load", "sync-rollup-mv", "file-load"]},
   {n: 2, title: "The SQL toolbox", ids: ["asof-join",
     "approximate-distincts", "grouping-sets"]},
   {n: 3, title: "The table models", ids: ["upsert-semantics",
@@ -754,7 +769,7 @@ function mount(el, option){
     if (!s.label && Array.isArray(s.data) && s.data.length <= 12) {
       // edge-align adjacent labels (first extends left, last extends
       // right) — centered labels on grouped bars overlap and hideOverlap
-      // would silently drop one (seen live on page 7)
+      // would silently drop one (seen live on page 8)
       const n = barSeries.length;
       s.label = {show: true, position: "top", color: C.text, fontSize: 10,
                  align: n === 1 ? "center" :
@@ -1207,7 +1222,7 @@ RENDERERS[""] = function(gen){
   // counts funnel windows (funnel_summary_direct — an RW-free SR view over the
   // direct-Kafka raw tables: distinct users per minute), the KPIs count raw
   // source rows. Windowed-distinct ≤ raw rows, and the two wallet KPIs differ
-  // because the Stream Load demo's rows land via HTTP (page 4's lesson).
+  // because the Stream Load demo's rows land via HTTP (page 3's lesson).
   // Getting this caption WRONG (it said "RisingWave funnel windows" until the
   // user caught the discrepancy it invented — 2026-12-27) is worse than no
   // caption: the hero is SR-only and stays up whenever SR is.
@@ -1217,7 +1232,7 @@ RENDERERS[""] = function(gen){
     "TABLE MODELS over the same topic, so their gap moves both ways by " +
     "design: wallet_transactions is PRIMARY KEY current state (RisingWave's " +
     "sink upserts into it — re-sent keys collapse, tombstones delete rows: " +
-    "pages 2 and 5; with RW down it stalls), while the Routine Load log " +
+    "pages 9 and 12; with RW down it stalls), while the Routine Load log " +
     "keeps every event.");
   stage.insertBefore(kpiNote, kpiRow);
 
@@ -1341,6 +1356,7 @@ RENDERERS[""] = function(gen){
 
 const BUSY_MESSAGES = {
   "stream-load": "POSTing the batch inside the superset container — then the same-label retry, the malformed load and the flexible partial update — a few seconds of silence is normal…",
+  "file-drop": "Uploading the CSV twice — demo/ for the labeled pull, inbox/ for the pipe — then waiting for both trigger models: the broker job's lifecycle and the pipe's arrival counter…",
   "delete-via-load": "POSTing three loads (upsert, correction, tombstone)…",
   "seed-history": "Producing ~1.7k synthetic events to Redpanda…",
   "refresh-mv": "REFRESH … WITH SYNC MODE running — the unified MV can take 13-117s…",
@@ -3149,6 +3165,56 @@ RENDERERS["stream-load"] = function(gen){
     }})));
 };
 
+RENDERERS["file-load"] = function(gen){
+  stage.innerHTML = "";
+  blurbCard(stage, FE("file-load").blurb, FE("file-load").vs);
+  const actWrap = el("div"); stage.appendChild(actWrap);
+  const jDiv = el("div"); stage.appendChild(jDiv);
+  const tbl = el("div"); stage.appendChild(tbl);
+  sqlDetails(stage, FE("file-load").sql);
+  const stateCls = s => s === "FINISHED" ? "hl"
+    : (s === "FAILED" || s === "CANCELLED") ? "hl-red" : "hl-teal";
+  const paint = (p) => {
+    jDiv.innerHTML = "";
+    tableCard(jDiv, "File drops — the engine's batch loads", {...p,
+      rows: p.rows.map(r => [String(r[0])
+        .replace(/^sr_demo_ui_files_/, "pull · ")
+        .replace(/^pipe-file_drops_pipe-task-(\d+)-\d+$/, "arrival · $1"),
+        ...r.slice(1)])}, 8, r => stateCls(r.STATE));
+    const pipe = p.meta && p.meta.pipe;
+    if (pipe) {
+      tableCard(jDiv, "The pipe — watching s3://sr-file-drops/inbox/", {
+        columns: ["field", "value"],
+        rows: [["state", pipe.state || "—"],
+               ["files loaded", pipe.loaded_files ?? "—"],
+               ["bytes loaded", pipe.loaded_bytes ?? "—"],
+               ["last loaded", pipe.last_loaded_time || "—"]]}, 4, () => null);
+    }
+    tbl.innerHTML = "";
+    tableCard(tbl, "Latest landed rows",
+      (p.meta && p.meta.landed) || {columns: [], rows: []}, 10);
+  };
+  const loadJobs = (force = false) =>
+    get("/api/file-load/jobs" + (force ? "?force=1" : "")).then(p => {
+      if (gen !== routeGen) return;
+      if (chartError(jDiv, p)) return;
+      jDiv.style.height = "";
+      paint(p);
+    });
+  loadJobs();
+  const iv = setInterval(() => {
+    if (!document.body.contains(jDiv)) { clearInterval(iv); return; }
+    loadJobs(true);
+  }, 8000);
+  paintActionRow(actWrap, FE("file-load").actions.map(
+    a => ({...a, after: () => {
+      // the Broker Load is async — the receipt's server-side poll usually
+      // has FINISHED already; these catches render the job either way
+      [1200, 3000, 6000, 10000].forEach(ms =>
+        setTimeout(() => loadJobs(true), ms));
+    }})));
+};
+
 RENDERERS["delete-via-load"] = function(gen){
   stage.innerHTML = "";
   blurbCard(stage, FE("delete-via-load").blurb, FE("delete-via-load").vs);
@@ -4045,6 +4111,23 @@ const LINEAGE = {
     readMatch: {"Per type — sync MV (rollup-served) vs raw recompute": ["wallet_transactions_log"],
       "Row by row — sync MV read vs raw recompute": ["wallet_transactions_log"]},
     readNote: "The read never names the MV — transparent rewrite serves the bare GROUP BY from the rollup cells (EXPLAIN: rollup: mv_wallet_type_rollup); the +0 shape is the bypass the rollup cannot serve (EXPLAIN: rollup: wallet_transactions_log). The AGGREGATE KEY twin is not charted: its own Routine Load consumer would put a rolling offset gap in every snapshot (page 2's lesson). Click the MV node for its CREATE."},
+
+  "file-load": { nodes: [
+      {id:"minio_file_drops", label:"s3://sr-file-drops", type:"C", sub:"MinIO bucket — the file drop lands here", ly:0},
+      {id:"file_broker_load", label:"Broker Load (labeled batch)", type:"L", sub:"the PULL: a submitted job that reads the object once", ly:1},
+      {id:"file_drops_pipe", label:"Pipe (watches inbox/)", type:"L", sub:"the WATCH: polls the bucket every 5s, loads each new file on arrival", ly:1},
+      {id:"file_load_demo", label:"file_load_demo", type:"T", sub:"DUPLICATE KEY — batch rows land as rows", ly:2},
+    ], edges: [["minio_file_drops","file_broker_load"], ["minio_file_drops","file_drops_pipe"],
+      ["file_broker_load","file_load_demo"], ["file_drops_pipe","file_load_demo"]],
+    surfaces: {
+      "File drops — the engine's batch loads":"file_broker_load",
+      "The pipe — watching s3://sr-file-drops/inbox/":"file_drops_pipe",
+      "Latest landed rows":"file_load_demo"},
+    readMatch: {
+      "File drops — the engine's batch loads": ["file_load_demo"],
+      "The pipe — watching s3://sr-file-drops/inbox/": ["file_load_demo"],
+      "Latest landed rows": ["file_load_demo"]},
+    readNote: "The batch never flows through a connector: the object lands in the bucket and either the LOAD LABEL statement tells the engine to pull it once, or the pipe's own INSERT (visible in its CREATE) fires on arrival. The jobs card reads information_schema.loads — the engine's own ledger of the batches it ran; the pipe card reads information_schema.pipes."},
 
   "rewrite-rollup": { nodes: [
       {id:"databricks_uc", label:"databricks_uc", type:"C", sub:"external catalog — UC's Iceberg REST endpoint (needs the VPN)", ly:0},

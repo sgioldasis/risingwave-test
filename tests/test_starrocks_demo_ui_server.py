@@ -726,6 +726,155 @@ class TestSeedHistory:
         assert out["meta"]["on"]["plan_head"].count("\n") < 15
 
 
+# ---------------------------------------------------------------- file load
+
+
+class TestFileLoad:
+    def test_file_drop_uploads_and_submits_broker_load(self, monkeypatch):
+        # one click = both trigger models: the PULL (a labeled Broker Load)
+        # and the WATCH (the same rows land in inbox/ for the pipe)
+        queries = []
+
+        pipe_calls = {"n": 0}
+
+        def fake_query(sql, **k):
+            queries.append(sql)
+            if "information_schema.pipes" in sql:
+                if "LOAD_STATUS" in sql:
+                    # the counter MOVES (baseline 4 → 5): the arrival lands
+                    pipe_calls["n"] += 1
+                    return {"columns": ["LOAD_STATUS"],
+                            "rows": [(f'{{"loadedFiles": {3 + pipe_calls["n"]},'
+                                      ' "loadedBytes": 500,'
+                                      ' "lastLoadedTime": "2026-12-29 05:04:03"}',)]}
+                return {"columns": ["PIPE_NAME"],
+                        "rows": [("file_drops_pipe",)]}  # pipe exists → no CREATE
+            if "information_schema.loads" in sql:
+                return {"columns": ["STATE", "PROGRESS", "SINK_ROWS",
+                                    "FILTERED_ROWS"],
+                        "rows": [("FINISHED", "ETL:100%; LOAD:100%", 11, 0)]}
+            if "COUNT(*)" in sql:
+                return {"columns": ["COUNT(*)"], "rows": [(32,)]}
+            return {"columns": [], "rows": []}
+
+        monkeypatch.setattr(server, "_query", fake_query)
+        uploads = []
+
+        class FakeS3:
+            def head_bucket(self, Bucket):
+                pass
+
+            def put_object(self, Bucket, Key, Body):
+                uploads.append((Bucket, Key, Body))
+
+        monkeypatch.setattr(server, "_s3_client", lambda: FakeS3())
+        out = server._action_file_drop({})
+        # the demo table is created lazily by the action (IF NOT EXISTS)
+        assert any("CREATE TABLE IF NOT EXISTS sr_local_db.file_load_demo" in s
+                   for s in queries)
+        load = next(s for s in queries if "LOAD LABEL" in s)
+        # 4.2.1 gotchas probed live: UNQUALIFIED table name, and both
+        # FORMAT AS CSV and SKIP HEADER are rejected on this build
+        assert "INTO TABLE file_load_demo" in load
+        assert "FORMAT AS" not in load
+        assert "SKIP HEADER" not in load
+        assert 'COLUMNS TERMINATED BY ","' in load
+        assert "aws.s3.endpoint" in load and "minio-0:9301" in load
+        # the pipe exists → no CREATE PIPE was issued
+        assert not any("CREATE PIPE" in s for s in queries)
+        assert len(uploads) == 2
+        (bucket, pull_key, body), (bucket2, watch_key, watch_body) = uploads
+        assert bucket == bucket2 == server._MINIO_BUCKET
+        assert pull_key.startswith("demo/sr_demo_ui_files_")
+        assert watch_key.startswith("inbox/sr_demo_ui_files_")
+        # the CSV is HEADERLESS by design: a header row would land as data
+        assert not body.decode().startswith("label,")
+        # the watched copy's rows carry the -pipe suffix: the two triggers
+        # are distinguishable per row
+        assert watch_body.decode().splitlines()[0].startswith(
+            out["meta"]["label"] + "-pipe,")
+        # the receipt surfaces both triggers AND the batch-vs-table split:
+        # "rows landed" is this batch's SINK_ROWS; the table accumulates
+        # every click's batches (user catch: 9 landed vs 32 in the table)
+        flat = {r[0]: r[1] for r in out["rows"]}
+        assert flat["job state (pull)"] == "FINISHED"
+        assert flat["rows landed (this batch, pulled)"] == 11
+        assert flat["pipe files loaded (total)"] == 5  # baseline 4, +1 on arrival
+        assert flat["pipe arrival this click"] == "landed"
+        assert flat["table now holds"] == 32
+        assert out["meta"]["label"] == pull_key.split("/")[1][:-4]
+
+    def test_file_drop_creates_the_pipe_when_absent(self, monkeypatch):
+        # the pipe is ensured lazily, and only AFTER the inbox upload:
+        # CREATE PIPE validates the path at creation (probed live — an
+        # empty pattern fails the CREATE outright)
+        queries = []
+
+        pipe_calls = {"n": 0}
+        upload_marks = []
+
+        def fake_query(sql, **k):
+            queries.append(sql)
+            upload_marks.append(len(uploads))
+            if "information_schema.pipes" in sql:
+                if "LOAD_STATUS" in sql:
+                    pipe_calls["n"] += 1
+                    return {"columns": ["LOAD_STATUS"],
+                            "rows": [(f'{{"loadedFiles": {pipe_calls["n"]}}}',)]}
+                return {"columns": ["PIPE_NAME"], "rows": []}  # absent
+            return {"columns": [], "rows": []}
+
+        monkeypatch.setattr(server, "_query", fake_query)
+        uploads = []
+
+        class FakeS3:
+            def head_bucket(self, Bucket):
+                pass
+
+            def put_object(self, Bucket, Key, Body):
+                uploads.append((Bucket, Key, Body))
+
+        monkeypatch.setattr(server, "_s3_client", lambda: FakeS3())
+        server._action_file_drop({})
+        create = next(s for s in queries if "CREATE PIPE" in s)
+        assert "AUTO_INGEST" in create and 'POLL_INTERVAL" = "5"' in create
+        assert "INSERT INTO sr_local_db.file_load_demo" in create
+        # the pipe stamps landing time itself: SELECT *, now()
+        assert "SELECT *, now()" in create
+        assert "inbox/*.csv" in create
+        # ordering: BOTH uploads precede the CREATE PIPE (its own SQL
+        # text contains inbox/, so compare upload counts at query time)
+        assert upload_marks[queries.index(create)] == 2
+
+    def test_file_load_jobs_read_the_ledger_and_landed_rows(self, fake_sr):
+        set_result(fake_sr, "information_schema.loads",
+                   ["LABEL", "STATE", "PROGRESS", "SINK_ROWS", "FILTERED_ROWS",
+                    "CREATE_TIME"],
+                   [["sr_demo_ui_files_1", "FINISHED", "ETL:100%; LOAD:100%",
+                     11, 0, "2026-12-29 04:44:49"]])
+        set_result(fake_sr, "information_schema.pipes",
+                   ["STATE", "LOAD_STATUS"],
+                   [("RUNNING", '{"loadedFiles": 4, "loadedBytes": 500,'
+                                ' "lastLoadedTime": "2026-12-29 05:04:03"}')])
+        set_result(fake_sr, "file_load_demo",
+                   ["label", "item_id", "qty", "price", "event_time",
+                    "loaded_at"], [])
+        p = server._build_file_load()
+        jobs_sql = next(s for s in fake_sr.calls if "information_schema.loads" in s)
+        assert "sr_demo_ui_files%" in jobs_sql
+        # BOTH trigger models: the pulls AND the pipe's arrival inserts
+        assert "TABLE_NAME = 'file_load_demo'" in jobs_sql
+        rows_sql = next(s for s in fake_sr.calls if "file_load_demo" in s
+                        and "information_schema" not in s)
+        assert "ORDER BY loaded_at DESC" in rows_sql
+        assert p["meta"]["bucket"] == "s3://sr-file-drops"
+        assert p["meta"]["landed"]["columns"][0] == "label"
+        # the pipe's ledger is parsed into structured meta for the card
+        assert p["meta"]["pipe"]["state"] == "RUNNING"
+        assert p["meta"]["pipe"]["loaded_files"] == 4
+        assert p["meta"]["pipe"]["loaded_bytes"] == 500
+
+
 # ------------------------------------------------------------------ cache
 
 
