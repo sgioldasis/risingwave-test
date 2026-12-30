@@ -460,11 +460,32 @@ def _build_cached_vs_live():
                     "mv_unified_funnel_summary")["rows"][0][0]
     direct_max = _query("SELECT MAX(window_start) FROM sr_local_db."
                         "funnel_summary_direct")["rows"][0][0]
+    # the newest EVENT timestamp across the raw tables — sub-minute, so it
+    # visibly advances on every poll (the window_start truncates to :00 and
+    # read as stale data)
+    direct_max_event = _query(
+        "SELECT MAX(t) FROM ("
+        "SELECT MAX(event_time) AS t FROM sr_local_db.page_views_direct "
+        "UNION ALL "
+        "SELECT MAX(event_time) FROM sr_local_db.cart_events_direct "
+        "UNION ALL "
+        "SELECT MAX(event_time) FROM sr_local_db.purchases_direct) x"
+    )["rows"][0][0]
+    # the incremental checkpoint's edge — the 1-minute task's progress
+    cp_max = _query("SELECT MAX(window_start) FROM sr_local_db."
+                    "funnel_serving_checkpoint")["rows"][0][0]
+    # the lake table's own edge — the watermark task's progress
+    lake_max = _query("SELECT MAX(window_start) FROM databricks_uc."
+                      "sr_poc_vented_test2.funnel_summary_historical"
+                      )["rows"][0][0]
     mv_state = next((m for m in _mv_states()
                      if m.get("name") == "mv_unified_funnel_summary"), {})
     return {"columns": daily["columns"], "rows": daily["rows"],
             "meta": {"mv_max_window_start": mv_max,
                      "direct_max_window_start": direct_max,
+                     "direct_max_event_ts": direct_max_event,
+                     "checkpoint_max_window_start": cp_max,
+                     "lake_max_window_start": lake_max,
                      "mv": mv_state}}
 
 
@@ -2244,12 +2265,24 @@ def _action_refresh_mv(body):
     if mv not in REFRESHABLE_MVS:
         raise ValueError(f"mv must be one of {list(REFRESHABLE_MVS)}")
     t0 = time.monotonic()
+    # the MV's cold branch reads an EXTERNAL Iceberg table — SR's change
+    # detection doesn't see the catalog's new snapshots, so a bare MV
+    # refresh reports SKIPPED while the MV falls behind (seen live
+    # 2026-12-30: state SKIPPED, max frozen a day back). Refresh the
+    # external table's metadata FIRST, then the MV.
+    _query("REFRESH EXTERNAL TABLE "
+           "databricks_uc.sr_poc_vented_test2.funnel_summary_historical",
+           read_timeout=60)
     _query(f"REFRESH MATERIALIZED VIEW sr_local_db.{mv} WITH SYNC MODE",
            read_timeout=180)
     elapsed = int(time.monotonic() - t0)
+    state = _query("SELECT last_refresh_state FROM "
+                   "information_schema.materialized_views "
+                   "WHERE table_name = 'mv_unified_funnel_summary'")
     probe = _query(f"SELECT MAX(window_start) FROM sr_local_db.{mv}")
     return {"columns": probe["columns"], "rows": probe["rows"],
-            "meta": {"mv": mv, "elapsed_s": elapsed}}
+            "meta": {"mv": mv, "elapsed_s": elapsed,
+                     "state": (state["rows"] or [["?"]])[0][0]}}
 
 
 def _seed_producer():
@@ -3034,7 +3067,7 @@ ENDPOINTS = {
     "lake-write/state": (10, _build_lake_write_state),
     "funnel/stages": (5, _build_funnel_stages),
     "funnel/serving": (60, _build_funnel_serving),
-    "funnel/cached-vs-live": (60, _build_cached_vs_live),
+    "funnel/cached-vs-live": (10, _build_cached_vs_live),
     "funnel/agg-vs-direct": (30, _build_agg_vs_direct),
     "funnel/distincts": (60, _build_distincts),
     "wallet/upserts": (10, _build_wallet_upserts),

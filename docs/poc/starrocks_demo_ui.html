@@ -55,9 +55,10 @@ body{
   opacity:.92;cursor:default}
 #head .title .sub{display:block;margin-top:2px;
   font-size:12px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.mid-col{flex:1;display:flex;justify-content:space-evenly;align-items:center;
-  min-width:0}
-.badge-group{display:inline-flex;gap:8px}
+.mid-col{flex:1;display:flex;justify-content:flex-start;align-items:center;
+  gap:14px;min-width:0}
+.mid-col .superset{white-space:nowrap}
+.badge-group{display:inline-flex;gap:8px;flex-wrap:wrap;row-gap:6px}
 /* two columns: the title block (title+pills line, sub under it) and the
    widgets — the latter vertically centered against the block's full height
    (user sketch 2026-12-27) */
@@ -276,8 +277,9 @@ button.act .cap{display:block;font-size:11px;color:var(--muted);font-weight:400}
   <button class="nav" id="prev" title="Previous feature (←)">◀</button>
   <button class="nav" id="next" title="Next feature (→)">▶</button>
   <div class="title"><div id="h-chapter" hidden></div><div class="t-line"><h1 id="h-title">StarRocks demo</h1></div><span class="sub" id="h-sub"></span></div>
-  <div class="mid-col"><span class="badge-group"><span class="cat dbt" id="h-dbt" hidden title="Declared and built by the dbt-starrocks project (dbt build)">DBT Integration</span><span class="cat" id="h-cat" hidden></span><span class="cat fresh" id="h-fresh" hidden></span><span class="cat dbu" id="h-dbu" hidden title="Databricks access via UC's Iceberg REST + vended credentials: metadata + storage reads only — no warehouse, no cluster, zero DBUs">0 DBU</span></span><a class="superset" id="h-docs" target="_blank" rel="noopener" hidden>📖 StarRocks docs ↗</a></div>
-  <a class="superset" id="h-superset" target="_blank" href="http://localhost:3002">Open in Superset ↗</a>
+  <div class="mid-col"><span class="badge-group"><span class="cat dbt" id="h-dbt" hidden title="Declared and built by the dbt-starrocks project (dbt build)">DBT Integration</span><span class="cat" id="h-cat" hidden></span><span class="cat fresh" id="h-fresh" hidden></span><span class="cat dbu" id="h-dbu" hidden title="Databricks access via UC's Iceberg REST + vended credentials: metadata + storage reads only — no warehouse, no cluster, zero DBUs">0 DBU</span></span></div>
+  <a class="superset" id="h-docs" target="_blank" rel="noopener" hidden title="StarRocks docs">📖 Docs</a>
+  <a class="superset" id="h-superset" target="_blank" href="http://localhost:3002">Open in Superset</a>
   <span class="live" id="h-live" hidden title="live stream from /api/stream"><i></i>LIVE</span>
   <button class="refresh" id="h-refresh">↻ refresh</button>
 </div>
@@ -486,7 +488,7 @@ const _FEATURE_DECL = [
    sub:"An aggregate index maintained by the storage engine itself",
    blurb:[
      "A materialized view is a query whose result the engine stores and maintains for you. StarRocks has two kinds, and this page shows the rarer one: the SYNCHRONOUS (rollup) MV, maintained inside the write path — every insert to the base table updates the aggregate in lockstep. There is no REFRESH statement at all: refresh IS the write, lag is zero.",
-     "mv_wallet_type_rollup aggregates SUM / COUNT / MAX per wallet type over wallet_transactions_log. It's the odd one out in this repo: every other MV here is asynchronous and needs an explicit REFRESH (which is where all the staleness-handling work went — pages 18, 20, 29). Zero lag, zero refresh machinery.",
+     "mv_wallet_type_rollup aggregates SUM / COUNT / MAX per wallet type over wallet_transactions_log. It's the odd one out in this repo: every other MV here is asynchronous and needs an explicit REFRESH (which is where all the staleness-handling work went — pages 18, 20, 25). Zero lag, zero refresh machinery.",
      "Why zero lag, zero refresh — structurally, not as a performance trick: there are no two copies to reconcile. The MV is an index INSIDE the base table, and every insert applies its aggregate delta (SUM += value, COUNT += 1, MAX = max(old, new)) in the load's own transaction — the raw row and the aggregate advance on ONE timeline, atomically. An async MV must re-run a query to discover what changed (that is what a REFRESH is); a rollup never re-discovers anything — each arriving row hands the engine its own update: O(row) work during ingest instead of O(history) work after the fact.",
      "Two gotchas, both learned the hard way: COUNT(*) is rejected at creation (use COUNT(real_column)), and a sync MV is NOT a standalone table — querying mv_wallet_type_rollup by name fails with \"Unknown table\". You query the BASE table below and the optimizer serves the aggregate from the MV; that transparency is the feature.",
      "Why the chart does not compare the AGGREGATE KEY twin live: the twin (SQL block below) is fed by its OWN Routine Load consumer, so any snapshot of the two tables catches their offset gap — while the producer runs, the most recent few seconds of rows are always mid-flight, and the drift rolls: which types differ and which side is ahead changes every few seconds (page 2's lesson: comparing two live consumers compares offsets, not data). So the chart reads ONE consumer two ways instead: the rollup-served cells vs a recompute the rollup cannot serve (SUM(amount + 0) — a different aggregate input; EXPLAIN says rollup: mv_wallet_type_rollup vs rollup: wallet_transactions_log) — ONE statement, one snapshot, identical by construction. The identical bars are the zero-lag claim, proven live."],
@@ -729,8 +731,8 @@ const _FEATURE_DECL = [
   {id:"rw-required", title:"The following pages need RisingWave",
    sub:"Section gate — everything before this page runs entirely inside StarRocks",
    blurb:[
-     "Every page up to here is self-contained StarRocks: Kafka ingestion via Routine Load, the table models, synchronous and asynchronous materialized views, transparent rewrite, distinct counts, serving — no other engine in the loop. The two pages after this gate are the exception: they read RisingWave, the demo's streaming engine, through StarRocks' external catalogs.",
-     "The federated-serving page queries RisingWave LIVE over its JDBC catalog (the hot branch of the hot+cold view), and both final pages read serving views that the RW-dependent setup pass builds — so if RisingWave was never started (an SR-only start skips it on purpose), they can't render yet.",
+     "Every page up to here is self-contained StarRocks: Kafka ingestion via Routine Load, the table models, synchronous and asynchronous materialized views, transparent rewrite, distinct counts, serving — no other engine in the loop. The page after this gate is the exception: it reads RisingWave, the demo's streaming engine, through StarRocks' external catalogs. (The live-vs-cached page used to sit here too — since 2026-12-30 its whole chain builds SR-only, so it graduated to the lake chapter.)",
+     "The federated-serving page queries RisingWave LIVE over its JDBC catalog (the hot branch of the hot+cold view), and its serving views are built by the RW-dependent setup pass — so if RisingWave was never started (an SR-only start skips it on purpose), it can't render yet.",
      "The chip below polls RisingWave's health live. Start it with ⏯️ Pause/Resume RisingWave in the script runner: the resume runs the setup pass that rebuilds the missing views, and the pages fill in on their own."]},
   {id:"federated-serving", dbu0:true, value:{perf:3,dev:3,rti:3,ai:1}, cat:"Federation", title:"Federated hot + cold funnel serving",
    superset:"funnel-dashboard",
@@ -739,23 +741,24 @@ const _FEATURE_DECL = [
    blurb:[
      "StarRocks can query OTHER systems' data in place, as if it were local — federation. Through external catalogs (CREATE EXTERNAL CATALOG — this demo has `risingwave` over JDBC and `databricks_uc` over the Iceberg REST protocol), one SQL statement reaches a live streaming database AND a data lake, with no pipeline copying data between them.",
      "The chart's 30 days are served by a dbt view, dashboard_funnel_serving, that UNIONs the live funnel from RisingWave with the historical funnel from the lake (Databricks-managed Iceberg on your own storage). The seam is data-driven: the cold branch supplies everything up to RisingWave's earliest window, so hand-off happens exactly where the hot engine's history begins — no overlap, no gap. The example SQL below is literally what the chart runs.",
-     "The price is honest: each query federates to two engines (~2s), and this page needs BOTH RisingWave and the VPN up. The live-vs-cached page at the end of the tour exists precisely because that isn't always true."],
+     "The price is honest: each query federates to two engines (~2s), and this page needs BOTH RisingWave and the VPN up. The live-vs-cached page exists precisely because that isn't always true."],
    vs:{with:"One SQL surface over both engines — the dashboard never learns about RisingWave or Databricks; hot and cold join in one query, ~2s over 30 days of history.", without:"Two data sources stitched in application code: live queries against the streaming DB (which must stay up and hot) plus a second engine — or Databricks DBUs — for history, and that glue maintained forever."},
    sql:"-- THE MECHANISM: EXTERNAL CATALOGS — query other systems IN PLACE.\n-- `risingwave` is the HOT branch: a live Postgres-wire link into\n-- RisingWave; `databricks_uc` is the COLD branch: the lake via UC's\n-- Iceberg REST. One statement reaches both; no pipeline copies data\n-- between them\nCREATE EXTERNAL CATALOG risingwave\nPROPERTIES (\n  \"type\" = \"jdbc\",\n  \"schema_resolver\" = \"postgresql\",\n  \"jdbc_uri\" = \"jdbc:postgresql://frontend-node-0:4566/dev?binaryTransfer=false\",\n  \"driver_url\" = \"postgresql-42.7.7.jar\", \"user\" = \"root\"\n)\n-- ^ binaryTransfer=false: the Postgres driver's binary protocol\n--   intermittently misdecodes timestamps through SR's JDBC scanner\n\n-- THE CHART'S QUERIES: both read dashboard_funnel_serving — a dbt view\n-- that UNIONs the hot + cold branches (the UNION itself lives in the dbt\n-- model). The seam is data-driven: the cold branch supplies everything up\n-- to RisingWave's earliest window — no overlap, no gap\nSELECT DATE(window_start) AS day, SUM(viewers) AS viewers,\n  SUM(carters) AS carters, SUM(purchasers) AS purchasers\nFROM sr_local_db.dashboard_funnel_serving\nGROUP BY day ORDER BY day DESC LIMIT 30\n\n-- the last-hour line (second chart), same view at window grain:\nSELECT window_start, viewers, carters, purchasers\nFROM sr_local_db.dashboard_funnel_serving\nWHERE window_start >= DATE_SUB(NOW(), INTERVAL 1 HOUR)\nORDER BY window_start",
    poll:30},
-  {id:"cached-serving", dbu0:true, value:{perf:2,dev:4,rti:1,ai:1}, cat:"Cost Reduction", title:"Live vs cached serving (a stored checkpoint MV)",
+  {id:"cached-serving", dbu0:true, value:{perf:2,dev:4,rti:1,ai:1}, cat:"Lakehouse", cat2:["Federation", "Cost Reduction"], fresh:"realtime", title:"Live vs cached serving (a stored checkpoint)",
    superset:"funnel-dashboard",
    doc:"https://docs.starrocks.io/docs/using_starrocks/async_mv/use_cases/data_lake_query_acceleration_with_materialized_views/",
-   sub:"The engine stores a query's RESULT in its own storage — a snapshot owns history, a live window owns the tail",
+   sub:"A stored checkpoint owns history; a live window owns the tail",
    blurb:[
-     "Dashboards die with their data platform — unless the serving layer holds its own checkpoint. This page shows StarRocks' answer: an asynchronous materialized view, a query whose RESULT the engine stores physically and refreshes on demand (REFRESH MANUAL here). It is built over the lake's Iceberg table, so the history lands INSIDE StarRocks' own storage; the serving view then UNIONs that stored copy with a direct query-time window covering everything newer than the copy's freshest window.",
-     "The cutoff `window_start > MAX(mv.window_start)` is what prevents double-counting: the stored MV owns history, the direct branch owns only the tail. No object in this query touches RisingWave at all — the snapshot branch reads the lake's Iceberg table through the catalog, the tail branch reads the Routine-Load tables StarRocks ingests from Kafka itself. Stop RisingWave, or any other service, and this page still serves — once the RW-dependent setup pass that creates these views has run once (which is why this page sits behind the gate above). An SR-only start — RisingWave never launched — is the one state it can't serve from yet: ⏯️ resume RisingWave builds the views, and from then on RW can stop freely.",
-     "Refresh is manual on purpose: the full rebuild takes 13-117s (it re-reads the Iceberg table), so it's a Dagster-warmed artifact, not a per-query cost. Refresh it yourself with the button — expect it to take up to two minutes — and with EXPLAIN REFRESH (SR 4.2) you can see the plan that job would run — which partitions PCT (partition change tracking) selects, which predicates it pushes into the Iceberg scan — before you commit."],
-   vs:{with:"The engine STORES the MV's result and refreshes it as a controlled 13-117s job — history survives any upstream outage, and nothing in the query path depends on another live system.", without:"Without a stored checkpoint, every dashboard load re-reads the lake's history — or you hand-build snapshotting into Postgres and re-point the dashboard."},
-   sql:"-- THE CHECKPOINT: a MANUAL-refresh MV — its result is physically STORED\n-- in StarRocks' own storage, refreshed as a controlled job (13-117s: it\n-- re-reads the Iceberg table — a Dagster-warmed artifact, not a per-query\n-- cost)\nCREATE MATERIALIZED VIEW mv_unified_funnel_summary REFRESH MANUAL AS\nWITH cold_deduplicated AS (\n  SELECT window_start, MAX(window_end) AS window_end, country,\n         MAX(viewers) AS viewers, MAX(carters) AS carters,\n         MAX(purchasers) AS purchasers\n  FROM databricks_uc.sr_poc_vented_test2.funnel_summary_historical\n  WHERE window_start < DATE_SUB(CURRENT_TIMESTAMP(), INTERVAL 3 MINUTE)\n  GROUP BY window_start, country\n)\nSELECT window_start, window_end, country, viewers, carters, purchasers,\n  ROUND(CAST(carters AS DOUBLE) / NULLIF(viewers, 0), 2) AS view_to_cart_rate,\n  ROUND(CAST(purchasers AS DOUBLE) / NULLIF(carters, 0), 2) AS cart_to_buy_rate\nFROM cold_deduplicated\nUNION ALL\nSELECT window_start, window_end, country, viewers, carters, purchasers,\n       view_to_cart_rate, cart_to_buy_rate\nFROM sr_local_db.hot_funnel_summary\nWHERE window_start >= DATE_SUB(CURRENT_TIMESTAMP(), INTERVAL 3 MINUTE)\n\n-- THE SERVING VIEW: stored history UNION the live tail. The cutoff\n-- window_start > MAX(mv.window_start) prevents double-counting: the\n-- stored MV owns history; the direct branch owns only the tail.\n-- RW-free by construction: no object in this view touches RisingWave —\n-- stop it and this page serves unchanged\nSELECT DATE(window_start) AS day, SUM(viewers) AS viewers,\n  SUM(carters) AS carters, SUM(purchasers) AS purchasers\nFROM sr_local_db.dashboard_funnel_serving_cached_direct\nGROUP BY day ORDER BY day DESC LIMIT 30\n\n-- THE KPI CHIPS above the chart, verbatim — where the two branches meet:\nSELECT MAX(window_start) FROM sr_local_db.mv_unified_funnel_summary\n\nSELECT MAX(window_start) FROM sr_local_db.funnel_summary_direct\n\n-- (the \"MV last refresh\" chips read the MV's state row from\n-- information_schema.materialized_views)\n\n-- EXPLAIN REFRESH (SR 4.2): the plan the refresh job WOULD run — which\n-- partitions PCT selects, which predicates it pushes into the Iceberg\n-- scan, the RefreshMode at the foot of the plan — without waiting\n-- 13-117s. Try it on an up-to-date MV too: the plan says what changed.\nEXPLAIN REFRESH MATERIALIZED VIEW sr_local_db.mv_unified_funnel_summary",
+     "The serving split this page demonstrates: REALTIME data lives in StarRocks — the raw funnel topics land via Routine Load and every 1-minute window is recomputed at query time (funnel_summary_direct). HISTORY lives in the lake — Databricks-managed Iceberg — where StarRocks' own 1-minute watermark task appends each closed window. One SQL view serves both: the checkpoint owns history, a query-time window owns the tail, and the cutoff between them means no window is ever served twice.",
+     "History needs a STORED COPY inside StarRocks — two ways to build one, both live here. THE INCREMENTAL TABLE (the default): funnel_serving_checkpoint, an SR-local PRIMARY KEY table a 1-minute SUBMIT TASK keeps current — every tick upserts the closed windows from funnel_summary_direct, the same source and 3-minute cutoff the lake's watermark task uses. The PK is the dedup (retries are no-ops), each tick reads only windows newer than the table's MAX edge, and Databricks is never read. THE ASYNC MV (the button): mv_unified_funnel_summary — one statement over the lake's Iceberg table, REFRESH MANUAL; every refresh re-reads the FULL Databricks table (13-117s, mostly Databricks-side latency) and lands the whole history in SR storage as one controlled job. A fresh checkpoint seeds itself from the MV's stored copy — the cheapest full-history pass there is — then grows on its own.",
+     "The cutoff `window_start > MAX(checkpoint.window_start)` is what prevents double-counting: the checkpoint owns history, the direct branch owns only the tail. No object in this query touches RisingWave at all — the history branch reads SR's own checkpoint table, the tail branch reads the Routine-Load tables StarRocks ingests from Kafka itself. Since 2026-12-30 the whole stack — the MV's hot tail, this serving view, the setup pass — builds and serves on a cold SR-only start; RisingWave is optional to this page entirely, and it lives in the lake chapter now, not behind the gate.",
+     "How often the Databricks table is read — three answers. Every minute: the watermark task reads it twice per run — a MAX for the watermark (answerable from parquet column statistics) and the NOT EXISTS dedup probes (pruned to the new windows' day partitions). Light, and zero-DBU. The incremental checkpoint NEVER reads it — its source is funnel_summary_direct, SR's own recompute. On demand: the MV refresh re-reads the FULL table (13-117s) — the serving view stays complete without it because the direct branch owns the gap, so refresh only when you want the MV's copy to absorb the tail; the button above does it, and EXPLAIN REFRESH (SR 4.2) shows what that job would run before you commit. Never per render: the 10s poll reads StarRocks only — the checkpoint table and the raw tables. The lake is not touched per poll."],
+   vs:{with:"The incremental table's edge moves every minute with zero Databricks reads; history survives any upstream outage as a plain SR table (and the MV variant as one stored artifact). Nothing in the query path depends on another live system.", without:"Without a stored checkpoint, every dashboard load re-reads the lake's history — or you hand-build snapshotting into Postgres and re-point the dashboard."},
+   sql:"-- TWO WAYS TO STORE HISTORY INSIDE SR — both feed the same serving view.\n\n-- 1) THE INCREMENTAL CHECKPOINT (the default): an SR-local PRIMARY KEY\n--    table — the PK IS the dedup, so every tick's upserts are idempotent\nCREATE TABLE IF NOT EXISTS sr_local_db.funnel_serving_checkpoint (\n  window_start DATETIME NOT NULL, country VARCHAR(2) NOT NULL,\n  window_end DATETIME, viewers BIGINT, carters BIGINT, purchasers BIGINT,\n  view_to_cart_rate DOUBLE, cart_to_buy_rate DOUBLE\n) PRIMARY KEY (window_start, country) DISTRIBUTED BY HASH(window_start)\n\n-- the 1-minute task: upserts each CLOSED window from the same source and\n-- cutoff the lake's watermark task uses — reads only windows newer than\n-- the table's edge; never touches Databricks\nSUBMIT TASK sr_local_db.funnel_serving_checkpoint_refresh\nSCHEDULE EVERY(INTERVAL 1 MINUTE) AS\nINSERT INTO sr_local_db.funnel_serving_checkpoint\nSELECT v.window_start, v.country, v.window_end, v.viewers, v.carters,\n       v.purchasers, v.view_to_cart_rate, v.cart_to_buy_rate\nFROM sr_local_db.funnel_summary_direct v\nWHERE v.window_start > COALESCE(\n        (SELECT MAX(window_start) FROM sr_local_db.funnel_serving_checkpoint),\n        TIMESTAMP('1970-01-01 00:00:00'))\n  AND v.window_start < DATE_SUB(CURRENT_TIMESTAMP(), INTERVAL 3 MINUTE)\n\n-- 2) THE ASYNC MV (the button): one statement over the lake's Iceberg\n--    table, REFRESH MANUAL — every refresh re-reads the FULL Databricks\n--    table (13-117s) and lands history in SR storage as one controlled\n--    job. (Its hot tail also reads funnel_summary_direct — the whole\n--    object is RW-free since 2026-12-30.)\nCREATE MATERIALIZED VIEW mv_unified_funnel_summary REFRESH MANUAL AS\nWITH cold_deduplicated AS (\n  SELECT window_start, MAX(window_end) AS window_end, country,\n         MAX(viewers) AS viewers, MAX(carters) AS carters,\n         MAX(purchasers) AS purchasers\n  FROM databricks_uc.sr_poc_vented_test2.funnel_summary_historical\n  WHERE window_start < DATE_SUB(CURRENT_TIMESTAMP(), INTERVAL 3 MINUTE)\n  GROUP BY window_start, country\n)\nSELECT window_start, window_end, country, viewers, carters, purchasers,\n       view_to_cart_rate, cart_to_buy_rate\nFROM cold_deduplicated\nUNION ALL\nSELECT window_start, window_end, country, viewers, carters, purchasers,\n       view_to_cart_rate, cart_to_buy_rate\nFROM sr_local_db.funnel_summary_direct\nWHERE window_start >= DATE_SUB(CURRENT_TIMESTAMP(), INTERVAL 3 MINUTE)\n\n-- THE SERVING VIEW: the checkpoint owns history, the direct branch owns\n-- only the tail — the cutoff window_start > MAX(checkpoint.window_start)\n-- prevents double-counting. RW-free by construction: stop RisingWave and\n-- this page serves unchanged\nSELECT DATE(window_start) AS day, SUM(viewers) AS viewers,\n  SUM(carters) AS carters, SUM(purchasers) AS purchasers\nFROM sr_local_db.dashboard_funnel_serving_cached_direct\nGROUP BY day ORDER BY day DESC LIMIT 30\n\n-- THE KPI CHIPS above the chart, verbatim — the two edges:\nSELECT MAX(window_start) FROM sr_local_db.funnel_serving_checkpoint\n\nSELECT MAX(window_start) FROM sr_local_db.funnel_summary_direct\n\n-- (the \"MV last refresh\" chip reads the MV's state row from\n-- information_schema.materialized_views)\n\n-- EXPLAIN REFRESH (SR 4.2): the plan the MV refresh WOULD run — which\n-- partitions PCT selects, which predicates it pushes into the Iceberg\n-- scan, the RefreshMode at the foot of the plan — without waiting\n-- 13-117s. Try it on an up-to-date MV too: the plan says what changed.\nEXPLAIN REFRESH MATERIALIZED VIEW sr_local_db.mv_unified_funnel_summary",
    poll:30,
    actions:[{kind:"refresh-mv", mv:"mv_unified_funnel_summary",
-             label:"Force-refresh the unified MV",
+             label:"Refresh the MV (the manual path)",
              cap:"REFRESH … WITH SYNC MODE — can take 13-117s"},
             {kind:"explain-refresh", mv:"mv_unified_funnel_summary",
              label:"Explain the refresh plan",
@@ -779,11 +782,10 @@ const CHAPTERS = [
     "benchmark-catalog", "rewrite-rollup", "workload-groups", "rbac",
     "query-profile"]},
   {n: 5, title: "Federation & the lake", ids: ["lake-write",
-    "duckdb-bridge"]},
+    "duckdb-bridge", "cached-serving"]},
   {n: 6, title: "AI inside the engine", ids: ["python-udfs",
     "llm-adjudication"]},
-  {n: 7, title: "Federation & cost reduction", ids: ["federated-serving",
-    "cached-serving"], rw: true},
+  {n: 7, title: "Federation", ids: ["federated-serving"], rw: true},
 ];
 const _gate = _FEATURE_DECL.find(f => f.id === "rw-required");
 const FEATURE_ORDER = [_FEATURE_DECL[0],
@@ -951,6 +953,17 @@ function route(){
   const hCat = document.getElementById("h-cat");
   hCat.hidden = !f.cat;
   if (f.cat){ hCat.textContent = f.cat; hCat.dataset.cat = f.cat; }
+  // secondary category tags in the header, same as the overview cards
+  const hCat2Old = document.getElementById("h-cat2");
+  if (hCat2Old) hCat2Old.remove();
+  [].concat(f.cat2 || []).forEach((c, idx) => {
+    const t = hCat.cloneNode(true);
+    t.id = "h-cat2" + (idx || "");
+    t.textContent = c; t.dataset.cat = c;
+    // insert in DECLARED order: each tag goes after the previous one
+    const prev = hCat.parentNode.querySelectorAll("[id^=h-cat2]")[idx - 1];
+    hCat.parentNode.insertBefore(t, prev ? prev.nextSibling : hCat.nextSibling);
+  });
   const hChapter = document.getElementById("h-chapter");
   hChapter.hidden = !f.chapter;
   if (f.chapter) hChapter.textContent =
@@ -1216,11 +1229,12 @@ function sqlDetails(container, sql){
   d.appendChild(pre);
   container.appendChild(d);
 }
-function blurbCard(container, paras, vs){
+function blurbCard(container, paras, vs, noGotcha){
   const c = el("div", "card blurb");
-  // convention: the last paragraph is the gotcha
+  // convention: the last paragraph is the gotcha — opt out with noGotcha
+  // (the read-frequency paragraph is information, not a caution)
   paras.forEach((p, i) => c.appendChild(el("p",
-    (i === paras.length - 1 && paras.length > 1) ? "gotcha" : null, p)));
+    (i === paras.length - 1 && paras.length > 1 && !noGotcha) ? "gotcha" : null, p)));
   if (vs) {
     // the point of the whole UI: what this feature buys BECAUSE StarRocks
     // is in the stack, vs what you'd do without it
@@ -1679,13 +1693,21 @@ RENDERERS["federated-serving"] = function(gen){
 
 RENDERERS["cached-serving"] = function(gen){
   stage.innerHTML = "";
-  blurbCard(stage, FE("cached-serving").blurb, FE("cached-serving").vs);
-  const chips = el("div"); stage.appendChild(chips);
-  const div = chartCard(stage, "Cached view — daily funnel", true);
+  blurbCard(stage, FE("cached-serving").blurb, FE("cached-serving").vs, true);
+  // the polled part lives in a fresh host per paint: the chart's
+  // echarts instance and the KPI chips rebuild wholesale; the action
+  // row paints ONCE (paintActionRow appends — a poll would stack cards)
+  const hosts = [];
   const actWrap = el("div"); stage.appendChild(actWrap);
+  paintActionRow(actWrap, FE("cached-serving").actions);
   sqlDetails(stage, FE("cached-serving").sql);
-  get("/api/funnel/cached-vs-live").then(p => {
+  const load = () => get("/api/funnel/cached-vs-live").then(p => {
     if (gen !== routeGen) return;
+    hosts.forEach(h => h.remove()); hosts.length = 0;
+    const wrap = el("div"); stage.insertBefore(wrap, actWrap);
+    hosts.push(wrap);
+    const chips = el("div"); wrap.appendChild(chips);
+    const div = chartCard(wrap, "Cached view — daily funnel", true);
     if (chartError(div, p)) return;
     const rows = rowsBy(p).reverse();
     // stacked area: the MV's daily snapshot as composition — the bands'
@@ -1697,9 +1719,13 @@ RENDERERS["cached-serving"] = function(gen){
       {name: "purchasers", key: "purchasers", hex: PALETTE[2]},
     ];
     mount(div, {
-      grid: Object.assign({}, baseChart().grid, {right: 24}),
+      grid: Object.assign({}, baseChart().grid, {right: 56}),
       xAxis: Object.assign(baseChart().xAxis, {type: "category", data: rows.map(r => r.day),
-        boundaryGap: false}),
+        boundaryGap: false,
+        // the max label must render whole — an edge-clipped "2026-12-30"
+        // read as "2025-12-30" (user catch)
+        axisLabel: Object.assign({}, baseChart().xAxis.axisLabel,
+                                 {showMaxLabel: true})}),
       yAxis: Object.assign(baseChart().yAxis, {type: "value"}),
       series: stages.map(s => ({
         name: s.name, type: "line", stack: "funnel", data: rows.map(r => Number(r[s.key])),
@@ -1708,15 +1734,59 @@ RENDERERS["cached-serving"] = function(gen){
           type: "linear", x: 0, y: 0, x2: 0, y2: 1,
           colorStops: [{offset: 0, color: s.hex + "55"}, {offset: 1, color: s.hex + "14"}]}}})),
     });
-    chips.innerHTML = "";
+    // the payload's times are UTC-naive strings from SR — parse as UTC
+    // and render in the VIEWER's timezone (user catch: "not in my local
+    // timezone"); each chip's sub says how to read it
+    // dd/mm/yyyy hh24:mi:ss in the viewer's timezone (Greek order, no AM —
+    // user ask); the Date getters render local
+    const loc = (t) => (typeof t === "string" &&
+        /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}/.test(t))
+      ? ((d) => `${String(d.getDate()).padStart(2, "0")}/` +
+          `${String(d.getMonth() + 1).padStart(2, "0")}/${d.getFullYear()} ` +
+          `${String(d.getHours()).padStart(2, "0")}:` +
+          `${String(d.getMinutes()).padStart(2, "0")}:` +
+          `${String(d.getSeconds()).padStart(2, "0")}`)
+        (new Date(t.replace(" ", "T") + "Z"))
+      : (t || "—");
     kpi(chips, [
-      ["MV freshest window", p.meta.mv_max_window_start || "—"],
-      ["direct freshest window", p.meta.direct_max_window_start || "—"],
-      ["MV last refresh", (p.meta.mv || {}).last_refresh_finished_time || "—"],
-      ["MV last refresh state", (p.meta.mv || {}).last_refresh_state || "—"],
+      ["MV covers up to (manual)", loc(p.meta.mv_max_window_start), false,
+       "the async MV's edge — it only moves when refreshed (a 13-117s full re-read)"],
+      ["MV last refresh (manual)", loc((p.meta.mv || {}).last_refresh_finished_time),
+       false, `when the copy was rebuilt — state ${(p.meta.mv || {}).last_refresh_state || "—"}`],
+      ["checkpoint covers up to", loc(p.meta.checkpoint_max_window_start), false,
+       "the INCREMENTAL table's edge — the 1-minute task upserts each closed window here; zero Databricks reads"],
+      ["lake appended up to", loc(p.meta.lake_max_window_start), false,
+       "the lake's edge — the watermark task appends each closed window here, every minute"],
+      ["direct recomputes up to", loc(p.meta.direct_max_event_ts), false,
+       "the newest landed event, recomputed from raw at query time — the stored copies haven't absorbed its window yet"],
     ]);
-    paintActionRow(actWrap, FE("cached-serving").actions);
+    // the story, computed from the edges: the CHECKPOINT (the default
+    // mechanism) vs the live recompute — its gap is the 3-minute closure
+    // delay by design; the MV gap only matters if you use the manual path
+    const dm = p.meta.direct_max_window_start, cm = p.meta.checkpoint_max_window_start,
+          mm = p.meta.mv_max_window_start;
+    const mins = (a, b) => (typeof a === "string" && typeof b === "string")
+      ? Math.round((new Date(a.replace(" ", "T") + "Z") -
+                    new Date(b.replace(" ", "T") + "Z")) / 60000) : null;
+    const gapMin = mins(dm, cm), mvGap = mins(dm, mm);
+    const prevNote = wrap.querySelector(".kpi-note");
+    if (prevNote) prevNote.remove();
+    if (gapMin !== null) wrap.appendChild(el("div", "kpi-note",
+      `The checkpoint's edge is ${gapMin} min behind the live edge — the 3-minute closure delay; each closed window upserts within a minute of closing.` +
+      (mvGap !== null && mvGap > 6
+        ? ` The MV alternative sits ${mvGap} min behind — refresh it (the button) to collapse that.`
+        : "")));
   });
+  // the direct branch is LIVE data (funnel_summary_direct over the
+  // Routine-Load tables) — poll it like the other pages do; the MV
+  // branch only moves on the refresh button (user ask, 2026-12-30)
+  const iv = setInterval(() => {
+    if (!document.hidden && gen === routeGen) load();
+  }, 10000);
+  const ivWatch = setInterval(() => {
+    if (!document.body.contains(stage)) { clearInterval(iv); clearInterval(ivWatch); }
+  }, 5000);
+  load();
 };
 
 RENDERERS["ingest-aggregates"] = function(gen){
@@ -4682,17 +4752,15 @@ const LINEAGE = {
 
   "cached-serving": { nodes: merge(_FB).nodes.concat([
       {id:"databricks_uc", label:"databricks_uc", type:"C", sub:"external catalog — the lake", ly:0},
-      {id:"risingwave", label:"risingwave", type:"C", sub:"external catalog — live RW link", ly:0},
-      {id:"funnel_summary_historical", label:"funnel_summary_historical", type:"T", sub:"Iceberg history in the lake", ly:1},
-      {id:"rw_funnel_summary", label:"risingwave.public.funnel_summary", type:"R", sub:"RW MV — the hot branch", ly:1},
-      {id:"mv_unified_funnel_summary", label:"mv_unified_funnel_summary", type:"V", sub:"MANUAL-refresh MV — the STORED checkpoint (13-117s rebuild, Dagster-warmed)", ly:2},
-      {id:"hot_funnel_summary", label:"hot_funnel_summary", type:"T", sub:"20s direct branch — reads RW live through the catalog", ly:2},
-      {id:"dashboard_funnel_serving_cached_direct", label:"dashboard_funnel_serving_cached_direct", type:"V", sub:"serving view — the cutoff window_start > MAX(mv.window_start) prevents double-counting; nothing here touches RW at query time once built", ly:3},
+      {id:"funnel_summary_historical", label:"funnel_summary_historical", type:"T", sub:"Iceberg history in the lake (the watermark task appends)", ly:1},
+      {id:"mv_unified_funnel_summary", label:"mv_unified_funnel_summary", type:"V", sub:"MANUAL-refresh MV — the manual alternative (13-117s full re-read); seeds the checkpoint", ly:2},
+      {id:"funnel_serving_checkpoint", label:"funnel_serving_checkpoint", type:"T", sub:"SR-local PRIMARY KEY table — the 1-minute task's incremental checkpoint", ly:2},
+      {id:"dashboard_funnel_serving_cached_direct", label:"dashboard_funnel_serving_cached_direct", type:"V", sub:"serving view — the cutoff window_start > MAX(checkpoint.window_start) prevents double-counting; nothing here touches RW", ly:3},
     ]), edges: merge(_FB).edges.concat([
       ["databricks_uc","funnel_summary_historical"], ["funnel_summary_historical","mv_unified_funnel_summary"],
-      ["risingwave","rw_funnel_summary"], ["rw_funnel_summary","hot_funnel_summary"],
-      ["mv_unified_funnel_summary","dashboard_funnel_serving_cached_direct"],
-      ["hot_funnel_summary","dashboard_funnel_serving_cached_direct"],
+      ["mv_unified_funnel_summary","funnel_serving_checkpoint"],
+      ["funnel_summary_direct","funnel_serving_checkpoint"],
+      ["funnel_serving_checkpoint","dashboard_funnel_serving_cached_direct"],
       ["funnel_summary_direct","dashboard_funnel_serving_cached_direct"],
     ]),
     surfaces: {"Cached view — daily funnel":"dashboard_funnel_serving_cached_direct"} },
