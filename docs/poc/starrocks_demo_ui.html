@@ -4252,6 +4252,9 @@ RENDERERS["lake-write"] = function(gen){
     const snaps = (p.meta.snapshots || {}).rows || [];
     kpi(chips, [
       ["Rows in the lake", rows.length],
+      // each write destination gets its own counter: the MERGE action
+      // moves the lakekeeper chips, the append action moves this one
+      ["Databricks appends", p.meta.databricks_rows ?? "—"],
       ["Snapshots (commits)", snaps.length
         ? snaps[0][0] : (p.meta.snapshots || {}).rows || "—"],
       // the catalog matrix — the page's one-glance answer to "where can

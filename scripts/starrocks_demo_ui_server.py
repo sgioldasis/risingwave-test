@@ -2587,13 +2587,18 @@ def _build_lake_write_state():
         uc = _query(
             "SELECT id, val FROM databricks_uc.sr_poc_vented_test2."
             "iceberg_write_test ORDER BY id DESC LIMIT 5")
+        uc_count = _query("SELECT COUNT(*) FROM databricks_uc."
+                          "sr_poc_vented_test2.iceberg_write_test")
         databricks = {"columns": uc["columns"], "rows": uc["rows"],
                       "error": None}
+        databricks_rows = uc_count["rows"][0][0]
     except Exception as exc:  # noqa: BLE001
         databricks = {"columns": [], "rows": [],
                       "error": _classify_error(exc)}
+        databricks_rows = None
     return {"columns": rows["columns"], "rows": rows["rows"],
-            "meta": {"snapshots": snaps, "databricks": databricks}}
+            "meta": {"snapshots": snaps, "databricks": databricks,
+                     "databricks_rows": databricks_rows}}
 
 
 def _action_bench_query(_body):
