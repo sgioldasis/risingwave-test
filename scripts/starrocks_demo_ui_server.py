@@ -223,7 +223,7 @@ def _json_safe(v):
     return v
 
 
-def _connect(rewrite_off=False, read_timeout=None):
+def _connect(rewrite_off=False, read_timeout=None, db=None):
     kwargs = dict(
         host=HOST, port=PORT, user=USER, password=PASSWORD,
         connect_timeout=3, charset="utf8mb4",
@@ -232,13 +232,18 @@ def _connect(rewrite_off=False, read_timeout=None):
         kwargs["init_command"] = REWRITE_OFF_INIT
     if read_timeout:
         kwargs["read_timeout"] = read_timeout
+    if db:
+        # a session current-database: CREATE DICTIONARY resolves its USING
+        # table against the CONNECTION's database and rejects a qualified
+        # name — a plain _query connection has none (probed 2026-12-30)
+        kwargs["db"] = db
     return pymysql.connect(**kwargs)
 
 
-def _query(sql, rewrite_off=False, read_timeout=None):
+def _query(sql, rewrite_off=False, read_timeout=None, db=None):
     """Run one statement; return {"columns", "rows", "took_ms"}."""
     t0 = time.monotonic()
-    conn = _connect(rewrite_off=rewrite_off, read_timeout=read_timeout)
+    conn = _connect(rewrite_off=rewrite_off, read_timeout=read_timeout, db=db)
     try:
         with conn.cursor() as cur:
             cur.execute(sql)
@@ -2701,6 +2706,290 @@ def _action_uc_append(_body):
                                 "side anytime (DESCRIBE HISTORY)"}}
 
 
+# ----------------------------------------------------------- vector search
+
+# The vector/ANN page's catalog: 40 synthetic casino games across 4 genre
+# clusters, 8-dim embeddings. DETERMINISTIC (fixed seed) so clusters stay
+# stable across seeds and restarts; honestly labeled synthetic — the page
+# teaches the SEARCH mechanics, not embedding quality.
+_VECTOR_DIM = 8
+_VECTOR_CLUSTERS = {
+    # the first two dims are the genre's QUADRANT — the page's scatter plots
+    # dims 1–2, so each cluster sits as its own visible corner (caught live:
+    # the first seed put three clusters in the same corner of dims 1–2 and
+    # the map collapsed); the remaining six dims carry more signal so the
+    # 8-dim cosine ranking is not decided by the plot dims alone
+    "slots":    [0.90, 0.90, 0.10, 0.10, 0.10, 0.10, 0.15, 0.10],
+    "poker":    [0.10, 0.90, 0.90, 0.10, 0.10, 0.10, 0.10, 0.10],
+    "roulette": [0.90, 0.10, 0.10, 0.10, 0.90, 0.10, 0.10, 0.15],
+    "crash":    [0.10, 0.10, 0.10, 0.90, 0.10, 0.90, 0.10, 0.10],
+}
+
+
+def _vector_catalog():
+    import random
+    rng = random.Random(20261230)
+    out = []
+    for gi, (genre, center) in enumerate(_VECTOR_CLUSTERS.items()):
+        for i in range(10):
+            vec = [round(min(0.99, max(0.01, c + rng.uniform(-0.06, 0.06))), 3)
+                   for c in center]
+            out.append((genre, gi * 10 + i + 1, f"{genre}_{i + 1:02d}", vec))
+    return out
+
+
+def _ensure_vector_games():
+    """The vector page's table + index, idempotently. Probed live on
+    4.2.1 shared-data (2026-12-30): the column must be NOT NULL, the
+    analyzer demands index_type + dim + metric_type, and the index builds
+    ASYNC as a schema-change job (shadow tablets) — CREATE returns in ~1s
+    and the ANN path goes VECTORINDEX: ON only when the job FINISHES."""
+    _query(
+        "CREATE TABLE IF NOT EXISTS sr_local_db.vector_games ("
+        "id INT, game VARCHAR(64), genre VARCHAR(16), "
+        "vec ARRAY<FLOAT> NOT NULL) "
+        "DUPLICATE KEY(id) DISTRIBUTED BY HASH(id)")
+    idx = _query("SHOW INDEX FROM sr_local_db.vector_games")
+    present = any(r[2] == "vidx_games" for r in idx["rows"])
+    if present:
+        return {"index_created": False}
+    _query(
+        'CREATE INDEX vidx_games ON sr_local_db.vector_games (vec) '
+        'USING VECTOR ("index_type"="hnsw", "dim"="8", '
+        '"metric_type"="cosine_similarity")')
+    return {"index_created": True}
+
+
+def _vector_index_state():
+    """The vector index's async build state ('FINISHED' = ANN ready) — the
+    schema-change job row for the page's table, None before first ensure."""
+    jobs = _query("SHOW ALTER TABLE COLUMN FROM sr_local_db")
+    for r in jobs["rows"]:
+        if r[1] == "vector_games":
+            return r[9]
+    return None
+
+
+def _action_vector_seed(_body):
+    """One click builds the whole demo: the table, the VECTOR index
+    (skipped when SHOW INDEX already lists it), and the 40-game catalog
+    once (COUNT=0 guard). Every later click is a no-op that reports state
+    — the seed is deterministic, so the clusters never drift."""
+    ensure = _ensure_vector_games()
+    n = _query("SELECT COUNT(*) FROM sr_local_db.vector_games")
+    count = n["rows"][0][0]
+    inserted = 0
+    if count == 0:
+        catalog = _vector_catalog()
+        values = ", ".join(
+            f"({gid}, '{game}', '{genre}', [{','.join(str(v) for v in vec)}])"
+            for genre, gid, game, vec in catalog)
+        _query("INSERT INTO sr_local_db.vector_games (id, game, genre, vec) "
+               f"VALUES {values}")
+        inserted = len(catalog)
+        count = inserted
+    state = _vector_index_state()
+    summary = (f"catalog ready: {count} games" +
+               (f" ({inserted} inserted now)" if inserted else " (already seeded)") +
+               f"; vector index " +
+               ("created — building asynchronously" if ensure["index_created"]
+                else f"present (build state: {state or 'unknown'})"))
+    return {"columns": [], "rows": [],
+            "meta": {"seeded": inserted, "rows": count,
+                     "index_created": ensure["index_created"],
+                     "index_state": state, "summary": summary}}
+
+
+def _action_vector_search(_body):
+    """One click = one full comparison at the SAME query vector: the exact
+    brute-force top-6 (cosine_similarity — works with or without the
+    index) vs the ANN path (approx_cosine_similarity + the ann_params
+    hint). Probed live 2026-12-30: the approx call MUST sit in the select
+    list — an order-by-only shape silently plans VECTORINDEX: OFF. The
+    query game rotates per click, so repeated clicks land in different
+    clusters."""
+    import random
+    games = _query("SELECT id, game, vec FROM sr_local_db.vector_games "
+                   "ORDER BY id")
+    if not games["rows"]:
+        raise ValueError("the catalog is empty — press 'Build the catalog' first")
+    qid, qgame, qvec = random.choice(games["rows"])
+    # the MySQL wire carries ARRAY<FLOAT> as the bracketed text form
+    # '[0.928,0.808,...]' — iterate floats, not characters (caught live:
+    # a str-join of the wire string built [[,0,.,1,...] and a 1064)
+    if isinstance(qvec, str):
+        qvec = [float(x) for x in qvec.strip("[]").split(",") if x.strip()]
+    qlit = "[" + ",".join(str(v) for v in qvec) + "]"
+    t0 = time.monotonic()
+    exact = _query(
+        "SELECT id, game, genre, cosine_similarity(vec, " + qlit + ") AS score "
+        "FROM sr_local_db.vector_games ORDER BY score DESC LIMIT 6")
+    ms_exact = int((time.monotonic() - t0) * 1000)
+    t1 = time.monotonic()
+    ann = _query(
+        'SELECT /*+ SET_VAR(ann_params=\'{"efsearch":"64"}\') */ '
+        "id, game, genre, approx_cosine_similarity(" + qlit + ", vec) AS score "
+        "FROM sr_local_db.vector_games ORDER BY score DESC LIMIT 6")
+    ms_ann = int((time.monotonic() - t1) * 1000)
+    agree = len({r[0] for r in exact["rows"]} & {r[0] for r in ann["rows"]})
+    return {"columns": exact["columns"], "rows": exact["rows"],
+            "meta": {"query_id": qid, "query_game": qgame,
+                     "query_vector": qvec,
+                     "ann_columns": ann["columns"], "ann_rows": ann["rows"],
+                     "ms_exact": ms_exact, "ms_ann": ms_ann,
+                     "agreement": agree, "efsearch": 64,
+                     "summary": f"query {qgame}: exact top-6 in {ms_exact} ms, "
+                                f"ANN top-6 in {ms_ann} ms — {agree}/6 of the "
+                                "ANN hits match the exact result"}}
+
+
+def _build_vector_state():
+    """The vector page's poll: the catalog scatter (dims 0–1, colored by
+    genre), row count, index properties, and the index's async build
+    state ('FINISHED' = the ANN path is ready)."""
+    out = {}
+    cnt = _query("SELECT COUNT(*) FROM sr_local_db.vector_games")
+    out["rows_n"] = cnt["rows"][0][0]
+    if out["rows_n"]:
+        cats = _query("SELECT id, game, genre, vec FROM "
+                      "sr_local_db.vector_games ORDER BY id")
+        # the wire carries ARRAY<FLOAT> as bracketed text — hand the
+        # renderer real floats (same parse as the search action)
+        def _vec(v):
+            if isinstance(v, str):
+                return [float(x) for x in v.strip("[]").split(",") if x.strip()]
+            return v
+        out["catalog"] = {"columns": cats["columns"],
+                          "rows": [r[:3] + [_vec(r[3])] for r in cats["rows"]]}
+    idx = _query("SHOW INDEX FROM sr_local_db.vector_games")
+    out["index"] = idx["rows"][0][10] if idx["rows"] else None
+    out["index_state"] = _vector_index_state()
+    return {"columns": [], "rows": [], "meta": out}
+
+
+# ------------------------------------------------------------- dictionary
+
+# The dictionary page's demo: a support-routing lookup (country → team +
+# SLA hours), UI-owned like vector_games. Value types are RESTRICTED
+# (INT/BIGINT/VARCHAR/DATE/DATETIME/BOOLEAN — no DOUBLE/DECIMAL; probed
+# 2026-12-30), which is why the demo's money columns can't ride a
+# dictionary — the page says so explicitly.
+_DICT_DB = "sr_local_db"
+_DICT_TABLE = "dict_support_src"
+_DICT_NAME = "dict_support"
+_DICT_ROWS = [
+    ("GR", "payments-eu", 4), ("ES", "payments-eu", 6),
+    ("PT", "payments-eu", 6), ("IT", "payments-south", 8),
+    ("RO", "payments-south", 12), ("CY", "payments-eu", 8),
+]
+
+
+def _ensure_dict_demo():
+    """The source table + the DICTIONARY, idempotently. Probed 2026-12-30:
+    CREATE DICTIONARY resolves USING against the CONNECTION's current
+    database (a qualified name is passed through literally and 'does not
+    exist'), so the statement runs on a db=sr_local_db connection."""
+    _query(f"""CREATE TABLE IF NOT EXISTS {_DICT_DB}.{_DICT_TABLE} (
+        country VARCHAR(8), team VARCHAR(24), sla_hours INT)
+        DUPLICATE KEY(country) DISTRIBUTED BY HASH(country)""")
+    n = _query(f"SELECT COUNT(*) FROM {_DICT_DB}.{_DICT_TABLE}")
+    seeded = 0
+    if n["rows"][0][0] == 0:
+        vals = ", ".join(f"('{c}','{t}',{h})" for c, t, h in _DICT_ROWS)
+        _query(f"INSERT INTO {_DICT_DB}.{_DICT_TABLE} VALUES {vals}")
+        seeded = len(_DICT_ROWS)
+    d = _query("SHOW DICTIONARY")
+    if not any(r[1] == _DICT_NAME for r in d["rows"]):
+        # the USING table name MUST be unqualified; the current database
+        # comes from the connection (db=_DICT_DB), not from the name
+        _query(f"CREATE DICTIONARY {_DICT_NAME} USING {_DICT_TABLE} "
+               "(country KEY, team VALUE, sla_hours VALUE)", db=_DICT_DB)
+        # the value cache loads ASYNC (state REFRESHING → FINISHED; a
+        # lookup before FINISHED fails 'no cache for dictionary') — the
+        # explicit REFRESH kicks it, matching the page's manual-refresh story
+        _query(f"REFRESH DICTIONARY {_DICT_NAME}", db=_DICT_DB)
+    return {"seeded": seeded}
+
+
+def _action_dict_seed(_body):
+    ensure = _ensure_dict_demo()
+    d = _query("SHOW DICTIONARY")
+    row = next((r for r in d["rows"] if r[1] == _DICT_NAME), None)
+    state = row[7] if row else "?"
+    src = _query(f"SELECT COUNT(*) FROM {_DICT_DB}.{_DICT_TABLE}")
+    summary = (f"dictionary {_DICT_NAME} ready: "
+               f"{src['rows'][0][0]} support rows" +
+               (f" ({ensure['seeded']} inserted now)" if ensure["seeded"]
+                else " (already seeded)") +
+               f" — build state {state}")
+    return {"columns": [], "rows": [], "meta": {
+        "seeded": ensure["seeded"], "rows": src["rows"][0][0],
+        "state": state, "summary": summary}}
+
+
+def _action_dict_lookup(_body):
+    """One click = one rotating country, looked up THREE ways: the
+    dictionary_get cache, the plain JOIN over the source table, and the
+    missing-key contrast — a key with no team ERRORS by default (the
+    verbatim BE message, captured server-side) and returns NULL with the
+    null_if_not_exist flag (the LEFT-JOIN behavior, opt-in)."""
+    import random
+    d = _query("SHOW DICTIONARY")
+    row = next((r for r in d["rows"] if r[1] == _DICT_NAME), None)
+    if not row:
+        raise ValueError("the dictionary does not exist yet — "
+                         "press 'Build the dictionary' first")
+    if row[7] != "FINISHED":
+        _query(f"REFRESH DICTIONARY {_DICT_NAME}", db=_DICT_DB)
+        raise ValueError(f"the dictionary cache is still loading "
+                         f"(state {row[7]}) — a lookup now would fail with "
+                         "'no cache for dictionary'; press again in a "
+                         "few seconds")
+    country, team, sla = random.choice(_DICT_ROWS)
+    t0 = time.monotonic()
+    hit = _query("SELECT dictionary_get('dict_support', '" + country +
+                 "') AS got", db=_DICT_DB)
+    ms_dict = int((time.monotonic() - t0) * 1000)
+    t1 = time.monotonic()
+    join = _query(f"SELECT team, sla_hours FROM {_DICT_DB}.{_DICT_TABLE} "
+                  f"WHERE country = '{country}'")
+    ms_join = int((time.monotonic() - t1) * 1000)
+    # the missing-key contrast, both behaviors, captured live
+    try:
+        _query("SELECT dictionary_get('dict_support', 'XX') AS got",
+               db=_DICT_DB)
+        missing_error = None
+    except Exception as exc:  # noqa: BLE001 — the verbatim message IS the lesson
+        missing_error = str(exc)
+    miss_null = _query("SELECT dictionary_get('dict_support', 'XX', true) "
+                       "AS got", db=_DICT_DB)
+    return {"columns": join["columns"], "rows": join["rows"],
+            "meta": {"country": country, "team": team, "sla": sla,
+                     "got": hit["rows"][0][0],
+                     "ms_dict": ms_dict, "ms_join": ms_join,
+                     "missing_error": missing_error,
+                     "missing_null": miss_null["rows"][0][0],
+                     "summary": f"{country} → {team} (SLA {sla}h) via "
+                                f"dictionary_get in {ms_dict} ms — the JOIN "
+                                f"equivalent took {ms_join} ms; an unknown "
+                                "country ERRORS by default and returns NULL "
+                                "with null_if_not_exist"}}
+
+
+def _build_dict_state():
+    """The dictionary page's poll: the dictionary's own SHOW row (state,
+    keys, values), the source rows, and the SLA bars."""
+    out = {}
+    d = _query("SHOW DICTIONARY")
+    row = next((r for r in d["rows"] if r[1] == _DICT_NAME), None)
+    out["dict"] = ({"state": row[7], "source": row[4],
+                    "keys": row[5], "values": row[6]} if row else None)
+    src = _query(f"SELECT country, team, sla_hours FROM {_DICT_DB}."
+                 f"{_DICT_TABLE} ORDER BY sla_hours DESC")
+    out["source"] = {"columns": src["columns"], "rows": src["rows"]}
+    return {"columns": [], "rows": [], "meta": out}
+
+
 ACTIONS = {
     "stream-load": _action_stream_load,
     "delete-via-load": _action_delete_via_load,
@@ -2718,6 +3007,10 @@ ACTIONS = {
     "json-seed": _action_json_seed,
     "rbac-probe": _action_rbac_probe,
     "window-seed": _action_window_seed,
+    "vector-seed": _action_vector_seed,
+    "vector-search": _action_vector_search,
+    "dict-seed": _action_dict_seed,
+    "dict-lookup": _action_dict_lookup,
 }
 
 # ------------------------------------------------------------- live stream
@@ -3119,6 +3412,8 @@ ENDPOINTS = {
     "demo/delete-rows": (10, _build_delete_rows),
     "demo/delete-history": (5, _build_delete_history),
     "profile": (10, _build_profile),
+    "vector/state": (10, _build_vector_state),
+    "dict/state": (10, _build_dict_state),
 }
 
 FAVICON = ("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' "

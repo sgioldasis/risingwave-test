@@ -323,8 +323,14 @@ function get(path){
     .then(r => r.json());
 }
 function post(path, body){
+  // a failed fetch (server blip, aborted connection) must come back as a
+  // payload, not a rejection — a raw throw left the action button disabled
+  // forever (user catch 2026-12-30: "clicked twice, nothing happened")
   return fetch(path, {method:"POST", headers:{"Content-Type":"application/json"},
-                      body: JSON.stringify(body || {})}).then(r => r.json());
+                      body: JSON.stringify(body || {})})
+    .then(r => r.json())
+    .catch(e => ({error: "the UI server did not answer — press the " +
+      "button again (" + (e && e.message ? e.message : "connection failed") + ")"}));
 }
 function col(payload, name){ const i = payload.columns.indexOf(name); return i; }
 function rowsBy(payload){
@@ -630,6 +636,22 @@ const _FEATURE_DECL = [
    vs:{with:"Every rollup granularity in ONE scan of the base join.", without:"Four queries — or a UNION ALL of four GROUP BYs — four scans of the expensive join."},
    sql:"-- THE MECHANISM: ONE scan, FOUR granularities. GROUPING() = 1 marks a\n-- dimension collapsed to its '(all countries)' / '(all days)' row.\n-- The four sets: per country / per day / per both / the grand total.\n-- The alternative is four queries —\n-- four scans of the expensive join. The table below shows the flags flip\n-- as rows move between levels\nSELECT COALESCE(u.country, '(all countries)') AS country,\n  COALESCE(CAST(DATE(p.event_time) AS VARCHAR), '(all days)') AS day,\n  COUNT(*) AS page_views,\n  GROUPING(u.country) AS g_country, GROUPING(DATE(p.event_time)) AS g_day\nFROM sr_local_db.page_views_direct p\n  JOIN sr_local_db.dim_users u ON p.user_id = u.user_id\nGROUP BY GROUPING SETS ((u.country), (DATE(p.event_time)),\n  (u.country, DATE(p.event_time)), ())",
    poll:30},
+  {id:"dictionary-lookup", value:{perf:2,dev:3,rti:2,ai:0}, cat:"SQL", title:"Dictionary tables — the lookup cache",
+   superset:null,
+   doc:"https://docs.starrocks.io/docs/sql-reference/sql-functions/dictionary_get/",
+   sub:"One dictionary_get per key — values from the engine's own cache, no join",
+   blurb:[
+     "A DICTIONARY is a key→value cache the engine builds FROM a table: point it at (country KEY, team VALUE, sla_hours VALUE) and queries fetch values BY KEY — dictionary_get('dict_support', 'GR') — without joining, without touching the base table, without reading any rows but the answer. The mechanism sits between a JOIN and a materialized view: the cache is engine-built and engine-owned, the refresh is EXPLICIT (REFRESH DICTIONARY — this build auto-disables the refresh schedule: 'disable auto schedule for refreshing'), and the lookup is a scalar function you can put anywhere an expression goes.",
+     "The probe hit four walls, all structural: ① the USING table resolves against the CONNECTION's current database — a qualified name is passed through literally and 'does not exist'; ② the consumer statements (dictionary_get, REFRESH, DROP) want the UNQUALIFIED dictionary name — only CREATE and SHOW accept db.name; ③ value columns are restricted to INT/BIGINT/VARCHAR/DATE/DATETIME/BOOLEAN — DOUBLE, FLOAT and DECIMAL are rejected ('dictionary value column type not supported: double'), so this demo's DECIMAL money can NOT ride a dictionary; ④ the value cache loads ASYNC (state REFRESHING → FINISHED, kicked by REFRESH DICTIONARY) — a lookup before FINISHED fails 'no cache for dictionary'.",
+     "The sharpest edge is the MISSING KEY: dictionary_get on an unknown key is a hard ERROR ('key not found in dictionary cache: BE:10001' — kept verbatim below), not a NULL. The LEFT-JOIN behavior is OPT-IN: the third argument true — dictionary_get('dict_support', 'XX', true) — returns NULL instead. A join forgives unknown keys by default; the dictionary makes you CHOOSE, which is the safer default for a cache.",
+     "The honesty note: at 6 rows the JOIN is exactly as fast (the receipt shows both timings — a wash, as it should be at this scale). The dictionary earns its keep at scale and by NOT paying the join at all; this page teaches the mechanism, the constraints and the error model, on data small enough to check by eye."],
+   vs:{with:"Key→value enrichment the engine owns: no join to plan, no base-table read per lookup, and a typed error model you can see — plus the constraints (value types, manual refresh) stated up front.",
+       without:"Joining a small dimension on every enrichment query, or shoving a cache into the app layer where every service re-implements the invalidation."},
+   sql:"-- THE SOURCE: any table with a key column and VALUE-legal columns\n-- (INT/BIGINT/VARCHAR/DATE/DATETIME/BOOLEAN — no DOUBLE/DECIMAL/FLOAT)\nCREATE TABLE sr_local_db.dict_support_src (\n  country VARCHAR(8), team VARCHAR(24), sla_hours INT\n) DUPLICATE KEY(country) DISTRIBUTED BY HASH(country);\n\n-- THE DICTIONARY: keys and values named IN the statement. GOTCHA ①:\n-- the USING table resolves against the CONNECTION's current database —\n-- a qualified name is passed through literally ('does not exist').\n-- USE sr_local_db; then:\nCREATE DICTIONARY dict_support USING dict_support_src\n  (country KEY, team VALUE, sla_hours VALUE);\n\n-- GOTCHA ②: consumers want the UNQUALIFIED name (only CREATE/SHOW take\n-- db.name). GOTCHA ④: the cache loads async — REFRESH DICTIONARY kicks\n-- it; a lookup before FINISHED fails 'no cache for dictionary'.\nREFRESH DICTIONARY dict_support;\n\n-- THE LOOKUP: a scalar function, anywhere an expression goes\nSELECT dictionary_get('dict_support', 'GR');\n-- → {\"team\":\"payments-eu\",\"sla_hours\":4}\n\n-- THE MISSING KEY — the page's sharpest edge:\nSELECT dictionary_get('dict_support', 'XX');\n-- → ERROR (1064, 'key not found in dictionary cache: BE:10001')\nSELECT dictionary_get('dict_support', 'XX', true);\n-- → NULL — the LEFT-JOIN behavior, OPT-IN\n\n-- THE EQUIVALENT JOIN (what the cache replaces):\nSELECT team, sla_hours FROM sr_local_db.dict_support_src\nWHERE country = 'GR';",
+   actions:[{kind:"dict-seed", label:"Build the dictionary",
+             cap:"Idempotent: the source table (6 support rows), the DICTIONARY and its cache load (REFRESHING → FINISHED, tracked on the chip) — a second click changes nothing"},
+            {kind:"dict-lookup", label:"Look up a country",
+             cap:"One rotating country, three ways: dictionary_get (the cache), the plain JOIN (the same answer), and the unknown-key contrast — the verbatim ERROR vs the opt-in NULL"}]},
   {id:"json-type", value:{perf:2,dev:4,rti:1,ai:0}, cat:"SQL", title:"JSON columns — the schema that lives in the data",
    superset:null,
    doc:"https://docs.starrocks.io/docs/sql-reference/sql-functions/json_functions/construct_json/json_object/",
@@ -745,6 +767,22 @@ const _FEATURE_DECL = [
    poll:10,
    actions:[{kind:"adjudicate-now", label:"Review the next purchase now",
              cap:"The newest unseen purchase → ai_risk → sr_purchase_risk_raw — exactly the INSERT the task runs, once, with timing"}]},
+  {id:"vector-search", value:{perf:4,dev:4,rti:2,ai:4}, fresh:"near", cat:"AI Integration", title:"Vector search — find games like this one",
+   superset:null,
+   doc:"https://docs.starrocks.io/docs/table_design/indexes/vector_index/",
+   sub:"Exact brute-force vs the ANN index — one query vector, two searches, one engine",
+   blurb:[
+     "StarRocks searches by SIMILARITY, not just by filters. Give each game an embedding — here 8 numbers summarizing its gameplay profile (SYNTHETIC and honestly labeled: the page teaches the search mechanics, not embedding quality) — and the engine finds the games closest to any point in that space. One column shape (an ARRAY<FLOAT>, NOT NULL) with a VECTOR index on it, and two ways to search: EXACT — cosine_similarity over every row, brute force, always correct; and ANN — approx_cosine_similarity, where the HNSW graph index narrows the scan to a handful of candidates before the scores are computed. At 40 rows the two agree 6/6; at billions the index is the difference between a lookup and a full scan.",
+     "The probe hit three walls, all structural, all verbatim from the engine: ① the column must be NOT NULL ('The vector index can only build on non-nullable column'); ② the analyzer demands the index properties in steps — index_type, then dim, then metric_type (each error names the next; the accepted metrics are l2_distance, cosine_similarity and inner_product); ③ the index builds ASYNC as a schema-change job (shadow tablets, ~30s at this scale) — CREATE INDEX returns immediately, and the ANN path switches on only when that job FINISHES (the chip tracks it).",
+     "One planner rule the probe caught: the approx function must sit IN the select list — an order-by-only shape silently plans VECTORINDEX: OFF and brute-forces anyway. The page's searches always project the score, and the EXPLAIN-able marker is the truth: VECTORINDEX: ON. The hint ann_params='{\"efsearch\":\"…\"}' tunes the graph search's precision-speed tradeoff (higher = better recall, slower); with no hint the engine adapts around the index's efconstruction.",
+     "Press 'Build the catalog' once (idempotent: table + index + 40 deterministic games — the seed is fixed, so clusters never drift), then 'Find similar games': every click picks a rotating query game and runs BOTH searches at the SAME vector, so the table shows the exact and the ANN answer side by side, with the agreement count and both round-trip times. The scatter maps the catalog's first two dimensions — the four genre clusters sit as visible corners, and the query's nearest neighbors are its own cluster."],
+   vs:{with:"Similarity search next to the data — no separate vector database to run, sync or secure; the same table holds the rows and the embeddings, and one SQL statement answers 'what is like this?'.",
+       without:"Shipping every similarity query to a dedicated vector store (another service, another consistency problem), or brute-forcing cosine over the whole table at scale."},
+   sql:"-- THE COLUMN: an ARRAY<FLOAT>, NOT NULL — the index refuses nullable\n-- ('The vector index can only build on non-nullable column')\nCREATE TABLE sr_local_db.vector_games (\n  id INT, game VARCHAR(64), genre VARCHAR(16),\n  vec ARRAY<FLOAT> NOT NULL\n) DUPLICATE KEY(id) DISTRIBUTED BY HASH(id);\n\n-- THE INDEX: hnsw graph + dim + metric — the analyzer demands each in\n-- turn (index_type → dim → metric_type; accepted metrics:\n-- l2_distance, cosine_similarity, inner_product). Builds ASYNC as a\n-- schema-change job: poll SHOW ALTER TABLE COLUMN for FINISHED.\nCREATE INDEX vidx_games ON sr_local_db.vector_games (vec) USING VECTOR\n  (\"index_type\"=\"hnsw\", \"dim\"=\"8\", \"metric_type\"=\"cosine_similarity\");\n\n-- EXACT: brute force over every row — correct, no index needed\nSELECT id, game, genre,\n       cosine_similarity(vec, [0.06,0.17,0.94,0.85,0.07,0.06,0.14,0.19]) AS score\nFROM sr_local_db.vector_games\nORDER BY score DESC LIMIT 6;\n\n-- ANN: the HNSW index proposes candidates; the approx function + the\n-- ann_params hint (efsearch = graph-search candidate list size) drive it.\n-- GOTCHA (probed live): the approx call MUST be in the select list —\n-- order-by-only plans VECTORINDEX: OFF and brute-forces silently.\nSELECT /*+ SET_VAR(ann_params='{\"efsearch\":\"64\"}') */\n  id, game, genre,\n  approx_cosine_similarity([0.06,0.17,0.94,0.85,0.07,0.06,0.14,0.19], vec) AS score\nFROM sr_local_db.vector_games\nORDER BY score DESC LIMIT 6;\n\n-- THE TRUTH MARKER: prefix either search with EXPLAIN —\n-- the scan node prints VECTORINDEX: ON when the index is used.\n\n-- Tuning knobs: CREATE-time \"efconstruction\"/\"m\"/\"quantizer\"\n-- (flat | sq4 | sq8 | pq — size vs recall); query-time ann_params\n-- (efsearch) and enable_vector_index_refine (re-rank quantized results\n-- with exact distances).",
+   actions:[{kind:"vector-seed", label:"Build the catalog",
+             cap:"Idempotent: the table, the VECTOR index (hnsw · cosine · 8 dims), and 40 deterministic synthetic games — a second click changes nothing"},
+            {kind:"vector-search", label:"Find similar games",
+             cap:"One rotating query game, BOTH searches at the same vector: exact cosine vs the ANN path — agreement count + both round-trip times"}]},
   {id:"benchmark-catalog", value:{perf:4,dev:4,rti:1,ai:1}, cat:"Performance", title:"The benchmark catalog — TPC-H out of thin air",
    superset:null,
    doc:"https://docs.starrocks.io/docs/release_notes/release-4.2/",
@@ -821,8 +859,8 @@ const CHAPTERS = [
   {n: 1, title: "Ingestion", ids: ["kafka-ingestion",
     "ingest-aggregates", "stream-load", "sync-rollup-mv", "file-load"]},
   {n: 2, title: "The SQL toolbox", ids: ["asof-join",
-    "approximate-distincts", "grouping-sets", "json-type",
-    "window-functions"]},
+    "approximate-distincts", "grouping-sets", "dictionary-lookup",
+    "json-type", "window-functions"]},
   {n: 3, title: "The table models", ids: ["upsert-semantics",
     "unique-key", "inverted-index", "computed-columns",
     "delete-via-load", "dbt-integration"]},
@@ -832,7 +870,7 @@ const CHAPTERS = [
   {n: 5, title: "Federation & the lake", ids: ["lake-write",
     "duckdb-bridge", "cached-serving"]},
   {n: 6, title: "AI inside the engine", ids: ["python-udfs",
-    "llm-adjudication"]},
+    "llm-adjudication", "vector-search"]},
   {n: 7, title: "Federation", ids: ["federated-serving"], rw: true},
 ];
 const _gate = _FEATURE_DECL.find(f => f.id === "rw-required");
@@ -1704,16 +1742,22 @@ function paintActionRow(container, actions, resultEl){
       const busy = el("div", "receipt",
         BUSY_MESSAGES[a.kind] || "Running…");
       result.appendChild(busy);
-      const r = await post("/api/action/" + a.kind, {mv: a.mv, query: a.query});
-      b.disabled = false;
-      // the busy line is IN-FLIGHT status, not part of the answer — a
-      // finished "Calling…" sitting above "answered in …" read as a stuck
-      // call (seen on the probe page once the result moved under the chart)
-      busy.remove();
-      renderActionResult(result, r, a.kind);
-      // delayed: the stream-load receipt can return a beat before the
-      // transaction is visible to a SELECT — a 1s grace avoids a stale table
-      if (a.after) setTimeout(() => a.after(r), 1000);
+      try {
+        const r = await post("/api/action/" + a.kind, {mv: a.mv, query: a.query});
+        // the busy line is IN-FLIGHT status, not part of the answer — a
+        // finished "Calling…" sitting above "answered in …" read as a stuck
+        // call (seen on the probe page once the result moved under the chart)
+        busy.remove();
+        renderActionResult(result, r, a.kind);
+        // delayed: the stream-load receipt can return a beat before the
+        // transaction is visible to a SELECT — a 1s grace avoids a stale table
+        if (a.after) setTimeout(() => a.after(r), 1000);
+      } finally {
+        // the re-enable MUST survive a failed fetch — it sat after the
+        // await, so one rejected POST bricked the button (user catch:
+        // "clicked twice, nothing happened")
+        b.disabled = false;
+      }
     };
     acts.appendChild(b);
   });
@@ -3664,6 +3708,76 @@ RENDERERS["window-functions"] = function(gen){
       setTimeout(() => chart(true), ms))})));
 };
 
+RENDERERS["dictionary-lookup"] = function(gen){
+  stage.innerHTML = "";
+  blurbCard(stage, FE("dictionary-lookup").blurb, FE("dictionary-lookup").vs);
+  const actWrap = el("div"); stage.appendChild(actWrap);
+  const chips = el("div"); stage.appendChild(chips);
+  const div = chartCard(stage, "The SLA board — each country's support team, straight from the source table", false);
+  const tbl = el("div"); stage.appendChild(tbl);
+  const actHost = el("div", "result"); stage.appendChild(actHost);
+  sqlDetails(stage, FE("dictionary-lookup").sql);
+
+  const paintChips = (m) => {
+    chips.innerHTML = "";
+    kpi(chips, [
+      ["Dictionary", m.dict ? m.dict.state : "not built"],
+      ["Keys", m.dict ? m.dict.keys.replace(/[\[\]]/g, "") : "—"],
+      ["Values", m.dict ? m.dict.values.replace(/[\[\]]/g, "") : "—"],
+      ["Source rows", m.source ? m.source.rows.length : 0],
+    ]);
+  };
+  const paintBoard = (m) => {
+    if (!m.source || !m.source.rows.length) return;
+    mount(div, {
+      grid: Object.assign({}, baseChart().grid, {top: 30}),
+      tooltip: Object.assign(baseChart().tooltip, {trigger: "axis"}),
+      xAxis: Object.assign(baseChart().xAxis, {type: "category",
+        data: m.source.rows.map(r => r[0])}),
+      yAxis: Object.assign(baseChart().yAxis, {type: "value",
+        name: "sla hours", nameTextStyle: {color: C.muted, fontSize: 9}}),
+      series: [{name: "sla hours", type: "bar", barMaxWidth: 26,
+                itemStyle: {color: C.teal},
+                data: m.source.rows.map(r => r[2])}],
+    });
+    tbl.innerHTML = "";
+    tableCard(tbl, "The source table — what the dictionary was built FROM",
+      m.source, 8);
+  };
+  const loadState = (force) => {
+    const url = "/api/dict/state" + (force ? "?force=1" : "");
+    get(url).then(p => {
+      if (gen !== routeGen) return;
+      if (chartError(div, p)) return;
+      paintChips(p.meta || {});
+      paintBoard(p.meta || {});
+    });
+  };
+  loadState(false);
+
+  paintActionRow(actWrap, FE("dictionary-lookup").actions.map(
+    a => ({...a, after: (r) => {
+      if (a.kind === "dict-seed") { loadState(true); return; }
+      if (!r.meta || !r.meta.country) return;
+      loadState(true);
+      // the lookup receipt is rendered by renderActionResult into actHost;
+      // the MISSING-KEY contrast deserves its own verbatim receipts
+      const host = actHost;
+      if (r.meta.missing_error) {
+        const d = el("div", "receipt");
+        d.innerHTML = `<b>unknown key, default</b> → <span style="color:#ef4444">` +
+          `ERROR ${r.meta.missing_error.replace(/</g, "&lt;")}</span>` +
+          ` <span style="color:#9a978d">— a cache miss is an ERROR, not a NULL</span>`;
+        host.appendChild(d);
+      }
+      const d2 = el("div", "receipt");
+      d2.innerHTML = `<b>unknown key, null_if_not_exist</b> → ` +
+        `<b>${r.meta.missing_null ?? "NULL"}</b>` +
+        ` <span style="color:#9a978d">— the LEFT-JOIN behavior, opt-in via the third argument true</span>`;
+      host.appendChild(d2);
+    }})), actHost);
+};
+
 RENDERERS["json-type"] = function(gen){
   stage.innerHTML = "";
   blurbCard(stage, FE("json-type").blurb, FE("json-type").vs);
@@ -4264,6 +4378,177 @@ RENDERERS["llm-adjudication"] = function(gen){
     tableCard(tbl, "Latest verdicts (newest first)", p, 12);
   });
   paintActionRow(actWrap, FE("llm-adjudication").actions);
+};
+
+RENDERERS["vector-search"] = function(gen){
+  stage.innerHTML = "";
+  blurbCard(stage, FE("vector-search").blurb, FE("vector-search").vs);
+  const actWrap = el("div"); stage.appendChild(actWrap);
+  const chips = el("div"); stage.appendChild(chips);
+  const divScatter = chartCard(stage, "The game map — each dot is a game's embedding (dims 1–2), colored by genre", true);
+  // the map must explain itself: the red triangle is the query game — and
+  // paintScatter names it, since "which dot is it pointing at?" proved the
+  // unlabeled triangle reads as a pointer instead of the game's own marker
+  // (user catches 2026-12-30)
+  const mapNote = el("div", "kpi-note");
+  divScatter.parentElement.appendChild(mapNote);
+  const MAP_TAIL = "Each genre holds its own corner because the demo's " +
+    "seed puts it there. One honesty note: the map plots only dims 1–2 " +
+    "of the 8-dim embeddings, so it is a sketch — the searches rank by " +
+    "all 8 dims, and the table below is the actual answer.";
+  const divBars = chartCard(stage, "The two answers — exact vs ANN scores for the top 6 (one query vector)", true);
+  const tbl = el("div"); stage.appendChild(tbl);
+  const actHost = el("div", "result"); stage.appendChild(actHost);
+  sqlDetails(stage, FE("vector-search").sql);
+  const GENRE_COLORS = {slots: C.amber, poker: C.teal,
+                        roulette: C.purple, crash: C.blue};
+  let lastQuery = null;   // the current search's query game — the scatter's star
+  let lastCatalog = null; // the last good catalog payload — the star's source
+
+  const paintChips = (m) => {
+    chips.innerHTML = "";
+    // the raw SHOW INDEX property string said nothing by itself (user
+    // catch: "what is this?") — a readable value + a decode sub-line,
+    // with the numbers interpolated from the engine's own properties
+    let idxVal = m.rows_n ? "not built yet" : "—";
+    let idxSub = "HNSW = Hierarchical Navigable Small World — a layered " +
+      "proximity graph the ANN search walks toward the query, skipping " +
+      "most rows";
+    if (m.index) {
+      const props = Object.fromEntries(
+        m.index.replace(/^\s*VECTOR\(|\)\s*$/g, "").split(",").map(
+          p => p.split("=").map(x => x.trim().replace(/"/g, ""))));
+      idxVal = `${props.index_type} · ${props.metric_type} · ${props.dim} dims`;
+      idxSub = "HNSW = Hierarchical Navigable Small World — a layered " +
+        "proximity graph: the ANN search walks it toward the query, " +
+        "skipping most rows. Knobs verbatim: efconstruction " +
+        `${props.efconstruction} (build depth), m ${props.m} (links per ` +
+        "node); query-time efsearch rides the ann_params hint";
+    }
+    kpi(chips, [
+      ["Games in the catalog", m.rows_n ?? 0],
+      ["Genres (clusters)", m.catalog ? new Set(
+        m.catalog.rows.map(r => r[2])).size : "—"],
+      ["Vector index", idxVal, false, idxSub],
+      ["Index build", m.index_state || "—"],
+    ]);
+  };
+
+  const paintScatter = (catalog) => {
+    if (!catalog || !catalog.rows.length) return;
+    // dims 0–1 separate the four clusters (the seed's corners); the query
+    // game's dot turns RED, bigger, with ITS NAME as a label — a triangle
+    // read as a pointer at a neighbor, and an unlabeled one said nothing
+    // (user catches 2026-12-30)
+    const data = catalog.rows.map(r => {
+      const genre = r[2];
+      const pt = {name: r[1], value: [r[3][0], r[3][1]],
+                  itemStyle: {color: GENRE_COLORS[genre] || C.dim}};
+      if (lastQuery && r[1] === lastQuery) {
+        pt.symbolSize = 15;   // modest bump — 22 dwarfed the cluster (user catch)
+        pt.itemStyle = {color: "#ef4444", borderColor: C.text, borderWidth: 1};
+        pt.label = {show: true, formatter: r[1], position: "top",
+                    color: C.text, fontSize: 11, fontWeight: 600};
+      }
+      return pt;
+    });
+    mapNote.textContent = lastQuery
+      ? `The red dot is ${lastQuery} — the query game itself, recolored ` +
+        "from its genre color (not a pointer at a neighbor). " + MAP_TAIL
+      : "After the first search, the query game's dot turns red and " +
+        "carries its name. " + MAP_TAIL;
+    mount(divScatter, {
+      grid: Object.assign({}, baseChart().grid, {top: 34}),
+      // trigger "item" — the baseChart default is "axis", which never
+      // fires on a scatter: hovering a dot did nothing (user catch)
+      tooltip: Object.assign(baseChart().tooltip, {trigger: "item",
+        formatter: q =>
+        `<b>${q.data.name}</b> · dims 1–2: ${q.data.value.map(v => v.toFixed(2)).join(", ")}`}),
+      legend: Object.assign({}, baseChart().legend, {
+        data: Object.keys(GENRE_COLORS)}),
+      xAxis: Object.assign(baseChart().xAxis, {min: 0, max: 1,
+        name: "dim 1", nameTextStyle: {color: C.muted, fontSize: 9}}),
+      yAxis: Object.assign(baseChart().yAxis, {min: 0, max: 1,
+        name: "dim 2", nameTextStyle: {color: C.muted, fontSize: 9}}),
+      series: [{name: "games", type: "scatter", symbolSize: 12, data}],
+    });
+  };
+
+  const paintBars = (exactRows, annRows) => {
+    const names = exactRows.map(r => r[1]);
+    mount(divBars, {
+      grid: Object.assign({}, baseChart().grid, {top: 34}),
+      tooltip: Object.assign(baseChart().tooltip, {trigger: "axis"}),
+      legend: Object.assign(baseChart().legend,
+        {data: ["exact", "ANN"]}),
+      xAxis: Object.assign(baseChart().xAxis, {type: "category",
+        axisLabel: {color: C.muted, fontSize: 9, interval: 0, rotate: 24},
+        data: names}),
+      yAxis: Object.assign(baseChart().yAxis, {min: 0.9, max: 1.0001,
+        axisLabel: {color: C.muted, fontSize: 9,
+          formatter: v => v.toFixed(2)}}),
+      series: [
+        {name: "exact", type: "bar", barMaxWidth: 16,
+         itemStyle: {color: C.teal},
+         data: exactRows.map(r => Number(r[3]))},
+        {name: "ANN", type: "bar", barMaxWidth: 16,
+         itemStyle: {color: C.amber},
+         data: annRows.map(r => Number(r[3]))},
+      ],
+    });
+  };
+
+  const paintTable = (exactRows, annRows, m) => {
+    tbl.innerHTML = "";
+    const annSet = new Set(annRows.map(r => r[0]));
+    const rows = exactRows.map(r => [r[0], r[1], r[2],
+      Number(r[3]).toFixed(4),
+      annSet.has(r[0]) ? "✓ ANN top-6" : "—"]);
+    tableCard(tbl, `Exact top-6 for ${m.query_game} — ANN hits marked` +
+      ` (agreement ${m.agreement}/6 · exact ${m.ms_exact} ms · ANN ${m.ms_ann} ms)`,
+      {columns: ["id", "game", "genre", "cosine score", "ANN match"],
+       rows}, 6, null,
+      c => c === "cosine score" ? "num" : null);
+    // the result must state WHAT the query does — "find similar to what?"
+    // and "not clear what the query does" are the same gap: the mechanics
+    // lived in the blurb and the SQL block, not at the answer (user catch)
+    const note = el("div", "kpi-note",
+      `The query, in words: take ${m.query_game}'s embedding (8 numbers) ` +
+      "and compare it with EVERY other game's embedding using cosine " +
+      "similarity — 1.0 = same direction (the same kind of game), 0 = " +
+      "unrelated — and return the 6 highest. It runs twice at the same " +
+      "vector: EXACT scans all rows and computes every score; ANN walks " +
+      "the HNSW graph and scores only the candidates it visits.");
+    note.style.marginTop = "10px";
+    tbl.lastChild.appendChild(note);
+  };
+
+  const loadState = (force) => {
+    const url = "/api/vector/state" + (force ? "?force=1" : "");
+    get(url).then(p => {
+      if (gen !== routeGen) return;
+      if (chartError(divScatter, p)) return;
+      paintChips(p.meta || {});
+      lastCatalog = p.meta && p.meta.catalog;
+      paintScatter(lastCatalog);
+    });
+  };
+  loadState(false);
+
+  paintActionRow(actWrap, FE("vector-search").actions.map(
+    a => ({...a, after: (r) => {
+      if (a.kind === "vector-seed") { loadState(true); return; }
+      if (!r.meta || !r.meta.query_game) return;
+      lastQuery = r.meta.query_game;
+      // the star paints SYNCHRONOUSLY from the catalog already in hand —
+      // the after-hook's refetch is generation-guarded, and anything that
+      // re-rendered the route in its window (a ↻ press, an arrow key) left
+      // the map starless while the table showed the answer (user catch)
+      if (lastCatalog) paintScatter(lastCatalog);
+      loadState(true);   // chips freshness; harmless double-paint
+      paintBars(r.rows, r.meta.ann_rows);
+      paintTable(r.rows, r.meta.ann_rows, r.meta);
+    }})), actHost);
 };
 
 RENDERERS["benchmark-catalog"] = function(gen){

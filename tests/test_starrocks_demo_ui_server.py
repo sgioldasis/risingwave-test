@@ -74,9 +74,9 @@ def fake_sr(monkeypatch):
     results: dict = {}
     calls: list = []
 
-    def fake_connect(rewrite_off=False, read_timeout=None):
+    def fake_connect(rewrite_off=False, read_timeout=None, db=None):
         connects.append({"rewrite_off": rewrite_off,
-                         "read_timeout": read_timeout})
+                         "read_timeout": read_timeout, "db": db})
         return FakeConn(results, calls)
 
     monkeypatch.setattr(server, "_connect", fake_connect)
@@ -1570,3 +1570,203 @@ class TestProfile:
         # the payload's rows carry the FIRST query's operator table
         assert p["rows"][0][0].startswith("MERGE_EXCHANGE")
         assert p["columns"][1] == "est rows"
+
+
+# ------------------------------------------------------------- vector search
+
+class TestVectorSearch:
+    """The vector/ANN page (probed live 2026-12-30): table shape, index
+    properties, the seed's idempotency guard, and the two search shapes —
+    the ANN one must carry the ann_params hint AND project the approx call
+    (order-by-only silently plans VECTORINDEX: OFF)."""
+
+    def test_endpoints_registered(self):
+        assert "vector/state" in server.ENDPOINTS
+        assert server.ACTIONS["vector-seed"] is server._action_vector_seed
+        assert server.ACTIONS["vector-search"] is server._action_vector_search
+
+    def test_seed_creates_table_with_not_null_vector(self, fake_sr):
+        set_result(fake_sr, "CREATE TABLE IF NOT EXISTS", [], [])
+        set_result(fake_sr, "CREATE INDEX", [], [])
+        set_result(fake_sr, "SHOW INDEX", ["Index_name", "Column_name"], [])
+        set_result(fake_sr, "COUNT(*)", ["n"], [(0,)])
+        set_result(fake_sr, "INSERT INTO", [], [])
+        set_result(fake_sr, "SHOW ALTER TABLE COLUMN",
+                   ["table", "state"],
+                   [("12152", "vector_games", "2026-12-30 10:00:00",
+                     "2026-12-30 10:00:30", "vector_games", 1, 2,
+                     "0:0", "745", "PENDING", "", None, "86400")])
+        payload = server._action_vector_seed({})
+        create = next(c for c in fake_sr.calls if "CREATE TABLE" in c)
+        assert "vec ARRAY<FLOAT> NOT NULL" in create
+        assert "DUPLICATE KEY(id) DISTRIBUTED BY HASH(id)" in create
+        index = next(c for c in fake_sr.calls if "CREATE INDEX" in c)
+        assert 'USING VECTOR ("index_type"="hnsw"' in index
+        assert '"dim"="8"' in index
+        assert '"metric_type"="cosine_similarity"' in index
+        assert payload["meta"]["seeded"] == 40
+        assert payload["meta"]["rows"] == 40
+
+    def test_seed_second_click_is_a_noop(self, fake_sr):
+        set_result(fake_sr, "CREATE TABLE IF NOT EXISTS", [], [])
+        set_result(fake_sr, "SHOW INDEX",
+                   ["Table", "Seq", "Index_name", "col", "Column_name"],
+                   [("tbl", 0, "vidx_games", "", "vec")])
+        set_result(fake_sr, "COUNT(*)", ["n"], [(40,)])
+        set_result(fake_sr, "SHOW ALTER TABLE COLUMN",
+                   ["table", "state"],
+                   [("12152", "vector_games", "2026-12-30 10:00:00",
+                     "2026-12-30 10:00:30", "vector_games", 1, 2,
+                     "0:0", "745", "FINISHED", "", None, "86400")])
+        payload = server._action_vector_seed({})
+        assert payload["meta"]["seeded"] == 0
+        assert not any("INSERT INTO" in c for c in fake_sr.calls)
+        assert not any("CREATE INDEX" in c for c in fake_sr.calls)
+        assert payload["meta"]["index_created"] is False
+
+    def test_search_runs_exact_and_ann_at_one_vector(self, fake_sr):
+        vec = [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8]
+        set_result(fake_sr, "SELECT id, game, vec",
+                   ["id", "game", "vec"],
+                   [(1, "poker_01", "[" + ",".join(str(v) for v in vec) + "]")])
+        set_result(fake_sr, "cosine_similarity",
+                   ["id", "game", "genre", "score"],
+                   [(1, "poker_01", "poker", 1.0)])
+        set_result(fake_sr, "approx_cosine_similarity",
+                   ["id", "game", "genre", "score"],
+                   [(1, "poker_01", "poker", 1.0)])
+        payload = server._action_vector_search({})
+        exact = next(c for c in fake_sr.calls if "cosine_similarity(vec" in c)
+        ann = next(c for c in fake_sr.calls if "approx_cosine_similarity" in c)
+        # the ANN query carries the hint and PROJECTS the approx call —
+        # order-by-only plans VECTORINDEX: OFF (probed live)
+        assert "ann_params" in ann and "efsearch" in ann
+        assert "/*+ SET_VAR" in ann
+        assert "approx_cosine_similarity(" in ann.split("ORDER BY")[0]
+        assert "ORDER BY score DESC LIMIT 6" in exact
+        assert "ORDER BY score DESC LIMIT 6" in ann
+        # the bracket literal is parsed from the wire's bracketed text —
+        # a str-join built [[,0,.,1,...] live (2026-12-30)
+        assert "[0.1,0.2,0.3,0.4,0.5,0.6,0.7,0.8]" in exact
+        assert payload["meta"]["agreement"] == 1
+
+    def test_search_empty_catalog_is_a_guided_error(self, fake_sr):
+        set_result(fake_sr, "SELECT id, game, vec", ["id", "game", "vec"], [])
+        with pytest.raises(ValueError, match="Build the catalog"):
+            server._action_vector_search({})
+
+    def test_state_parses_wire_arrays_to_floats(self, fake_sr):
+        set_result(fake_sr, "COUNT(*)", ["n"], [(1,)])
+        set_result(fake_sr, "SELECT id, game, genre, vec",
+                   ["id", "game", "genre", "vec"],
+                   [(1, "slots_01", "slots", "[0.9,0.8,0.1,0.1,0.1,0.1,0.1,0.2]")])
+        set_result(fake_sr, "SHOW INDEX",
+                   ["Table", "Seq", "Index_name", "col1", "Column_name",
+                    "c2", "c3", "c4", "c5", "c6", "Index_properties"],
+                   [("tbl", 0, "vidx_games", "", "vec", "", "", "", "",
+                     "", 'VECTOR("dim" = "8", "metric_type" = '
+                     '"cosine_similarity")')])
+        set_result(fake_sr, "SHOW ALTER TABLE COLUMN",
+                   ["table", "state"],
+                   [("12152", "vector_games", "2026-12-30 10:00:00",
+                     "2026-12-30 10:00:30", "vector_games", 1, 2,
+                     "0:0", "745", "FINISHED", "", None, "86400")])
+        payload = server._build_vector_state()
+        row = payload["meta"]["catalog"]["rows"][0]
+        assert row[3] == [0.9, 0.8, 0.1, 0.1, 0.1, 0.1, 0.1, 0.2]
+        assert payload["meta"]["index_state"] == "FINISHED"
+
+
+# --------------------------------------------------------------- dictionary
+
+class TestDictionary:
+    """The dictionary page (probed live 2026-12-30): the USING-table
+    resolution quirk (connection-current database, unqualified name), the
+    value-type restriction, and the missing-key error/NULL contrast."""
+
+    def test_endpoints_registered(self):
+        assert "dict/state" in server.ENDPOINTS
+        assert server.ACTIONS["dict-seed"] is server._action_dict_seed
+        assert server.ACTIONS["dict-lookup"] is server._action_dict_lookup
+
+    def test_seed_creates_dictionary_unqualified_on_db_connection(self, fake_sr):
+        set_result(fake_sr, "CREATE TABLE IF NOT EXISTS", [], [])
+        set_result(fake_sr, "COUNT(*)", ["n"], [(0,)])
+        set_result(fake_sr, "INSERT INTO", [], [])
+        set_result(fake_sr, "SHOW DICTIONARY",
+                   ["id", "name", "catalog", "db", "table", "keys",
+                    "values", "state"],
+                   [(1, "other", "default_catalog", "sr_local_db",
+                     "t", "[k]", "[v]", "FINISHED")])
+        set_result(fake_sr, "CREATE DICTIONARY", [], [])
+        set_result(fake_sr, "REFRESH DICTIONARY", [], [])
+        payload = server._action_dict_seed({})
+        create = next(c for c in fake_sr.calls if "CREATE DICTIONARY" in c)
+        # the USING table is UNQUALIFIED; the dictionary statement rides a
+        # db= connection (the analyzer ignores a qualified USING name)
+        assert "USING dict_support_src" in create
+        assert "sr_local_db.dict_support_src" not in create
+        assert any(c["db"] == "sr_local_db" for c in fake_sr.connects
+                   if c.get("db"))
+        assert "REFRESH DICTIONARY" in " ".join(fake_sr.calls)
+        assert payload["meta"]["seeded"] == 6
+
+    def test_seed_skips_existing_dictionary(self, fake_sr):
+        set_result(fake_sr, "CREATE TABLE IF NOT EXISTS", [], [])
+        set_result(fake_sr, "COUNT(*)", ["n"], [(6,)])
+        set_result(fake_sr, "SHOW DICTIONARY",
+                   ["id", "name", "catalog", "db", "table", "keys",
+                    "values", "state"],
+                   [(1, "dict_support", "default_catalog", "sr_local_db",
+                     "dict_support_src", "[country]", "[team, sla_hours]",
+                     "FINISHED")])
+        payload = server._action_dict_seed({})
+        assert payload["meta"]["seeded"] == 0
+        assert not any("CREATE DICTIONARY" in c for c in fake_sr.calls)
+        assert not any("REFRESH DICTIONARY" in c for c in fake_sr.calls)
+
+    def test_lookup_runs_dict_get_join_and_missing_contrast(self, fake_sr, monkeypatch):
+        # pin the rotating pick — the canned results cover ONE country
+        import random as _random
+        monkeypatch.setattr(_random, "choice", lambda seq: seq[0])
+        set_result(fake_sr, "SHOW DICTIONARY",
+                   ["id", "name", "catalog", "db", "table", "keys",
+                    "values", "state"],
+                   [(1, "dict_support", "default_catalog", "sr_local_db",
+                     "dict_support_src", "[country]", "[team, sla_hours]",
+                     "FINISHED")])
+        set_result(fake_sr, "dictionary_get('dict_support', 'GR'",
+                   ["got"], [('{ "team":"payments-eu","sla_hours":4}',)])
+        set_result(fake_sr, "WHERE country = 'GR'",
+                   ["team", "sla_hours"], [("payments-eu", 4)])
+        import pymysql
+        set_failure(fake_sr, "dictionary_get('dict_support', 'XX') AS got",
+                    pymysql.err.ProgrammingError(
+                        1064, "key not found in dictionary cache: BE:10001"))
+        set_result(fake_sr, "dictionary_get('dict_support', 'XX', true)",
+                   ["got"], [(None,)])
+        payload = server._action_dict_lookup({})
+        meta = payload["meta"]
+        # the missing key is captured VERBATIM (the BE message is the lesson)
+        assert "key not found in dictionary cache: BE:10001" in meta["missing_error"]
+        assert meta["missing_null"] is None
+        # dictionary_get + the JOIN both ran at the same country
+        assert "GR" in " ".join(fake_sr.calls)
+
+    def test_lookup_guided_error_while_cache_loading(self, fake_sr):
+        set_result(fake_sr, "SHOW DICTIONARY",
+                   ["id", "name", "catalog", "db", "table", "keys",
+                    "values", "state"],
+                   [(1, "dict_support", "default_catalog", "sr_local_db",
+                     "dict_support_src", "[country]", "[team, sla_hours]",
+                     "REFRESHING")])
+        set_result(fake_sr, "REFRESH DICTIONARY", [], [])
+        with pytest.raises(ValueError, match="still loading"):
+            server._action_dict_lookup({})
+
+    def test_lookup_without_dictionary_names_the_seed_action(self, fake_sr):
+        set_result(fake_sr, "SHOW DICTIONARY",
+                   ["id", "name", "catalog", "db", "table", "keys",
+                    "values", "state"], [])
+        with pytest.raises(ValueError, match="Build the dictionary"):
+            server._action_dict_lookup({})

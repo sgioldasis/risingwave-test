@@ -2086,3 +2086,67 @@ boot recreates the database without touching volume-preserving starts.
 - SR-native serving completed (2026-12-30): the checkpoint MV's hot tail reads funnel_summary_direct instead of hot_funnel_summary (the RW JDBC view) — the last RisingWave thread in the live-vs-cached chain. The MV, its serving view and the setup now build on a cold SR-only stack (removed from the SR-only job's exclusion list), verified live with RW stopped: 5,140 windows served and the MANUAL refresh completes. The history writer itself predates this: the RW Iceberg sink was retired 2026-11-15 for a 1-minute SR SUBMIT TASK (watermark + NOT EXISTS, append-only). Page 25 graduated from the RW gate to the lake chapter.
 
 - The incremental checkpoint (2026-12-30): the serving view's history branch now reads `funnel_serving_checkpoint`, an SR-local PRIMARY KEY table ((window_start, country) — key columns FIRST in schema order, SR's rule) that a 1-minute SUBMIT TASK keeps current from funnel_summary_direct with the same MAX-watermark + 3-minute cutoff the lake's watermark task uses — the PK is the dedup (idempotent upserts), each tick reads only windows newer than the table's edge, and Databricks is never read. A fresh checkpoint seeds itself from the MV's stored copy (one NOT EXISTS pass — the cheapest full-history pass there is); the macro (dbt_starrocks/macros/create_checkpoint_task.sql) runs on-run-end beside the watermark hook. The async MV stays as the manual alternative behind the page's refresh button (13-117s full re-read); the two edges are chips 1-2 on page 25, and live they agree to the minute with the lake's edge (same source, same cutoff). Verification lesson: a tick that inserts nothing is not a stalled task — at tick N only windows older than N-3min qualify, so the edge advances with a built-in 3-minute lag; check `information_schema.task_runs` (STATE/ERROR_MESSAGE — the tasks view lacks those columns on 4.2.1) before suspecting failure. The kinship worth naming: this is the reverse-ETL pattern collapsed into one engine — MAX-watermark cursor, PK-idempotent upserts, finalized-only cutoff — the same skeleton the stack runs in three placements (the Databricks→SR syncs, the SR→lake watermark task, and this view→table checkpoint); only the boundary and the cursor's home change.
+
+- Vector/ANN page (28, 2026-12-30): the shelf's #1 item built after a live
+  probe on 4.2.1 shared-data. The recipe that works: an ARRAY<FLOAT> column
+  declared NOT NULL (the index refuses nullable, verbatim), CREATE INDEX …
+  USING VECTOR ("index_type"="hnsw", "dim"="n", "metric_type"=
+  "cosine_similarity" | "l2_distance" | "inner_product") — the analyzer
+  demands the properties in turns, each error naming the next — and the
+  index builds ASYNC as a schema-change job (shadow tablets, ~30s at demo
+  scale; poll SHOW ALTER TABLE COLUMN for FINISHED; the ANN path switches on
+  only then). Exact search is ORDER BY cosine_similarity/l2_distance LIMIT k
+  (brute force, no index needed); the ANN path is approx_cosine_similarity
+  (+ approx_l2_distance, approx_inner_product) with the ann_params session
+  hint (JSON, efsearch = graph-search candidate list; CREATE-time knobs:
+  efconstruction, m, quantizer flat/sq4/sq8/pq; refine: enable_vector_index_refine,
+  k_factor, pq_refine_factor). The probe's sharpest catch: the approx call
+  MUST sit in the select list — an order-by-only shape silently plans
+  VECTORINDEX: OFF and brute-forces anyway (RewriteToVectorPlanRule matches
+  the order-by slot against the scan's projection); EXPLAIN's scan node
+  prints VECTORINDEX: ON/OFF as the truth marker. The page: 40 deterministic
+  synthetic casino games in 4 genre clusters (first two dims = the genre's
+  quadrant, so the scatter's map shows the corners — the first seed put
+  three clusters in one corner of the plot dims and the map collapsed),
+  one rotating query game per click, exact vs ANN side by side with
+  agreement count and both round-trip times (6/6 agreement live, ~40-60ms
+  both paths). Honestly labeled synthetic — the page teaches the search
+  mechanics, not embedding quality. Also probed same day: DICTIONARY tables
+  work on 4.2.1 with sharp edges (source table resolved against the CURRENT
+  database unqualified; consumer statements want the UNQUALIFIED dictionary
+  name; value columns INT/BIGINT/VARCHAR/DATE only — no DOUBLE/DECIMAL);
+  row/column-level security is a dead end on 4.2.1 (no row-policy DDL in
+  the grammar, CREATE ROW POLICY → parse error, confirmed live); ANALYZE
+  works but auto-analyze already covers the demo tables at startup.
+
+- Dictionary page (9, 2026-12-30): the second autonomous build. A
+  DICTIONARY is an engine-built key→value cache over a table's columns,
+  consumed as a scalar function — dictionary_get('dict_support', 'GR') →
+  {"team":"payments-eu","sla_hours":4} — no join, no base-table read. The
+  probe nailed four structural walls worth teaching: ① CREATE DICTIONARY
+  resolves its USING table against the CONNECTION's current database and
+  passes a qualified name through LITERALLY ("does not exist") — the
+  server's _query grew a db= parameter for this; ② the consumers
+  (dictionary_get/REFRESH/DROP) want the UNQUALIFIED name — only
+  CREATE/SHOW accept db.name; ③ value columns are INT/BIGINT/VARCHAR/DATE/
+  DATETIME/BOOLEAN only — DOUBLE/FLOAT/DECIMAL rejected, so the demo's
+  DECIMAL money can NOT ride a dictionary (the page says so); ④ the value
+  cache loads ASYNC (REFRESHING → FINISHED, kicked by REFRESH DICTIONARY;
+  a lookup before FINISHED fails 'no cache for dictionary'). The sharpest
+  edge, rendered verbatim on the page: an unknown key is a hard ERROR
+  ('key not found in dictionary cache: BE:10001'), and the LEFT-JOIN NULL
+  is OPT-IN — dictionary_get(dict, key, true) returns NULL instead. The
+  page's demo: a support-routing lookup (country → team + SLA) seeded
+  idempotently, one rotating country per click shown three ways
+  (dictionary_get vs the JOIN — a timing wash at 6 rows, stated honestly —
+  plus the error/NULL contrast).
+- Bitmap/bloomfilter: probed to a NO-GO (2026-12-30), recorded so it isn't
+  re-proposed: both index types work on 4.2.1 (inline INDEX ... USING
+  BITMAP; PROPERTIES "bloom_filter_columns"), but a 2M-row twins bench
+  shows no visible win — bitmap count 12→9ms (then 6→5ms), bloom point
+  lookup a wash even with a SCRAMBLED distribution that defeats the zone
+  map (the first bench's monotonic seed was pruned by min/max alone — the
+  scramble is the honest test). The wins live at 100M+ scale the demo
+  can't seed in reasonable time; a page teaching an invisible win would
+  break the demo's honesty standard (the GIN page's 10× is real). Same
+  class as the query-queue rejection: mechanism over shrug.
