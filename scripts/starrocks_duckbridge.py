@@ -22,6 +22,13 @@ already speaks Postgres. One process, zero copies, zero DBU.
 Views over delta_share_read() re-execute per query, so SR always sees the
 share's LATEST version — this is federation, not a sync.
 
+Which lake path: the demo's DATABRICKS_READ_CATALOG flag decides —
+databricks_uc reads the UC-vendable tables via pyiceberg over vended
+credentials (materialized snapshots, refreshed by the heartbeat);
+databricks_share keeps the original zero-copy share views. The vended
+mode exists because the share endpoint carries a recipient IP ACL that
+the perimeter's egress can fall out of; the UC REST endpoint does not.
+
 The share profile (~/.databricks/shares/<share>.share) carries the bearer
 token; it is read into the process env and never logged. The generated
 DuckFlight password lands in the workdir's auth.json (0600) and is pushed
@@ -44,6 +51,16 @@ SR_PORT = int(os.environ.get("STARROCKS_PORT", "9030"))
 SHARE_PROFILE = os.environ.get(
     "DUCKBRIDGE_SHARE_PROFILE",
     os.path.expanduser("~/.databricks/shares/open_sharing_test.share"))
+
+# The lake-read flag, shared with dbt/Dagster (.env): databricks_uc = read
+# the UC-vendable tables via pyiceberg over VENDED credentials; databricks_share
+# = the open Delta Sharing share (the original path). The vended mode exists
+# because the share endpoint carries a recipient IP ACL — when the perimeter
+# egress isn't listed, share reads die while the UC REST endpoint still works.
+READ_CATALOG = os.environ.get("DATABRICKS_READ_CATALOG", "databricks_uc")
+UC_WAREHOUSE = os.environ.get("DUCKBRIDGE_UC_WAREHOUSE", "de_dev")
+UC_SCHEMA = "sr_poc_vented_test2"
+_DATABRICKS_AAD_SCOPE = "2ff814a6-3304-4ab8-85cb-cd0e6f879c1d/.default"
 
 # share tables -> view names: ENUMERATED, not hand-picked. The share's own
 # listing (delta_share_list_all_tables) drives view creation — one view per
@@ -116,6 +133,93 @@ def ensure_views(con):
     log("(views re-execute per query — always the share's latest version)")
 
 
+def _uc_catalog():
+    """The pyiceberg REST catalog over UC with vended credentials — the
+    same recipe as the reverse-ETL library (dash-style property keys;
+    the Entra token endpoint; the Databricks AAD scope)."""
+    from pyiceberg.catalog import load_catalog
+    return load_catalog("duckdb_bridge_uc", **{
+        "type": "rest",
+        "uri": f"{os.environ['DBT_DATABRICKS_HOST'].rstrip('/')}"
+               "/api/2.1/unity-catalog/iceberg-rest",
+        "credential": f"{os.environ['DATABRICKS_AZURE_CLIENT_ID']}:"
+                      f"{os.environ['DATABRICKS_AZURE_CLIENT_SECRET']}",
+        "oauth2-server-uri": f"https://login.microsoftonline.com/"
+                             f"{os.environ['DATABRICKS_AZURE_TENANT_ID']}"
+                             "/oauth2/v2.0/token",
+        "scope": _DATABRICKS_AAD_SCOPE,
+        "warehouse": UC_WAREHOUSE,
+    })
+
+
+def ensure_vended(con):
+    """Vended mode: one materialized table per UC-visible table in the
+    schema, named de_dev__<table> like the share views so SR queries,
+    page 24 and lineage keep working. Snapshots, not federation: the
+    heartbeat re-scans each table, so data is at most one cycle stale —
+    honest about the copy, unlike the share views (zero-copy, per-query).
+    Vended credentials carry no write path; the bridge stays read-only."""
+    made, skipped, first_reason = [], [], None
+    cat = _uc_catalog()
+    for ident in cat.list_tables(UC_SCHEMA):
+        name = ident[-1]
+        try:
+            arrow = cat.load_table(f"{UC_SCHEMA}.{name}").scan().to_arrow()
+            _materialize(con, "de_dev__" + name, arrow)
+            made.append("de_dev__" + name)
+        except Exception as exc:
+            # pure-Delta tables have no Iceberg face — UC refuses them by
+            # protocol (the bridge's own reason to exist). Skip like the
+            # share mode skips its unsupported-feature tables.
+            skipped.append(name)
+            if first_reason is None:
+                first_reason = str(exc).splitlines()[0][:150]
+    counts = ", ".join(made[:4]) + (f" …+{len(made) - 4}" if len(made) > 4 else "")
+    log(f"vended mode ({READ_CATALOG}): {len(made)} tables live via UC "
+        f"vending [{counts}]")
+    if skipped:
+        log(f"{len(skipped)} tables skipped — no Iceberg face (pure Delta): "
+            + ", ".join(skipped[:6])
+            + (f" …+{len(skipped) - 6}" if len(skipped) > 6 else ""))
+        if first_reason:
+            log(f"first skip reason: {first_reason}")
+    return made
+
+
+def _materialize(con, name, arrow):
+    """Arrow → a persisted bridge table (main schema — the schema the
+    Postgres wire serves). Session-registered views would be invisible
+    to SR (temp catalog, not main). A leftover share-mode VIEW with the
+    same name is dropped first — CREATE OR REPLACE TABLE cannot replace
+    a view."""
+    # fetchall() drains the result — fetchone() leaves it open and the
+    # next statement trips 'connection has an unfinished result'
+    is_view = con.execute("SELECT COUNT(*) FROM duckdb_views() "
+                          "WHERE schema_name = 'main' AND view_name = ?",
+                          [name]).fetchall()[0][0]
+    if is_view:
+        con.execute(f"DROP VIEW {name}").fetchall()
+    con.register("_vend_incoming", arrow)
+    con.execute(f"CREATE OR REPLACE TABLE {name} AS "
+                "SELECT * FROM _vend_incoming").fetchall()
+    con.unregister("_vend_incoming")
+
+
+def refresh_vended(con, made):
+    """Heartbeat refresh: re-scan and re-materialize — a failed scan
+    leaves the previous snapshot up."""
+    try:
+        cat = _uc_catalog()
+        for name in made:
+            arrow = cat.load_table(f"{UC_SCHEMA}."
+                                   f"{name.removeprefix('de_dev__')}"
+                                   ).scan().to_arrow()
+            _materialize(con, name, arrow)
+    except Exception as exc:
+        log(f"⚠️  vended refresh failed (previous snapshots kept): "
+            f"{str(exc)[:140]}")
+
+
 def ensure_account(con):
     """The DuckFlight account lives in the workdir's store; the generated
     password is shown once, so it is persisted (0600) for the SR catalog
@@ -135,10 +239,13 @@ def ensure_account(con):
     return auth
 
 
-def push_sr_catalog(auth):
+def push_sr_catalog(auth, probe_table=None):
     """Create/update SR's duckdb_bridge catalog (best-effort, retried from
-    the heartbeat loop — SR may still be booting when the bridge starts)."""
+    the heartbeat loop — SR may still be booting when the bridge starts).
+    probe_table: a view the active mode serves — vended mode has no
+    share-only tables (pure Delta has no Iceberg face)."""
     import pymysql
+    probe_table = probe_table or "de_dev__reverse_etl_avro_source"
     ddl = (
         'CREATE EXTERNAL CATALOG ' + CATALOG_NAME + ' PROPERTIES (\n'
         '  "type"="jdbc",\n'
@@ -157,8 +264,8 @@ def push_sr_catalog(auth):
             cur = conn.cursor()
             cur.execute(f"DROP CATALOG IF EXISTS {CATALOG_NAME}")
             cur.execute(ddl)
-            cur.execute("SELECT 1 FROM " + CATALOG_NAME +
-                        ".public.de_dev__reverse_etl_avro_source LIMIT 1")
+            cur.execute(f"SELECT 1 FROM {CATALOG_NAME}.public."
+                        f"{probe_table} LIMIT 1")
             cur.fetchall()
             conn.close()
             log(f"SR catalog '{CATALOG_NAME}' live "
@@ -192,24 +299,42 @@ def main():
     import duckdb
     con = duckdb.connect(DB_FILE)
     for ext in ("duckflight", "duckdb_delta_sharing"):
-        con.execute(f"INSTALL {ext} FROM community")
-        con.execute(f"LOAD {ext}")
-    ensure_secret(con)
+        con.execute(f"INSTALL {ext} FROM community").fetchall()
+        con.execute(f"LOAD {ext}").fetchall()
+    vended = READ_CATALOG == "databricks_uc"
+    made = []
+    if vended:
+        try:
+            made = ensure_vended(con)
+        except Exception as exc:
+            log(f"⚠️  vended init failed ({str(exc)[:160]}) — falling "
+                "back to the share path")
+            vended = False
+    if not vended:
+        ensure_secret(con)
+        try:
+            ensure_views(con)
+        except Exception as exc:
+            # a blocked share endpoint (recipient IP ACL) must not kill the
+            # bridge — it serves what it can; share views error at query time
+            log(f"⚠️  share views unavailable ({str(exc).splitlines()[0][:140]}"
+                ") — bridge serves without them")
     auth = ensure_account(con)
     # serve FIRST: the port binds in seconds (the start script's readiness
-    # poll passes), share views stream in after — each costs a metadata
+    # poll passes), the lake views stream in after — each costs a metadata
     # round-trip and ~10 typewidening tables fail their bind by design
     con.execute("SELECT * FROM duckflight_serve('postgres', "
                 f"'{PG_LISTEN}')").fetchall()
     log(f"duckbridge ready: postgres wire on {PG_LISTEN} "
         f"(db 'bridge'; SR connects via host.docker.internal)")
-    ensure_views(con)
-    push_sr_catalog(auth)
+    push_sr_catalog(auth, made[0] if made else None)
     while True:
         time.sleep(120)
+        if vended and made:
+            refresh_vended(con, made)
         if not catalog_exists():
             log("SR lost the " + CATALOG_NAME + " catalog — re-pushing")
-            push_sr_catalog(auth)
+            push_sr_catalog(auth, made[0] if made else None)
 
 
 if __name__ == "__main__":
