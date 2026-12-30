@@ -4264,8 +4264,8 @@ RENDERERS["lake-write"] = function(gen){
       // moves the lakekeeper chips, the append action moves this one
       ["Databricks appends", p.meta.databricks_rows ?? "—"],
       ["INSERT → Databricks", "✓ 4.9s (v2 + v3)"],
-      ["UPDATE/MERGE → Databricks", "✗ v2/v3 pincer", false,
-       "SR needs the table at v2; UC requires v3 — no version satisfies both (INSERT escapes: appends make no delete files)"],
+      // the pincer's full explanation lives in the blurb's second paragraph
+      ["UPDATE/MERGE → Databricks", "✗ v2/v3 pincer"],
     ]);
     tbl.innerHTML = "";  // repeat loads must replace, not append
     tableCard(tbl, "The lake's commit log — $snapshots (newest first)",
