@@ -2275,8 +2275,25 @@ RENDERERS["duckdb-bridge"] = function(gen){
     // the column colors read as "where each column comes from" only if
     // the page says so — one caption line under the table
     const joinCard = tbl.querySelector(".card");
-    if (joinCard) joinCard.appendChild(el("div", "kpi-note",
-      `Teal columns = the SR-hot table sr_local_db.bridge_demo_hot (id, item, qty, price, total) served from StarRocks' own storage; red columns = the Databricks side ${p.meta.lake_catalog}.sr_poc_vented_test2.reverse_etl_avro_source (delta_value, updated_at), read live via ${p.meta.lake_auth}. One join, one engine, both origins in one statement.`));
+    if (joinCard) {
+      // the lead words wear their own colors — the caption is a legend
+      const coloredNote = (lead, leadColor, rest) => {
+        const d = el("div", "kpi-note");
+        const s = el("span", null, lead);
+        s.style.color = leadColor;
+        d.appendChild(s);
+        d.appendChild(document.createTextNode(rest));
+        return d;
+      };
+      const note1 = coloredNote("Teal columns", "#7fb5a8",
+        " = the StarRocks hot table sr_local_db.bridge_demo_hot (id, item, qty, price, total) served from StarRocks' own storage.");
+      note1.style.marginTop = "10px";  // some distance from the table's bottom
+      joinCard.appendChild(note1);
+      joinCard.appendChild(coloredNote("Red columns", "#ff6b52",
+        ` = the Databricks side ${p.meta.lake_catalog}.sr_poc_vented_test2.reverse_etl_avro_source (delta_value, updated_at), read live via ${p.meta.lake_auth}.`));
+      joinCard.appendChild(el("div", "kpi-note",
+        "One join, one engine, both origins in one statement."));
+    }
   });
 };
 
