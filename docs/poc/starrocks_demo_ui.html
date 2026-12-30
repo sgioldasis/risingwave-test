@@ -149,6 +149,10 @@ details.sql pre{
   font-family:var(--mono);font-size:12px;background:rgba(0,0,0,.28);
   border:1px solid var(--card-border);border-radius:8px;padding:10px;
   overflow:auto;white-space:pre-wrap;color:#d8d5cb;margin:8px 0 0}
+.verdict-json{font-family:var(--mono);font-size:12px;background:rgba(0,0,0,.28);
+  border:1px solid var(--card-border);border-radius:8px;padding:10px;
+  overflow:auto;white-space:pre-wrap;color:#d8d5cb;margin:6px 0 0;
+  max-height:300px}
 .actions{display:flex;flex-wrap:wrap;gap:10px;align-items:flex-start}
 button.act{
   font-size:13px;padding:8px 14px;border-radius:9px;cursor:pointer;
@@ -347,6 +351,22 @@ function fmt(n){
   return s;
 }
 
+/* clock-only companion to fmt(): a UTC-naive timestamp rendered as
+   HH:MM:SS (HH:MM with secs=false) in the VIEWER's local timezone —
+   chart axis labels and "newest" chips that slice the raw string would
+   otherwise show the stored UTC digits (user catch 2026-12-30 on the
+   batch-rhythm axis: "these are not in my local timezone") */
+function clockLocal(s, secs){
+  const m = String(s ?? "").match(/^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}:\d{2})/);
+  if (!m) return "";
+  const d = new Date(m[1] + "T" + m[2] + "Z");
+  if (isNaN(d)) return "";
+  const p = x => String(x).padStart(2, "0");
+  return secs === false
+    ? `${p(d.getHours())}:${p(d.getMinutes())}`
+    : `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+}
+
 /* theme tokens for ECharts (from the CSS custom properties) */
 const C = {text:"#f1efe8", muted:"#b4b2a9", line:"#5f5e5a", amber:"#ef9f27",
            teal:"#7fb5a8", purple:"#a48bb4", dim:"#6b6963", blue:"#7f9fb5",
@@ -362,12 +382,20 @@ const flag = code => /^[A-Z]{2}$/.test(code || "")
    VIEWER's locale — the demo stores UTC; tooltips show local first with the
    stored frame alongside (user ask: "show my local time in the tooltip") */
 const localTime = s => {
-  const t = Date.parse(String(s).replace(" ", "T") + "Z");
+  const t = typeof s === "number"
+    ? s : Date.parse(String(s).replace(" ", "T") + "Z");
   return Number.isFinite(t)
     ? new Date(t).toLocaleString([], {day: "2-digit", month: "short",
         hour: "2-digit", minute: "2-digit"})
     : "";
 };
+
+/* a UTC-naive stored timestamp → epoch ms — the viewer-facing charts feed
+   epochs to ECharts's time axis so its ticks render in the VIEWER's zone;
+   naive strings were parsed as local by ECharts, which kept the stored UTC
+   digits on screen (user catch 2026-12-30: "these are not in my local
+   timezone") */
+const utcMs = s => Date.parse(String(s).replace(" ", "T") + "Z");
 
 function baseChart(){
   return {
@@ -1655,7 +1683,12 @@ function paintActionRow(container, actions, resultEl){
   const wrap = el("div", "card");
   wrap.appendChild(el("h2", null, "Actions"));
   const acts = el("div", "actions"); wrap.appendChild(acts);
-  const result = resultEl || el("div", "result"); wrap.appendChild(result);
+  // a caller-supplied result host keeps the place the caller put it (the
+  // AI page parks its result BELOW the chart); only a self-created one
+  // lives inside the actions card. appendChild would have MOVED the
+  // caller's node up into this card (user catch: "still above")
+  const result = resultEl || el("div", "result");
+  if (!resultEl) wrap.appendChild(result);
   actions.forEach(a => {
     const b = el("button", "act", a.label);
     b.appendChild((() => { const s = el("span", "cap", a.cap);
@@ -1663,13 +1696,20 @@ function paintActionRow(container, actions, resultEl){
       return s; })());
     b.onclick = async () => {
       b.disabled = true;
-      if (!resultEl) result.innerHTML = "";
+      // each run REPLACES the result — including a caller-supplied host,
+      // else repeated clicks stack stale receipts under the chart
+      result.innerHTML = "";
       // feedback must be instant: the stream-load action runs two POSTs
       // inside the container (~3-5s of silence otherwise — read as dead)
-      result.appendChild(el("div", "receipt",
-        BUSY_MESSAGES[a.kind] || "Running…"));
+      const busy = el("div", "receipt",
+        BUSY_MESSAGES[a.kind] || "Running…");
+      result.appendChild(busy);
       const r = await post("/api/action/" + a.kind, {mv: a.mv, query: a.query});
       b.disabled = false;
+      // the busy line is IN-FLIGHT status, not part of the answer — a
+      // finished "Calling…" sitting above "answered in …" read as a stuck
+      // call (seen on the probe page once the result moved under the chart)
+      busy.remove();
       renderActionResult(result, r, a.kind);
       // delayed: the stream-load receipt can return a beat before the
       // transaction is visible to a SELECT — a 1s grace avoids a stale table
@@ -2804,7 +2844,7 @@ RENDERERS["computed-columns"] = function(gen){
         axisPointer: {label: {formatter: p => p.axisDimension === "y"
           ? (p.value * 100).toFixed(0) + "%" : p.value}}}),
       xAxis: Object.assign(baseChart().xAxis, {type: "category",
-        data: rows.map(r => String(r.window_start).slice(11, 16)),
+        data: rows.map(r => clockLocal(r.window_start, false)),
         axisLabel: {color: C.muted, fontSize: 10,
                     interval: Math.max(0, Math.ceil(rows.length / 10) - 1)}}),
       yAxis: Object.assign(baseChart().yAxis, {type: "value", min: yMin, max: yMax,
@@ -2883,24 +2923,23 @@ RENDERERS["asof-join"] = function(gen){
     // series just re-plotted that line's own values, meaning nothing
     // (user catch: "what is attach points?"). The purple dots are the REAL
     // version rows, one per published (ts, score)
-    const versions = (p.versions || []).map(v => [v[0], Number(v[1])]);
+    const versions = (p.versions || []).map(v => [utcMs(v[0]), Number(v[1])]);
     // day-band edges: full-day spans, the last clamped to the newest version
-    // (+45min) so the axis doesn't stretch into empty future. UTC calendar
-    // math on the date part only — the strings ECharts parses stay wall-clock
-    const plus1 = d => { const t = new Date(d + "T00:00:00Z");
-      t.setUTCDate(t.getUTCDate() + 1); return t.toISOString().slice(0, 10); };
-    const padTs = (ts, mins) => { const t = new Date(ts.replace(" ", "T") + "Z");
-      t.setUTCMinutes(t.getUTCMinutes() + mins);
-      return t.toISOString().slice(0, 16).replace("T", " "); };
+    // (+45min) so the axis doesn't stretch into empty future. EPOCHS — a
+    // naive string on a time axis is parsed as LOCAL by ECharts, which put
+    // the stored UTC digits back on screen (user catch 2026-12-30). The
+    // band label keeps the stored UTC day key: it names the data's day
+    // (DATE(event_time) keys, same as the views chart above)
+    const plus1Ms = d => utcMs(d + " 00:00:00") + 86400000;
     const bandEnd = i => i === days.length - 1
-      ? padTs(versions[versions.length - 1][0], 45) : plus1(days[i]) + " 00:00:00";
+      ? versions[versions.length - 1][0] + 45 * 60000 : plus1Ms(days[i]);
     mount(divB, {
       grid: Object.assign({}, baseChart().grid, {right: 24}),
       xAxis: Object.assign(baseChart().xAxis, {type: "time",
         // hour-only ticks: the day bands carry the dates — full date+time on
         // every tick was the unreadable bottom row (user ask: "bands for day
         // changes")
-        min: versions.length ? days[0] + " 00:00:00" : undefined,
+        min: versions.length ? utcMs(days[0] + " 00:00:00") : undefined,
         max: versions.length ? bandEnd(days.length - 1) : undefined,
         axisLabel: {color: C.muted, fontSize: 10, formatter: "{HH}:{mm}"}}),
       yAxis: Object.assign(baseChart().yAxis, {type: "value",
@@ -2914,9 +2953,12 @@ RENDERERS["asof-join"] = function(gen){
           const p = q.find(x => x.seriesName === "score versions") || q[0];
           if (!p || !Array.isArray(p.value)) return "";
           // ground the "version" term: one publication = one country_scores
-          // row (user catch: "what is a score version?")
+          // row (user catch: "what is a score version?"); value[0] is an
+          // epoch ms since the local-time fix — localTime reads both forms
+          const utcTxt = new Date(p.value[0]).toISOString().slice(0, 16)
+            .replace("T", " ");
           return `<b>risk score ${p.value[1]}</b> — one country_scores publication<br>` +
-            `effective ${localTime(p.value[0])} local (${String(p.value[0]).slice(0, 16)} UTC) · every country carries the same value each hour<br>` +
+            `effective ${localTime(p.value[0])} local (${utcTxt} UTC) · every country carries the same value each hour<br>` +
             `<span style="color:#9a978d">every page view from that moment attached this score until ` +
             `the next publication landed — the ASOF JOIN picks the latest at-or-before the event</span>`;
         }}),
@@ -2946,7 +2988,7 @@ RENDERERS["asof-join"] = function(gen){
          // one tinted band per day — the day structure the hour-only axis
          // ticks no longer spell out
          markArea: {silent: true, data: days.map((d, i) => [
-           {name: d, xAxis: d + " 00:00:00",
+           {name: d, xAxis: utcMs(d + " 00:00:00"),
             itemStyle: {color: i % 2 === 0 ? "rgba(255,255,255,.035)" : "rgba(255,255,255,0)"},
             label: {show: true, position: "insideTop", distance: 4,
                     color: C.muted, fontSize: 10, fontWeight: 600}},
@@ -3881,11 +3923,21 @@ RENDERERS["workload-groups"] = function(gen){
   });
 };
 
+// the probe verdict, session-scoped: once a probe has succeeded this
+// session, re-entering the page repaints it instead of re-calling the LLM
+let PROBE_VERDICT = null;
+
 RENDERERS["python-udfs"] = function(gen){
   stage.innerHTML = "";
   blurbCard(stage, FE("python-udfs").blurb, FE("python-udfs").vs);
   const actWrap = el("div"); stage.appendChild(actWrap);
   const div = chartCard(stage, "The probe verdict — the model's answer, unpacked", true);
+  // the action result (the "verdict — X ms" receipt with the model's
+  // literal JSON) lives BELOW the chart card, not inside the actions card
+  // above it (user catch: "still above"); the caller-supplied host keeps
+  // this position — paintActionRow only self-hosts when not given one
+  const resultHost = el("div", "result");
+  stage.appendChild(resultHost);
   sqlDetails(stage, FE("python-udfs").sql);
   // ONE PANEL PER QUESTION: the response carries a probability (high_risk),
   // a choice with its 3-way distribution (team), and a score with its own
@@ -4027,15 +4079,34 @@ RENDERERS["python-udfs"] = function(gen){
       ] : [],
     });
   };
-  renderVerdict({});
+  renderVerdict(PROBE_VERDICT || {});
   paintActionRow(actWrap, FE("python-udfs").actions.map(
     a => ({...a, after: (r) => {
       if (!r.meta || !r.meta.verdict) return;
       let v = null;
       try { v = JSON.parse(r.meta.verdict); } catch (_) { return; }
-      renderVerdict({prob: v.high_risk && v.high_risk.probability,
-                     ms: r.meta.elapsed_ms, team: v.team, urgency: v.urgency});
-    }})));
+      PROBE_VERDICT = {prob: v.high_risk && v.high_risk.probability,
+                       ms: r.meta.elapsed_ms, team: v.team, urgency: v.urgency,
+                       raw: v};
+      renderVerdict(PROBE_VERDICT);
+    }})), resultHost);
+  // cached re-entry: no probe runs, so the below-chart receipt would stay
+  // empty — re-render it from the cached verdict (identical layout, zero
+  // LLM calls)
+  if (PROBE_VERDICT) {
+    renderActionResult(resultHost,
+      {meta: {verdict: JSON.stringify(PROBE_VERDICT.raw),
+              elapsed_ms: PROBE_VERDICT.ms}}, "udf-probe");
+  }
+  // auto-probe on entry: an empty verdict card reads as a broken page
+  // (user ask: "call the udf when it enters ... check if it is empty and
+  // only then call"). Re-clicks the SAME button — one code path for the
+  // status receipt, the POST, the error rendering and the verdict paint;
+  // a failed probe leaves the cache empty, so the next entry retries once
+  if (!PROBE_VERDICT) {
+    const b = actWrap.querySelector("button.act");
+    if (b) b.click();
+  }
 };
 
 RENDERERS["llm-adjudication"] = function(gen){
@@ -4111,7 +4182,7 @@ RENDERERS["llm-adjudication"] = function(gen){
       grid: Object.assign({}, baseChart().grid, {top: 30}),
       tooltip: Object.assign(baseChart().tooltip, {trigger: "axis"}),
       xAxis: Object.assign(baseChart().xAxis, {type: "category",
-        data: tickRows.map(r => String(r[0]).slice(11, 19))}),
+        data: tickRows.map(r => clockLocal(r[0]))}),
       yAxis: Object.assign(baseChart().yAxis, {type: "value"}),
       series: [{name: "scored", type: "bar", barMaxWidth: 26,
                 data: tickRows.map(r => Number(r[1])),
@@ -4129,7 +4200,7 @@ RENDERERS["llm-adjudication"] = function(gen){
       if (chart3 && d.ticks) {
         if (d.ticks.length) {
           chart3.setOption({
-            xAxis: {data: d.ticks.map(r => String(r[0]).slice(11, 19))},
+            xAxis: {data: d.ticks.map(r => clockLocal(r[0]))},
             series: [{data: d.ticks.map(r => Number(r[1]))}]});
         } else if (chart3.getOption().series[0].data.length) {
           chart3.setOption({series: [{data: []}]});
@@ -4176,7 +4247,7 @@ RENDERERS["llm-adjudication"] = function(gen){
           ["Flagged (\u22650.5)", d.flagged != null ? d.flagged : "\u2014"],
           ["Avg risk", d.avg != null ? Number(d.avg).toFixed(2) : "\u2014"],
           ["Newest scored", d.latest
-            ? String(d.latest.decided_at || "").slice(11, 19) : "\u2014"],
+            ? (clockLocal(d.latest.decided_at) || "\u2014") : "\u2014"],
         ]);
       }
     });
@@ -4188,7 +4259,7 @@ RENDERERS["llm-adjudication"] = function(gen){
         ? (scored.reduce((s, r) => s + r.high_risk, 0) / scored.length).toFixed(2)
         : "—"],
       ["Newest scored", scored.length
-        ? String(scored[0].decided_at || "").slice(11, 19) : "—"],
+        ? (clockLocal(scored[0].decided_at) || "—") : "—"],
     ]);
     tableCard(tbl, "Latest verdicts (newest first)", p, 12);
   });

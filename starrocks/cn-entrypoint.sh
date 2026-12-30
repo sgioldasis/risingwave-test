@@ -125,6 +125,22 @@ python_envs = /opt/pyenv
 EOF
 done
 
+# Python worker creation timeout (demo addition 2026-12-30): the first UDF
+# call after ~5 idle minutes occasionally failed with "create worker
+# timeout, cost 1000ms: BE:10001" — Python workers are forked child
+# processes that expire after python_worker_expire_time_sec (300s default),
+# and a cold fork under a loaded Docker VM can exceed the 1s default of
+# create_child_worker_timeout_ms (SR 4.2.1 source: "create time worker
+# timeout"). 10s trades one slower first call for no hard failure; warm
+# calls reuse a worker in ~600-800ms. The key is CONF_mInt32, so the live
+# CN also got this via update_config — no restart needed (2026-12-30).
+for _conf in /opt/starrocks/cn/conf/be.conf /opt/starrocks/cn/conf/cn.conf; do
+  grep -q 'create_child_worker_timeout_ms' "$_conf" || cat >> "$_conf" <<'EOF'
+
+create_child_worker_timeout_ms = 10000
+EOF
+done
+
 # Load-process memory headroom (demo addition 2026-12-27): the rewrite-join
 # page's dim_users model inserts 100M generated rows in ONE statement, and on
 # the 12GB VM the default load budget (30% of mem_limit, soft ~3.2GB) killed
