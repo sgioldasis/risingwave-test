@@ -2832,9 +2832,13 @@ def _action_vector_search(_body):
         "FROM sr_local_db.vector_games ORDER BY score DESC LIMIT 6")
     ms_ann = int((time.monotonic() - t1) * 1000)
     agree = len({r[0] for r in exact["rows"]} & {r[0] for r in ann["rows"]})
-    return {"columns": exact["columns"], "rows": exact["rows"],
+    # the raw result rows are NOT returned — renderActionResult would draw
+    # a second, unrounded table ("score": 1) above the page's annotated one
+    # (4-decimal cosine + ANN-match marks); the receipt keeps the summary
+    return {"columns": [], "rows": [],
             "meta": {"query_id": qid, "query_game": qgame,
                      "query_vector": qvec,
+                     "exact_rows": exact["rows"],
                      "ann_columns": ann["columns"], "ann_rows": ann["rows"],
                      "ms_exact": ms_exact, "ms_ann": ms_ann,
                      "agreement": agree, "efsearch": 64,

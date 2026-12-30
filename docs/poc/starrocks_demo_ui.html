@@ -4518,7 +4518,15 @@ RENDERERS["vector-search"] = function(gen){
       "similarity — 1.0 = same direction (the same kind of game), 0 = " +
       "unrelated — and return the 6 highest. It runs twice at the same " +
       "vector: EXACT scans all rows and computes every score; ANN walks " +
-      "the HNSW graph and scores only the candidates it visits.");
+      "the HNSW graph and scores only the candidates it visits. " +
+      `The timings on this click — exact ${m.ms_exact} ms vs ANN ` +
+      `${m.ms_ann} ms — are the scale story: at 40 rows the two costs are ` +
+      "a wash" + (m.ms_ann >= m.ms_exact
+        ? " (the ANN here is even a touch slower — the graph walk has " +
+          "fixed overhead the brute force doesn't)"
+        : " (the ANN edges ahead)") +
+      "; the ANN's advantage opens with scale — the exact scan grows " +
+      "with the rows, the graph visit stays nearly flat.");
     note.style.marginTop = "10px";
     tbl.lastChild.appendChild(note);
   };
@@ -4546,8 +4554,10 @@ RENDERERS["vector-search"] = function(gen){
       // the map starless while the table showed the answer (user catch)
       if (lastCatalog) paintScatter(lastCatalog);
       loadState(true);   // chips freshness; harmless double-paint
-      paintBars(r.rows, r.meta.ann_rows);
-      paintTable(r.rows, r.meta.ann_rows, r.meta);
+      // the rows ride in meta — the payload's own rows would draw a
+      // duplicate, unrounded table above the annotated one (user catch)
+      paintBars(r.meta.exact_rows, r.meta.ann_rows);
+      paintTable(r.meta.exact_rows, r.meta.ann_rows, r.meta);
     }})), actHost);
 };
 
