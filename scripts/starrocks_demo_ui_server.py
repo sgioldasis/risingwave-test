@@ -2539,11 +2539,21 @@ def _build_ai_verdicts():
     """The SR AI twin's verdict stream (sql/ai_risk_sr_demo.sql): every
     purchase the SUBMIT TASK has scored, with the verdict unpacked into the
     same three columns the dashboard's RW tab renders. The view excludes
-    the sentinel backfill rows, so this is adjudicated purchases only."""
-    return _query(
+    the sentinel backfill rows, so this is adjudicated purchases only.
+    meta.ticks: purchases scored per 10-second task tick over the last
+    ~4 minutes — the page's batching rhythm made visible (distinct bars
+    landing every tick, vs RW's per-event continuous flow)."""
+    ticks = _query(
+        "SELECT FROM_UNIXTIME(FLOOR(UNIX_TIMESTAMP(decided_at) / 10) * 10) "
+        "AS tick, COUNT(*) AS scored FROM sr_local_db.sr_purchase_risk_raw "
+        "WHERE decided_at >= DATE_SUB(NOW(), INTERVAL 4 MINUTE) "
+        "GROUP BY tick ORDER BY tick")
+    base = _query(
         "SELECT user_id, amount, team, high_risk, urgency, event_time, "
         "decided_at FROM sr_local_db.sr_purchase_risk "
         "ORDER BY event_time DESC LIMIT 200")
+    base["meta"] = {"ticks": ticks}
+    return base
 
 
 def _build_benchmark_overview():
@@ -2969,6 +2979,11 @@ def _live_pages():
         rec = _query("SELECT user_id, amount, team, high_risk, urgency, "
                      "event_time, decided_at FROM sr_local_db.sr_purchase_risk "
                      "ORDER BY event_time DESC LIMIT 12")
+        tk = _query(
+            "SELECT FROM_UNIXTIME(FLOOR(UNIX_TIMESTAMP(decided_at) / 10) * 10) "
+            "AS tick, COUNT(*) AS scored FROM sr_local_db.sr_purchase_risk_raw "
+            "WHERE decided_at >= DATE_SUB(NOW(), INTERVAL 4 MINUTE) "
+            "GROUP BY tick ORDER BY tick")
         out["verdicts"] = {
             "latest": (dict(zip(v["columns"], v["rows"][0])) if v["rows"] else None),
             "n": n["rows"][0][0] if n["rows"] else 0,
@@ -2978,7 +2993,8 @@ def _live_pages():
             "avg": (float(av["rows"][0][0]) if av["rows"]
                     and av["rows"][0][0] is not None else None),
             "columns": rec["columns"],
-            "recent": rec["rows"]}
+            "recent": rec["rows"],
+            "ticks": tk["rows"]}
     except Exception:
         out["verdicts"] = None
     return out

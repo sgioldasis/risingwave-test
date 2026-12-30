@@ -704,12 +704,12 @@ const _FEATURE_DECL = [
    poll:0,
    actions:[{kind:"udf-probe", label:"Call the UDF now",
              cap:"SELECT sr_local_db.ai_risk(…) — fixed synthetic state, no writes; the verdict JSON + the worker round-trip time"}]},
-  {id:"llm-adjudication", value:{perf:3,dev:5,rti:4,ai:5}, fresh:"near", cat:"AI Integration", title:"LLM risk review — batch-scheduled, engine-orchestrated",
+  {id:"llm-adjudication", value:{perf:3,dev:5,rti:4,ai:5}, fresh:"near", cat:"AI Integration", title:"LLM risk review pipeline",
    superset:null,
    sub:"Every purchase scored by an LLM into a verdict table — no external scheduler",
    blurb:[
      "Page 26 taught the FUNCTION — one ai_risk call and its mechanics. This page teaches the PIPELINE built on top of it: StarRocks reviews every purchase with an LLM, entirely inside the engine — a scheduled task drives the per-purchase calls, and everything downstream (the dedup, the verdict store, the serving view) is StarRocks-native. Both this UDF and any other caller speak to the SAME small service — the System One adapter on :8011 — instead of the LLM gateway directly, for two reasons. The gateway's real token lives ONLY in the adapter (a UDF's source is readable SQL, so a token there would be exposed; the databases authenticate with a dummy key). And the gateway returns free text, while the databases need typed answers — the adapter enforces the schema-valid JSON contract (the three questions restored verbatim in the SQL block) and returns structured answers or an explicit error, never prose. The adapter is loopback-only and starts with the demo stack. (RisingWave runs a similar streaming pipeline against the same adapter — a materialized view calling the identical UDF contract per event; both engines speaking its contract is what makes the two pipelines twins.)",
-     "The scheduler differs by design: a sr_purchase_risk_adjudicate task — SUBMIT TASK … SCHEDULE EVERY (INTERVAL 10 SECOND) AS INSERT … — scores purchases the verdict table has never seen (a LEFT-JOIN anti-join) into sr_purchase_risk_raw, a PRIMARY KEY table so a replayed key upserts instead of duplicating. The engine runs the schedule: no cron, no orchestrator. Ten seconds is SR's floor (5s is rejected: 'schedule interval is too small').",
+     "The scheduler differs by design: a sr_purchase_risk_adjudicate task — SUBMIT TASK … SCHEDULE EVERY (INTERVAL 10 SECOND) AS INSERT … — scores purchases the verdict table has never seen (a LEFT-JOIN anti-join) into sr_purchase_risk_raw, a PRIMARY KEY table so a replayed key upserts instead of duplicating. BATCH-SCHEDULED: the reviews don't happen one-by-one as purchases stream in — every 10 seconds the task wakes up, finds all unseen purchases, and scores that accumulated batch in one INSERT; a purchase arriving at second 3 is scored at second 10, with everything else that landed in the window. ENGINE-ORCHESTRATED: the scheduler is StarRocks itself — the SUBMIT TASK owns the cadence, the run history, the retries; no cron job, no Airflow/Dagster, no external script querying \'what\'s new?\' and writing results back. Ten seconds is SR's floor (5s is rejected: 'schedule interval is too small').",
      "The read is a view, sr_purchase_risk, unpacking the verdict JSON into the same three typed columns the RW tab renders — fraud probability, reviewing team, urgency — with NULL for any question the model refused. The modern dashboard's AI Risk tab has a toggle between the two engines: both score the same stream and agree."],
    vs:{with:"LLM-in-the-database without the streaming engine: a scheduled INSERT is the whole orchestrator, verdicts are rows in a table you can query, join and alert on, and the UDF calls parallelize across the CN's Python workers (~8 calls/s observed).",
        without:"A scoring service outside the database: its own queue, its own state, its own retry logic — and scores the dashboard can't join against the events."},
@@ -952,7 +952,13 @@ function mount(el, option){
          lineStyle: {color: "#55524c"}, areaStyle: {color: "rgba(255,255,255,.04)"}}}];
   }
   const chart = echarts.init(el);
-  chart.setOption(Object.assign(baseChart(), option));
+  const merged = Object.assign(baseChart(), option);
+  // a pie/donut has no cartesian frame — baseChart()'s xAxis/yAxis/grid
+  // defaults would draw stray axis lines around it (seen live on the
+  // routing donut, user catch)
+  if (allSeries.length && allSeries.every(s => s.type === "pie"))
+    ["xAxis", "yAxis", "grid"].forEach(k => delete merged[k]);
+  chart.setOption(merged);
   activeCharts.push(chart);
   mount._registry = mount._registry || new Map();
   mount._registry.set(el, chart);
@@ -4037,7 +4043,8 @@ RENDERERS["llm-adjudication"] = function(gen){
   blurbCard(stage, FE("llm-adjudication").blurb, FE("llm-adjudication").vs);
   const chips = el("div"); stage.appendChild(chips);
   const div = chartCard(stage, "Risk distribution — scored purchases by band", true);
-  const div2 = chartCard(stage, "Routing — which team the model chose", true);
+  const div2 = chartCard(stage, "Routing — which team reviews each purchase", true);
+  const div3 = chartCard(stage, "The batch rhythm — purchases scored per 10-second task tick", true);
   const tbl = el("div"); stage.appendChild(tbl);
   const actWrap = el("div"); stage.appendChild(actWrap);
   sqlDetails(stage, FE("llm-adjudication").sql);
@@ -4071,7 +4078,7 @@ RENDERERS["llm-adjudication"] = function(gen){
     mount(div2, {
       tooltip: Object.assign(baseChart().tooltip, {trigger: "item",
         formatter: q => `${q.marker} ${q.name}: <b>${q.value}</b> (${q.percent}%)`}),
-      legend: Object.assign(baseChart().legend, {bottom: 0, top: "auto"}),
+      legend: Object.assign(baseChart().legend, {bottom: 14, top: "auto"}),
       series: [{type: "pie", radius: ["44%", "70%"], center: ["50%", "46%"],
         avoidLabelOverlap: true, padAngle: 1.5,
         itemStyle: {borderColor: "#1f1e1d", borderWidth: 2, borderRadius: 5},
@@ -4083,12 +4090,51 @@ RENDERERS["llm-adjudication"] = function(gen){
         data: order.map(t => ({name: t, value: counts[t],
           itemStyle: {color: teamColor(t)}}))}],
     });
+    div2.parentElement.appendChild(el("div", "kpi-note",
+      "The model's verdict routes every purchase it reviewed to exactly one " +
+      "team — payments, fraud, or none. Counted over the whole verdict table " +
+      "(the demo's entire run), not a time window."));
+    div2.parentElement.lastChild.style.marginTop = "10px";
+    // the batch rhythm: one bar per 10-second task tick, height = purchases
+    // that tick's INSERT scored — discrete bars = batching (RW's per-event
+    // flow would draw a continuous line). Empty when the producer is quiet.
+    const tickRows = (p.meta && p.meta.ticks && p.meta.ticks.rows) || [];
+    if (!tickRows.length) {
+      div3.style.height = "auto";
+      div3.innerHTML = "";
+      div3.appendChild(el("div", "receipt",
+        "No purchases scored in the last 4 minutes — the task still ticks " +
+        "every 10 seconds; with the producer running, each tick's batch " +
+        "lands here as one bar."));
+    } else
+    mount(div3, {
+      grid: Object.assign({}, baseChart().grid, {top: 30}),
+      tooltip: Object.assign(baseChart().tooltip, {trigger: "axis"}),
+      xAxis: Object.assign(baseChart().xAxis, {type: "category",
+        data: tickRows.map(r => String(r[0]).slice(11, 19))}),
+      yAxis: Object.assign(baseChart().yAxis, {type: "value"}),
+      series: [{name: "scored", type: "bar", barMaxWidth: 26,
+                data: tickRows.map(r => Number(r[1])),
+                itemStyle: {color: "#7ee787"}}],
+    });
     LIVE_TICKS.set("llm-adjudication", snap => {
       if (!document.body.contains(div)) { LIVE_TICKS.delete("llm-adjudication"); return; }
       const d = snap.badges && snap.badges.pages && snap.badges.pages.verdicts;
       if (!d) return;
       const chart = mount._registry.get(div);
       const chart2 = mount._registry.get(div2);
+      const chart3 = mount._registry.get(div3);
+      // the tick chart: each live snapshot carries the last ~4 minutes of
+      // 10-second buckets — the newest bar lands at the right edge
+      if (chart3 && d.ticks) {
+        if (d.ticks.length) {
+          chart3.setOption({
+            xAxis: {data: d.ticks.map(r => String(r[0]).slice(11, 19))},
+            series: [{data: d.ticks.map(r => Number(r[1]))}]});
+        } else if (chart3.getOption().series[0].data.length) {
+          chart3.setOption({series: [{data: []}]});
+        }
+      }
       if (d.bands && chart) {
         const bands = Array.from({length: 10}, (_, i) => Number(d.bands[String(i)] || 0));
         pulseBars(chart, [bands], [chart.getOption().series[0].data]);
@@ -4562,11 +4608,11 @@ const LINEAGE = {
     ],
     surfaces: {
       "Risk distribution — scored purchases by band":"sr_purchase_risk",
-      "Routing — which team the model chose":"sr_purchase_risk",
+      "Routing — which team reviews each purchase":"sr_purchase_risk",
       "Latest verdicts (newest first)":"sr_purchase_risk"},
     readMatch: {
       "Risk distribution — scored purchases by band": ["sr_purchase_risk"],
-      "Routing — which team the model chose": ["sr_purchase_risk"],
+      "Routing — which team reviews each purchase": ["sr_purchase_risk"],
       "Latest verdicts (newest first)": ["sr_purchase_risk"]} },
 
   "benchmark-catalog": { nodes: [
