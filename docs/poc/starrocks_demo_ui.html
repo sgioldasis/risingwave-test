@@ -4251,18 +4251,21 @@ RENDERERS["lake-write"] = function(gen){
     chips.innerHTML = "";
     const snaps = (p.meta.snapshots || {}).rows || [];
     kpi(chips, [
-      ["Rows in the lake", rows.length],
+      // grouped by destination: all the Lakekeeper chips, then all the
+      // Databricks ones — the write story reads left to right
+      ["Lakekeeper rows", rows.length],
+      // the chip's VALUE is the count; the newest commit's timestamp lives
+      // in the sub — the commit-log card below already lists it in full
+      ["Iceberg snapshots", p.meta.snapshot_count ?? "—", false,
+       snaps.length ? `newest ${String(snaps[0][0]).slice(0, 19)}` : null],
+      ["INSERT → Lakekeeper", "✓ 0.6s"],
+      ["UPDATE/MERGE → Lakekeeper", "✓ 0.16s"],
       // each write destination gets its own counter: the MERGE action
       // moves the lakekeeper chips, the append action moves this one
       ["Databricks appends", p.meta.databricks_rows ?? "—"],
-      ["Snapshots (commits)", snaps.length
-        ? snaps[0][0] : (p.meta.snapshots || {}).rows || "—"],
-      // the catalog matrix — the page's one-glance answer to "where can
-      // SR write?"; values are the live-probed facts, not decorations
       ["INSERT → Databricks", "✓ 4.9s (v2 + v3)"],
-      ["INSERT → Lakekeeper", "✓ 0.6s"],
-      ["UPDATE/MERGE → Databricks", "✗ v2/v3 pincer"],
-      ["UPDATE/MERGE → Lakekeeper", "✓ 0.16s"],
+      ["UPDATE/MERGE → Databricks", "✗ v2/v3 pincer", false,
+       "SR needs the table at v2; UC requires v3 — no version satisfies both (INSERT escapes: appends make no delete files)"],
     ]);
     tbl.innerHTML = "";  // repeat loads must replace, not append
     tableCard(tbl, "The lake's commit log — $snapshots (newest first)",

@@ -2583,6 +2583,9 @@ def _build_lake_write_state():
         "SELECT committed_at, operation, summary FROM "
         "lakekeeper_local.public.sr_lake_write_demo$snapshots "
         "ORDER BY committed_at DESC LIMIT 8")
+    snap_count = _query(
+        "SELECT COUNT(*) FROM "
+        "lakekeeper_local.public.sr_lake_write_demo$snapshots")
     try:
         uc = _query(
             "SELECT id, val FROM databricks_uc.sr_poc_vented_test2."
@@ -2598,7 +2601,8 @@ def _build_lake_write_state():
         databricks_rows = None
     return {"columns": rows["columns"], "rows": rows["rows"],
             "meta": {"snapshots": snaps, "databricks": databricks,
-                     "databricks_rows": databricks_rows}}
+                     "databricks_rows": databricks_rows,
+                     "snapshot_count": snap_count["rows"][0][0]}}
 
 
 def _action_bench_query(_body):
