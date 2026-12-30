@@ -2637,6 +2637,11 @@ def _action_lake_merge(_body):
         "WHEN NOT MATCHED THEN INSERT (id, country, revenue) "
         "VALUES (s.id, s.country, s.revenue)")
     elapsed = int((time.monotonic() - t0) * 1000)
+    # SR's external-table metadata cache can serve the PRE-write snapshot
+    # for minutes after its own commit (seen live 2026-12-30: the action's
+    # read-back returned the empty table; the memory's swap lesson again) —
+    # force the metadata reload so the read-back and the next polls are fresh
+    _query("REFRESH EXTERNAL TABLE lakekeeper_local.public.sr_lake_write_demo")
     rows = _query(
         "SELECT id, country, revenue FROM lakekeeper_local.public."
         "sr_lake_write_demo ORDER BY id")
@@ -2665,6 +2670,8 @@ def _action_uc_append(_body):
     _query("INSERT INTO databricks_uc.sr_poc_vented_test2.iceberg_write_test "
            f"VALUES ({uid}, 'SR 4.2.1 append at {ts}')")
     elapsed = int((time.monotonic() - t0) * 1000)
+    # same metadata-cache cure as the lake-merge action: reload before reading
+    _query("REFRESH EXTERNAL TABLE databricks_uc.sr_poc_vented_test2.iceberg_write_test")
     read = _query("SELECT id, val FROM databricks_uc.sr_poc_vented_test2."
                   "iceberg_write_test ORDER BY id DESC LIMIT 5")
     return {"columns": read["columns"], "rows": read["rows"],

@@ -4202,7 +4202,12 @@ RENDERERS["lake-write"] = function(gen){
   const tbl2 = el("div"); stage.appendChild(tbl2);
   const actWrap = el("div"); stage.appendChild(actWrap);
   sqlDetails(stage, FE("lake-write").sql);
-  get("/api/lake-write/state").then(p => {
+  // load(force): the page has NO poll — the lake table's only writer is
+  // this page's own actions, so the surfaces refetch after an action lands
+  // (force bypasses the server's 10s TTL: a second click within 10s must
+  // not serve the cached pre-merge state — user catch 2026-12-30)
+  const load = (force) =>
+    get("/api/lake-write/state" + (force ? "?force=1" : "")).then(p => {
     if (gen !== routeGen) return;
     if (chartError(div, p)) return;
     const rows = p.rows;
@@ -4216,7 +4221,9 @@ RENDERERS["lake-write"] = function(gen){
         "The lake table is empty — press 'MERGE a batch into the lake' below. " +
         "Each write lands through the Lakekeeper REST catalog and appends a " +
         "snapshot; the chart reads the table back after every commit."));
-    } else
+    } else {
+      const old = echarts.getInstanceByDom(div);
+      if (old) old.dispose();  // repeat loads re-mount the same container
     mount(div, {
       legend: Object.assign(baseChart().legend, {data: ["revenue"]}),
       tooltip: Object.assign(baseChart().tooltip, {trigger: "axis"}),
@@ -4239,6 +4246,8 @@ RENDERERS["lake-write"] = function(gen){
          tooltip: {show: false}, label: {show: false}},
       ],
     });
+    }
+    chips.innerHTML = "";
     chips.innerHTML = "";
     const snaps = (p.meta.snapshots || {}).rows || [];
     kpi(chips, [
@@ -4252,6 +4261,7 @@ RENDERERS["lake-write"] = function(gen){
       ["UPDATE/MERGE → Databricks", "✗ v2/v3 pincer"],
       ["UPDATE/MERGE → Lakekeeper", "✓ 0.16s"],
     ]);
+    tbl.innerHTML = "";  // repeat loads must replace, not append
     tableCard(tbl, "The lake's commit log — $snapshots (newest first)",
               p.meta.snapshots, 8);
     // the Databricks scratch table: the UC append path, visible read-only;
@@ -4265,7 +4275,11 @@ RENDERERS["lake-write"] = function(gen){
                 {columns: db.columns, rows: db.rows}, 5);
     }
   });
+  // write actions refetch the surfaces: the action receipt alone left the
+  // chips/chart/commit-log frozen until a manual refresh (user catch)
+  FE("lake-write").actions.forEach(a => { a.after = () => load(true); });
   paintActionRow(actWrap, FE("lake-write").actions);
+  load();
 };
 
 RENDERERS["rw-required"] = function(gen){
