@@ -24,6 +24,31 @@
   self-heal on the next dbt run.
 #}
 
+{% macro create_checkpoint_table() %}
+    {# The table ONLY — dependency-free and idempotent, so on-run-start can
+       call it BEFORE the models build: dashboard_funnel_serving_cached_direct
+       references this table and SR validates referenced tables at CREATE
+       VIEW, while the task/backfill hook fires on-run-end. On a cold stack
+       that ordering killed the whole unified-asset step ("Unknown table
+       'sr_local_db.funnel_serving_checkpoint'", live 2026-12-30). #}
+    {% set create_sql %}
+        {# SR's PK rule: the key columns must be FIRST in the schema, in
+           the key's order — hence window_start, country leading #}
+        CREATE TABLE IF NOT EXISTS sr_local_db.funnel_serving_checkpoint (
+            window_start DATETIME NOT NULL,
+            country VARCHAR(2) NOT NULL,
+            window_end DATETIME,
+            viewers BIGINT,
+            carters BIGINT,
+            purchasers BIGINT,
+            view_to_cart_rate DOUBLE,
+            cart_to_buy_rate DOUBLE
+        ) PRIMARY KEY (window_start, country)
+        DISTRIBUTED BY HASH(window_start)
+    {% endset %}
+    {% do run_query(create_sql) %}
+{% endmacro %}
+
 {% macro create_checkpoint_task() %}
     {% set task_name = 'sr_local_db.funnel_serving_checkpoint_refresh' %}
     {% set table = 'sr_local_db.funnel_serving_checkpoint' %}
@@ -37,22 +62,9 @@
         {% set view_exists = exists_result | length > 0 %}
 
         {% if view_exists %}
-    {% set create_sql %}
-        {# SR's PK rule: the key columns must be FIRST in the schema, in
-           the key's order — hence window_start, country leading #}
-        CREATE TABLE IF NOT EXISTS {{ table }} (
-            window_start DATETIME NOT NULL,
-            country VARCHAR(2) NOT NULL,
-            window_end DATETIME,
-            viewers BIGINT,
-            carters BIGINT,
-            purchasers BIGINT,
-            view_to_cart_rate DOUBLE,
-            cart_to_buy_rate DOUBLE
-        ) PRIMARY KEY (window_start, country)
-        DISTRIBUTED BY HASH(window_start)
-    {% endset %}
-    {% do run_query(create_sql) %}
+    {# the table exists by now (on-run-start created it) — call again as
+       belt-and-braces (idempotent) #}
+    {% do create_checkpoint_table() %}
 
     {# seed from the MV (SR-local) when it exists — one NOT EXISTS-guarded
        pass, so it backfills a fresh checkpoint and no-ops afterwards #}
