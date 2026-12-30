@@ -1065,10 +1065,9 @@ class FakeSocket:
 
 
 def test_duckdb_bridge_join_shape(fake_sr, monkeypatch):
-    """The bridge payload ensures the SR-hot twin idempotently, then runs
-    the cross-catalog join INSIDE SR against the bridge's share view."""
-    monkeypatch.setattr(server.socket, "create_connection",
-                        lambda *a, **k: FakeSocket())
+    """The bridge-page payload ensures the SR-hot twin idempotently, then
+    runs the cross-catalog join INSIDE SR on the NATIVE vended path
+    (databricks_uc) — no bridge in the chart's path (2026-12-30 re-point)."""
     set_result(fake_sr, "CREATE TABLE IF NOT EXISTS sr_local_db.bridge_demo_hot",
                [], [])
     set_result(fake_sr, "SELECT COUNT(*) FROM sr_local_db.bridge_demo_hot",
@@ -1081,11 +1080,11 @@ def test_duckdb_bridge_join_shape(fake_sr, monkeypatch):
                  "2026-12-20 05:40:28")])
     out = server._build_duckdb_bridge()
     assert out.get("error") is None
-    assert any("duckdb_bridge.public.de_dev__reverse_etl_avro_source" in sql
+    assert any("databricks_uc.sr_poc_vented_test2.reverse_etl_avro_source" in sql
                for sql in fake_sr.calls)
     assert any("bridge_demo_hot s" in sql and "d ON s.id = d.id" in sql
                for sql in fake_sr.calls)
-    assert out["meta"]["bridge_listening"] is True
+    assert not any("duckdb_bridge" in sql for sql in fake_sr.calls)
     assert "took_ms" in out["meta"]
     assert len(out["rows"]) == 2
 
@@ -1107,9 +1106,10 @@ def test_duckdb_bridge_seeds_empty_twin(fake_sr, monkeypatch):
                for sql in fake_sr.calls)
 
 
-def test_duckdb_bridge_down_names_the_launcher(fake_sr, monkeypatch):
-    """Bridge not listening -> an honest error naming bin/4_run_duckbridge.sh,
-    without touching SR for the join."""
+def test_duckdb_bridge_page_runs_native_regardless_of_bridge(fake_sr, monkeypatch):
+    """Since the 2026-12-30 re-point the page's join has NO bridge
+    dependency: no port probe, no duckdb_bridge reference — the builder
+    runs the native vended join even with nothing listening on :5433."""
     def refuse(*a, **k):
         raise OSError("refused")
     monkeypatch.setattr(server.socket, "create_connection", refuse)
@@ -1117,10 +1117,13 @@ def test_duckdb_bridge_down_names_the_launcher(fake_sr, monkeypatch):
                [], [])
     set_result(fake_sr, "SELECT COUNT(*) FROM sr_local_db.bridge_demo_hot",
                ["cnt"], [(3,)])
+    set_result(fake_sr, "SELECT s.id, s.item",
+               ["id"], [(1, "widget", 5, 9.99, 49.95, "first", "x")])
     out = server._build_duckdb_bridge()
-    assert out["meta"]["bridge_listening"] is False
-    assert "bin/4_run_duckbridge.sh" in out["error"]
-    assert not any("de_dev__reverse_etl" in sql for sql in fake_sr.calls)
+    assert out.get("error") is None
+    assert "bridge_listening" not in out["meta"]
+    assert any("databricks_uc.sr_poc_vented_test2" in sql
+               for sql in fake_sr.calls)
 
 
 # --------------------------------------------------- agg vs direct identity

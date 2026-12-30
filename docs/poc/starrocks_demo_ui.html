@@ -123,6 +123,13 @@ table.data td.num{font-variant-numeric:tabular-nums;text-align:right}
 table.data th.num{text-align:right}
 table.data tr.ghost td{color:var(--muted);text-decoration:line-through;background:rgba(224,108,95,.07);box-shadow:inset 2px 0 0 var(--bad)}
 table.data tr.hl td{background:rgba(127,181,168,.12);box-shadow:inset 2px 0 0 #7fb5a8}
+/* the Databricks-side columns of a joined table — a column wash + red
+   header text in Databricks' own red (#FF3621), not a row highlight.
+   The SR-hot side gets the page's teal, so origin is legible per column. */
+table.data td.dbr{background:rgba(255,54,33,.10)}
+table.data th.dbr{color:#ff6b52}
+table.data td.sr{background:rgba(127,181,168,.10)}
+table.data th.sr{color:#7fb5a8}
 table.data tr.hl-teal td{background:rgba(239,159,39,.10);box-shadow:inset 2px 0 0 var(--active)}
 /* the window page's per-session washes — deliberately NOT the chart's
    teal/amber pair: same colors with different meanings on one page read
@@ -657,19 +664,19 @@ const _FEATURE_DECL = [
      "Everything on the pages around this one started life as a dbt model: dbt-starrocks compiles plain SQL files with {{ config(...) }} blocks into StarRocks DDL — AGGREGATE KEY and UNIQUE KEY tables, views, and asynchronous MVs with schedules — and ships them in one `dbt build`. The DAG is the documentation: this page reads the project's own manifest.json (22 models: 8 tables, 7 views, 7 materialized views) and joins it with the live database, so you can see that what dbt DECLARES and what StarRocks RUNS are the same objects, row counts included.",
      "Two things make this integration more than a formality. First, dbt owns the DDL: since the wallet tables moved into dbt_starrocks/models, the engine-specific table models (their keys, their aggregate columns) are versioned, diffable SQL — the setup job's dbt step rebuilds them idempotently. Second, the DAG is queryable: each node below is clickable in spirit — its dependencies are the edges, its materialization is the color, and its row count is live from the engine."],
    poll:30},
-  {id:"duckdb-bridge", dbu0:true, value:{perf:2,dev:4,rti:1,ai:1}, cat:"Federation", title:"The DuckDB bridge — SR reads Databricks pure Delta",
+  {id:"duckdb-bridge", dbu0:true, value:{perf:2,dev:4,rti:1,ai:1}, cat:"Federation", title:"SR ⋈ Databricks — native vended federation",
    superset:null,
    doc:"https://delta.io/sharing/",
-   sub:"The tables no StarRocks catalog can see — the OSS Delta Sharing client, or the vended path when the share is unreachable",
+   sub:"The tables no StarRocks catalog can see — the Delta Sharing pattern, taught live; the join itself runs SR-natively over vended credentials",
    blurb:[
-     "The lake path follows the demo's DATABRICKS_READ_CATALOG flag. databricks_share (the original) reads the open share zero-copy — but the share endpoint carries a recipient IP ACL, and when the perimeter's egress isn't listed, every share read dies with 'IP address not in IP Access List'. databricks_uc reads the same schema via pyiceberg over UC's vended credentials — materialized snapshots refreshed by the bridge's heartbeat (an honest copy, not federation). 19 of the schema's 21 tables have an Iceberg face and serve either way; the 2 pure-Delta tables are share-only by protocol. When this page shows live data today, check the bridge log to see which path it took.",
+     "The live join below runs on SR's NATIVE vended path: databricks_uc.sr_poc_vented_test2.reverse_etl_avro_source — the table has an Iceberg face, UC vends credentials for it, and SR reads it like any other lake table. No bridge in the chart's path. The DuckDB bridge is OPT-IN: the stack starts it ONLY when .env sets DATABRICKS_READ_CATALOG=databricks_share, and then it is a pure ZERO-COPY Delta Sharing client — every view a delta_share_read() that re-executes per query, SR always seeing the share's LATEST version. Why it exists at all: the share endpoint carries a recipient IP ACL, and when the perimeter's egress isn't listed, every share read dies with 'IP address not in IP Access List' — the native vended path shown in the chart is immune to that (different endpoint, different protocol), which is why it became the default. Only the pure-Delta tables — reverse_etl_delta_source, scratch_pubflush2 — are share-only by protocol: the bridge's unique cargo when it runs.",
      "Every other 'Databricks' page reads through an Iceberg-shaped door: Unity Catalog's REST endpoint serves Iceberg metadata only, so a pure Delta table — columnMapping, identity columns, catalogManaged, the real tables of this workspace — simply isn't in SR's catalog namespace. Not a permission problem: a protocol. And the obvious workaround fails too — SR's JDBC layer whitelists known databases, so DuckDB's own JDBC driver loads but every query fails 'not support yet'.",
      "The bridge is one host DuckDB process wearing two hats: it is a Delta Sharing CLIENT (duckdb_delta_sharing, the community extension — the OSS client SR and Trino both lack; it reads the very tables every direct path refused) and a POSTGRES-WIRE SERVER (duckflight). SR talks to it with the vendored PostgreSQL driver — the exact combination the RisingWave catalog already proves — so SR treats a DuckDB file like just another Postgres. Views over delta_share_read() re-execute per query: SR always reads the share's LATEST version. One process, zero copies, zero DBU.",
-     "The join below runs INSIDE StarRocks: an SR-hot table joined with a Databricks Delta table in plain SQL, each query re-crossing SR → Postgres wire → DuckDB → Delta Sharing → Databricks. The hop strip shows which link is alive; the matrix is honest about what each path still cannot read (the typewidening tables keep their Iceberg face).",
+     "The join below runs INSIDE StarRocks: an SR-hot table joined with a Databricks lake table in plain SQL — one engine, one statement, crossing SR → UC's Iceberg REST → ADLS over vended credentials (~2s at this scale). When the bridge is running (share mode), the same join can be re-pointed at its share view and re-crosses SR → Postgres wire → DuckDB → Delta Sharing → Databricks instead. The hop strip shows which chain the live query took; the matrix is honest about what each path still cannot read (the typewidening tables keep their Iceberg face).",
      "The production door, stated plainly: Power BI ships a FIRST-PARTY Delta Sharing connector — the same wire this page rides (a control-plane protocol: recipient token → share endpoint → pre-signed files), and open sharing bills recipient reads nothing, so a report built on it costs zero DBUs — the same structurally-zero read bill the five syncs already prove. What Power BI inherits from the share rather than from Microsoft: the typewidening class may still lock out funnel_summary_historical and the casino tables (untested for Power BI's reader), and the token-rotation + IP-ACL ops ride along. The refresh story is where expectations need setting: the connector is IMPORT mode — every dataset refresh re-pulls through the share, and this endpoint does NO server-side pushdown (verified live: predicate hints are silently ignored, snapshots always pull the whole table), so 'incremental' refresh is incremental in name only; freshness is Power BI's schedule (8/day on shared capacity), not a live wire — the exact trade SR's in-engine MV refreshes were built to avoid (1-minute cadence, the serving path never re-crosses the wire per view). The scale verdict follows: at billions of rows, raw fact-grain import is not viable — model ceilings (1GB shared / 100GB PPU / 400GB Premium compressed) plus whole-table refresh re-pulls for hours through a no-pushdown endpoint. But that is not a Power BI gap — NO BI tool queries billions of rows directly; they read summaries of them. Point the report at the AGGREGATE (SR's serving layer IS the aggregation tier: rollup MVs, daily tables — a few million rows of BI-shaped facts) and the refresh pulls megabytes, lands in seconds, and stays fresh. Never serve the fact grain out of the lake; serve the rollup — that is what makes the free wire viable at any scale. The division of labor: Power BI is the supported BI door for pure Delta; this bridge is the zero-cost in-house equivalent for StarRocks."],
-   vs:{with:"Pure Delta joins SR-hot data in one SQL statement — no UniForm, no Databricks-side table changes, no pipeline copying data, no DBUs.",
+   vs:{with:"The lake joins SR-hot data in one SQL statement — natively over vended credentials, or through the bridge for pure Delta — no pipeline copying data, no DBUs.",
        without:"Export-to-Parquet syncs, a Spark job as the middleman, or waiting for a Delta Sharing connector that neither StarRocks nor OSS Trino ships."},
-   sql:"-- THE BRIDGE (one host process, scripts/starrocks_duckbridge.py):\n-- DuckDB loads BOTH community extensions — the client SR lacks and the\n-- server that makes it look like Postgres:\nINSTALL duckflight FROM community;          LOAD duckflight;\nINSTALL duckdb_delta_sharing FROM community; LOAD duckdb_delta_sharing;\nCREATE SECRET (TYPE delta_sharing, PROVIDER env);  -- share profile bearer\n\n-- THE VIEW: re-executes per query → SR always sees the latest version.\n-- View names carry the real Databricks identity (de_dev__<table>) so they\n-- are self-explanatory in SR catalogs, CloudBeaver and lineage graphs.\nCREATE VIEW de_dev__reverse_etl_avro_source AS SELECT * FROM\n  delta_share_read('open_sharing_test','sr_poc_vented_test2',\n                   'reverse_etl_avro_source');\nSELECT * FROM duckflight_serve('postgres', '127.0.0.1:5433');\n\n-- SR SIDE: the vendored pgjdbc — the RisingWave catalog's proven combo —\n-- pointed at the bridge through host.docker.internal (Docker Desktop\n-- proxies it to the host's loopback, which is exactly DuckFlight's\n-- plaintext rule):\nCREATE EXTERNAL CATALOG duckdb_bridge PROPERTIES (\n  \"type\"=\"jdbc\", \"user\"=\"sr_reader\", \"password\"=<generated>,\n  \"jdbc_uri\"=\"jdbc:postgresql://host.docker.internal:5433/bridge\",\n  \"driver_url\"=\"file:///opt/starrocks/jdbc_drivers/postgresql-42.7.14.jar\",\n  \"driver_class\"=\"org.postgresql.Driver\");\n\n-- THE JOIN (this page's table, verbatim): SR-hot ⋈ Databricks Delta —\n-- both sides scanned by ONE engine in ONE statement. bridge_demo_hot is\n-- created + seeded by the startup applier (apply_sr_ai_demo.sh), not here.\nSELECT s.id, s.item, s.qty, s.price, s.qty * s.price AS total,\n       d.value AS delta_value, d.updated_at\nFROM sr_local_db.bridge_demo_hot s\nJOIN duckdb_bridge.public.de_dev__reverse_etl_avro_source d ON s.id = d.id\nORDER BY s.id",
+   sql:"-- THE JOIN (this page's chart, verbatim): SR-hot ⋈ the lake — ONE\n-- engine, ONE statement, SR's NATIVE vended path (no bridge):\nSELECT s.id, s.item, s.qty, s.price, s.qty * s.price AS total,\n       d.value AS delta_value, d.updated_at\nFROM sr_local_db.bridge_demo_hot s\nJOIN databricks_uc.sr_poc_vented_test2.reverse_etl_avro_source d ON s.id = d.id\nORDER BY s.id\n-- (bridge_demo_hot is created + seeded by the startup applier\n--  apply_sr_ai_demo.sh; ensured idempotently on page load too)\n\n-- THE OPTIONAL SHARE PATH — the bridge (scripts/starrocks_duckbridge.py),\n-- started by the stack ONLY when .env sets DATABRICKS_READ_CATALOG=databricks_share.\n-- One host DuckDB process, both community extensions — the client SR lacks\n-- and the server that makes it look like Postgres:\nINSTALL duckflight;            LOAD duckflight;\nINSTALL duckdb_delta_sharing;  LOAD duckdb_delta_sharing;\nCREATE SECRET (TYPE delta_sharing, PROVIDER env);  -- share profile bearer\n\n-- THE VIEW: re-executes per query → SR always sees the latest version.\n-- View names carry the real Databricks identity (de_dev__<table>) so they\n-- are self-explanatory in SR catalogs, CloudBeaver and lineage graphs.\nCREATE VIEW de_dev__reverse_etl_avro_source AS SELECT * FROM\n  delta_share_read('open_sharing_test','sr_poc_vented_test2',\n                   'reverse_etl_avro_source');\nSELECT * FROM duckflight_serve('postgres', '127.0.0.1:5433');\n\n-- SR SIDE: the vendored pgjdbc — the RisingWave catalog's proven combo —\n-- pointed at the bridge through host.docker.internal (Docker Desktop\n-- proxies it to the host's loopback, which is exactly DuckFlight's\n-- plaintext rule). With this catalog live, the SAME join above runs\n-- through the share by swapping the right side:\nCREATE EXTERNAL CATALOG duckdb_bridge PROPERTIES (\n  \"type\"=\"jdbc\", \"user\"=\"sr_reader\", \"password\"=<generated>,\n  \"jdbc_uri\"=\"jdbc:postgresql://host.docker.internal:5433/bridge\",\n  \"driver_url\"=\"file:///opt/starrocks/jdbc_drivers/postgresql-42.7.14.jar\",\n  \"driver_class\"=\"org.postgresql.Driver\");\n\nJOIN duckdb_bridge.public.de_dev__reverse_etl_avro_source d ON s.id = d.id\n-- ^ the bridge's cargo: the PURE-DELTA tables no Iceberg-shaped door\n--   serves (reverse_etl_delta_source, scratch_pubflush2) — vended\n--   credentials cannot reach them (protocol, not permission)",
    poll:0},
   {id:"python-udfs", dbu0:true, value:{perf:3,dev:4,rti:3,ai:5}, fresh:"near", cat:"AI Integration", title:"Python UDFs — user code (and AI) inside the engine",
    superset:null,
@@ -752,6 +759,7 @@ const _FEATURE_DECL = [
    blurb:[
      "The serving split this page demonstrates: REALTIME data lives in StarRocks — the raw funnel topics land via Routine Load and every 1-minute window is recomputed at query time (funnel_summary_direct). HISTORY lives in the lake — Databricks-managed Iceberg — where StarRocks' own 1-minute watermark task appends each closed window. One SQL view serves both: the checkpoint owns history, a query-time window owns the tail, and the cutoff between them means no window is ever served twice.",
      "History needs a STORED COPY inside StarRocks — two ways to build one, both live here. THE INCREMENTAL TABLE (the default): funnel_serving_checkpoint, an SR-local PRIMARY KEY table a 1-minute SUBMIT TASK keeps current — every tick upserts the closed windows from funnel_summary_direct, the same source and 3-minute cutoff the lake's watermark task uses. The PK is the dedup (retries are no-ops), each tick reads only windows newer than the table's MAX edge, and Databricks is never read. THE ASYNC MV (the button): mv_unified_funnel_summary — one statement over the lake's Iceberg table, REFRESH MANUAL; every refresh re-reads the FULL Databricks table (13-117s, mostly Databricks-side latency) and lands the whole history in SR storage as one controlled job. A fresh checkpoint seeds itself from the MV's stored copy — the cheapest full-history pass there is — then grows on its own.",
+     "One pattern under all of it — the reverse-ETL shape, collapsed into one engine: a CURSOR so nothing is reprocessed (the MAX watermark), KEYED IDEMPOTENT WRITES so retries are no-ops (the PK is the dedup), a FINALIZED-DATA CUTOFF so nothing still-changing is materialized (the 3-minute guard). Cross-system, the cursor must be externalized state and you pay for transport; inside one engine the target table's own MAX is the cursor and the scheduler is a SQL statement. This stack runs the same skeleton in three placements — the Databricks→SR syncs, the SR→lake watermark task, and this view→table checkpoint — only the boundary and the cursor's home change.",
      "The cutoff `window_start > MAX(checkpoint.window_start)` is what prevents double-counting: the checkpoint owns history, the direct branch owns only the tail. No object in this query touches RisingWave at all — the history branch reads SR's own checkpoint table, the tail branch reads the Routine-Load tables StarRocks ingests from Kafka itself. Since 2026-12-30 the whole stack — the MV's hot tail, this serving view, the setup pass — builds and serves on a cold SR-only start; RisingWave is optional to this page entirely, and it lives in the lake chapter now, not behind the gate.",
      "How often the Databricks table is read — three answers. Every minute: the watermark task reads it twice per run — a MAX for the watermark (answerable from parquet column statistics) and the NOT EXISTS dedup probes (pruned to the new windows' day partitions). Light, and zero-DBU. The incremental checkpoint NEVER reads it — its source is funnel_summary_direct, SR's own recompute. On demand: the MV refresh re-reads the FULL table (13-117s) — the serving view stays complete without it because the direct branch owns the gap, so refresh only when you want the MV's copy to absorb the tail; the button above does it, and EXPLAIN REFRESH (SR 4.2) shows what that job would run before you commit. Never per render: the 10s poll reads StarRocks only — the checkpoint table and the raw tables. The lake is not touched per poll."],
    vs:{with:"The incremental table's edge moves every minute with zero Databricks reads; history survives any upstream outage as a plain SR table (and the MV variant as one stored artifact). Nothing in the query path depends on another live system.", without:"Without a stored checkpoint, every dashboard load re-reads the lake's history — or you hand-build snapshotting into Postgres and re-point the dashboard."},
@@ -1028,7 +1036,7 @@ function chartError(div, payload){
   div.appendChild(el("div", "err", payload.error));
   return true;
 }
-function tableCard(container, title, payload, maxRows, hl){
+function tableCard(container, title, payload, maxRows, hl, colCls){
   const card = el("div", "card");
   cardHeader(card, title);
   const slot = errorSlot(card, payload);
@@ -1047,14 +1055,18 @@ function tableCard(container, title, payload, maxRows, hl){
   // keep their raw form.
   const money = payload.columns.map(c => /amount|total|price/i.test(c));
   const thead = el("thead"); const trh = el("tr");
-  payload.columns.forEach((c, i) => trh.appendChild(el("th", numCol[i] ? "num" : null, c)));
+  payload.columns.forEach((c, i) => trh.appendChild(el("th",
+      [numCol[i] ? "num" : null, colCls ? colCls(c) : null]
+        .filter(Boolean).join(" ") || null, c)));
   thead.appendChild(trh); t.appendChild(thead);
   const tbody = el("tbody");
   (payload.rows || []).slice(0, maxRows || 200).forEach(r => {
     const tr = el("tr", hl ? hl(Object.fromEntries(payload.columns.map(
         (c, i) => [c, r[i]]))) : null);
     r.forEach((v, i) => {
-      const td = el("td", numCol[i] ? "num" : null);
+      const td = el("td",
+          [numCol[i] ? "num" : null, colCls ? colCls(payload.columns[i]) : null]
+            .filter(Boolean).join(" ") || null);
       td.textContent = money[i] && v != null && !isNaN(Number(v))
         ? Number(v).toLocaleString("en-US",
             {minimumFractionDigits: 2, maximumFractionDigits: 2})
@@ -2202,14 +2214,12 @@ RENDERERS["duckdb-bridge"] = function(gen){
     const strip = el("div");
     Object.assign(strip.style, {display: "flex", alignItems: "center",
       flexWrap: "wrap", gap: "6px", padding: "10px 2px 2px"});
-    const names = ["SR FE", "duckdb-bridge :5433", "DuckDB (delta-sharing)",
-                   "Databricks OpenSharing"];
+    const names = (p.meta && p.meta.hops) || ["SR FE"];
     const alive = !p.error;
     names.forEach((n, i) => {
       const dot = el("span", null, "●");
-      dot.style.color = alive ? "#00cc96" : (i === 0 ? "#00cc96"
-        : (i === 1 && p.meta && p.meta.bridge_listening ? "#00cc96"
-           : "#ef4444"));
+      dot.style.color = alive ? "#00cc96"
+        : (i === 0 ? "#00cc96" : "#ef4444");
       dot.style.fontSize = "11px";
       const label = el("span", null, n);
       Object.assign(label.style, {fontSize: 12, color: C.text});
@@ -2259,8 +2269,14 @@ RENDERERS["duckdb-bridge"] = function(gen){
       return;
     }
     tableCard(tbl, "The live join — SR-hot ⋈ Databricks Delta (runs inside SR)",
-      p, 10,
-      r => Number(r.id) === 2 ? "hl" : null);
+      p, 10, null,
+      c => c === "delta_value" || c === "updated_at" ? "dbr"
+         : ["id", "item", "qty", "price", "total"].includes(c) ? "sr" : null);
+    // the column colors read as "where each column comes from" only if
+    // the page says so — one caption line under the table
+    const joinCard = tbl.querySelector(".card");
+    if (joinCard) joinCard.appendChild(el("div", "kpi-note",
+      "Teal columns = the SR-hot table sr_local_db.bridge_demo_hot (id, item, qty, price, total) served from StarRocks' own storage; red columns = the Databricks side databricks_uc.sr_poc_vented_test2.reverse_etl_avro_source (delta_value, updated_at), read live over vended credentials. One join, one engine, both origins in one statement."));
   });
 };
 
@@ -4461,22 +4477,25 @@ const LINEAGE = {
          "wallet_status_update_load", "wallet_type_totals_agg_load"]} },
 
   "duckdb-bridge": { nodes: [
+      {id:"databricks_uc", label:"databricks_uc", type:"C",
+       sub:"SR's native door — UC's Iceberg REST endpoint with vended credentials; the path the live join takes", ly:0},
       {id:"reverse_etl_avro_source", label:"reverse_etl_avro_source", type:"T",
-       sub:"Databricks PURE Delta — columnMapping + identityColumns + catalogManaged; invisible to every Iceberg-shaped door (UC's REST endpoint serves Iceberg metadata only)", ly:0},
+       sub:"Databricks lake table WITH an Iceberg face — read natively over vended credentials. Its delta twin (reverse_etl_delta_source) is the pure-Delta class: columnMapping + identityColumns, invisible to every Iceberg-shaped door", ly:1},
+      {id:"bridge_demo_hot", label:"bridge_demo_hot", type:"T",
+       sub:"SR-hot twin — created and seeded by the startup applier (starrocks/apply_sr_ai_demo.sh); the page payload re-ensures it as a fallback", ly:1},
       {id:"de_dev__reverse_etl_avro_source", label:"de_dev__reverse_etl_avro_source", type:"V",
-       sub:"DuckDB view over delta_share_read() — the duckdb_delta_sharing community extension, the OSS client SR and Trino lack; re-executes per query, so SR always reads the share's LATEST version; the share server reads _delta_log and hands out pre-signed Parquet. View names carry the real Databricks identity", ly:1},
+       sub:"OPT-IN share view — DuckDB over delta_share_read(): re-executes per query, so SR always reads the share's LATEST version; the share server reads _delta_log and hands out pre-signed Parquet. View names carry the real Databricks identity", ly:2},
       {id:"duckdb_bridge", label:"duckdb_bridge (JDBC catalog)", type:"C",
        match:["CREATE EXTERNAL CATALOG duckdb_bridge"],
-       sub:"SR's door — vendored pgjdbc through host.docker.internal (Docker Desktop proxies it to the host's loopback, which is exactly DuckFlight's plaintext rule)", ly:2},
-      {id:"bridge_demo_hot", label:"bridge_demo_hot", type:"T",
-       sub:"SR-hot twin — created and seeded by the startup applier (starrocks/apply_sr_ai_demo.sh); the page payload re-ensures it as a fallback", ly:2},
+       sub:"OPT-IN — the stack starts the bridge only when .env sets DATABRICKS_READ_CATALOG=databricks_share; vendored pgjdbc through host.docker.internal (Docker Desktop proxies it to the host's loopback, which is exactly DuckFlight's plaintext rule)", ly:2},
     ], edges: [
-      ["reverse_etl_avro_source","de_dev__reverse_etl_avro_source","Delta Sharing"],
+      ["databricks_uc","reverse_etl_avro_source","vended credentials"],
+      ["reverse_etl_avro_source","de_dev__reverse_etl_avro_source","Delta Sharing (opt-in)"],
       ["de_dev__reverse_etl_avro_source","duckdb_bridge","Postgres wire :5433"],
     ],
-    surfaces: {"The live join — SR-hot ⋈ Databricks Delta (runs inside SR)":"duckdb_bridge"},
+    surfaces: {"The live join — SR-hot ⋈ Databricks Delta (runs inside SR)":"reverse_etl_avro_source"},
     readMatch: {"The live join — SR-hot ⋈ Databricks Delta (runs inside SR)":
-      ["bridge_demo_hot", "de_dev__reverse_etl_avro_source"]} },
+      ["bridge_demo_hot", "reverse_etl_avro_source"]} },
 
   "llm-adjudication": { nodes: [
       {id:"purchases", label:"purchases", type:"Z", sub:"kafka topic — scripts/producer.py (~4 purchases/min at tps 1: funnel ratios)", ly:0},

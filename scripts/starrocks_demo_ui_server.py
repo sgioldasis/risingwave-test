@@ -2104,19 +2104,22 @@ def _build_kafka_ingestion():
                              "CN-settling race (bounded retry in the loader)"}}
 
 
-BRIDGE_HOPS = ["SR FE (:9030)", "duckdb-bridge (:5433, Postgres wire)",
-               "DuckDB delta-sharing ext", "Databricks OpenSharing (delta face)"]
+BRIDGE_HOPS = ["SR FE (:9030)", "databricks_uc (UC Iceberg REST)",
+               "vended credentials", "ADLS data files"]
 
 
 def _build_duckdb_bridge():
-    """The DuckDB bridge (scripts/starrocks_duckbridge.py): SR reads
-    Databricks PURE Delta tables no SR catalog can reach, by querying a
-    host-side DuckDB process that is a Delta Sharing client and serves
-    Postgres wire. The payload runs the LIVE cross-catalog join (SR-hot
-    twin x share view) inside SR and reports which hop failed when it
-    fails. The SR-hot twin is created by the startup applier
+    """Page 24's live join. Since 2026-12-30 the join runs on SR's NATIVE
+    vended path — databricks_uc.sr_poc_vented_test2.reverse_etl_avro_source
+    (the table has an Iceberg face; UC vends for it) — so the chart needs
+    NO bridge and works whenever SR + the lake endpoint do. The bridge
+    (scripts/starrocks_duckbridge.py) is OPT-IN: only started when .env
+    sets DATABRICKS_READ_CATALOG=databricks_share, and then it
+    teaches/serves the Delta Sharing wire (the pure-Delta class). The page
+    keeps teaching that pattern; the join below is the always-on native
+    one. The SR-hot twin is created by the startup applier
     (starrocks/apply_sr_ai_demo.sh); ensured here as a fallback so the
-    page also works when the bridge page is visited before that ran."""
+    page also works before that ran."""
     meta = {"hops": BRIDGE_HOPS}
     # hop 0 (SR) is implicit: a dead FE raises into _payload's classifier.
     # ensure the SR-hot twin (idempotent; survives 6_down's volume wipe)
@@ -2137,29 +2140,14 @@ def _build_duckdb_bridge():
             conn.commit()
     finally:
         conn.close()
-    # hop 1: is the bridge's Postgres wire listener up?
-    listening = False
-    try:
-        s = socket.create_connection(("127.0.0.1", 5433), timeout=2)
-        s.close()
-        listening = True
-    except OSError:
-        pass
-    meta["bridge_listening"] = listening
-    if not listening:
-        return {"columns": [], "rows": [], "meta": meta,
-                "error": "The DuckDB bridge isn't running — start it with "
-                         "bin/4_run_duckbridge.sh. SR can't reach "
-                         "Databricks Delta without it; every other page "
-                         "keeps working."}
-    # hops 1-3 in ONE SR statement: the pgwire hop, the delta-sharing hop
-    # and Databricks' delta face all execute inside this join
+    # the native join: SR-hot ⋈ the lake through SR's own UC catalog —
+    # one statement, one engine, no bridge in the path
     t0 = time.monotonic()
     payload = _query(
         "SELECT s.id, s.item, s.qty, s.price, s.qty * s.price AS total, "
         "d.value AS delta_value, d.updated_at "
         "FROM sr_local_db.bridge_demo_hot s "
-        "JOIN duckdb_bridge.public.de_dev__reverse_etl_avro_source d "
+        "JOIN databricks_uc.sr_poc_vented_test2.reverse_etl_avro_source d "
         "ON s.id = d.id "
         "ORDER BY s.id", read_timeout=25)
     meta["took_ms"] = int((time.monotonic() - t0) * 1000)

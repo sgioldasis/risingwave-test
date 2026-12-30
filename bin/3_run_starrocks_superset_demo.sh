@@ -190,28 +190,35 @@ else
         || echo "⚠️  adapter did not come up — check /tmp/systemone_adapter.log; the AI Risk tab will show 'Degraded'" >&2
 fi
 
-# The DuckDB bridge (:5433): SR reads Databricks PURE Delta through it —
-# one host DuckDB process that is a Delta Sharing client (the OSS client
-# SR lacks) AND a Postgres-wire server; SR's duckdb_bridge JDBC catalog
-# queries it like Postgres. Non-fatal when down: the tour's "DuckDB
-# bridge" page shows which hop failed. Port-guarded + supervised, detached
-# like the adapter.
-if lsof -ti :5433 -sTCP:LISTEN >/dev/null 2>&1; then
+# The DuckDB bridge (:5433) — OPT-IN (2026-12-30): SR reads the lake
+# natively through databricks_uc (vended credentials); the bridge is only
+# needed for the Delta Sharing wire (the pure-Delta class). It starts ONLY
+# when .env sets DATABRICKS_READ_CATALOG=databricks_share. In share mode it
+# runs pure zero-copy (DUCKBRIDGE_MATERIALIZE=none — the share serves
+# everything per-query; snapshots were a workaround for the blocked share).
+BRIDGE_MODE="${DATABRICKS_READ_CATALOG:-databricks_uc}"
+if [ "$BRIDGE_MODE" != "databricks_share" ]; then
+    log "— duckdb-bridge not started (DATABRICKS_READ_CATALOG=$BRIDGE_MODE — the share path is opt-in; page 24's join runs SR-natively)"
+elif lsof -ti :5433 -sTCP:LISTEN >/dev/null 2>&1; then
     log "✅ duckdb-bridge already running (:5433 — SR reads Databricks Delta through it)."
 else
-    log "=== Starting the duckdb-bridge (:5433) ==="
-    python3 -c "import subprocess; subprocess.Popen(['./bin/4_run_duckbridge.sh'], stdout=open('/tmp/starrocks_duckbridge.log','w'), stderr=subprocess.STDOUT, start_new_session=True)"
-    # the listener binds ~5-6s in (duckdb boot + extension loads + share
-    # views) — a single 4s sleep fired the warning one second before bind
-    # (live 2026-12-27); poll instead of guessing
-    BRIDGE_UP=0
-    for _ in $(seq 1 12); do
+    log "=== Starting the duckdb-bridge (:5433, share mode) ==="
+    DUCKBRIDGE_MATERIALIZE=none python3 -c "import subprocess; subprocess.Popen(['./bin/4_run_duckbridge.sh'], stdout=open('/tmp/starrocks_duckbridge.log','w'), stderr=subprocess.STDOUT, start_new_session=True)"
+    # pure zero-copy in share mode (DUCKBRIDGE_MATERIALIZE=none — the share
+    # serves everything per-query; snapshots were a workaround for the
+    # blocked share): the port binds in seconds. Fail fast only when the
+    # process is gone for 3 consecutive seconds (the supervisor's 2s
+    # respawn gap must not read as dead).
+    BRIDGE_UP=0; DEAD=0
+    for _ in $(seq 1 30); do
         lsof -ti :5433 -sTCP:LISTEN >/dev/null 2>&1 && { BRIDGE_UP=1; break; }
+        if pgrep -f "scripts/starrocks_duckbridge.py" >/dev/null 2>&1; then DEAD=0; else DEAD=$((DEAD+1)); fi
+        [ "$DEAD" -ge 3 ] && break
         sleep 1
     done
     [ "$BRIDGE_UP" = "1" ] \
         && log "✅ duckdb-bridge up (log: /tmp/starrocks_duckbridge.log)." \
-        || echo "⚠️  duckdb-bridge did not come up — check /tmp/starrocks_duckbridge.log; the 'DuckDB bridge' page will show it down" >&2
+        || echo "⚠️  duckdb-bridge did not come up within 30s — check /tmp/starrocks_duckbridge.log; the 'DuckDB bridge' page will show it down" >&2
 fi
 
 PRODUCER_RUNNING=$(pgrep -f "scripts/producer.py" || true)
