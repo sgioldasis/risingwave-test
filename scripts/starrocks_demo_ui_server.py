@@ -475,7 +475,7 @@ def _build_cached_vs_live():
     cp_max = _query("SELECT MAX(window_start) FROM sr_local_db."
                     "funnel_serving_checkpoint")["rows"][0][0]
     # the lake table's own edge — the watermark task's progress
-    lake_max = _query("SELECT MAX(window_start) FROM databricks_uc."
+    lake_max = _query(f"SELECT MAX(window_start) FROM {_UC}."
                       "sr_poc_vented_test2.funnel_summary_historical"
                       )["rows"][0][0]
     mv_state = next((m for m in _mv_states()
@@ -2104,8 +2104,12 @@ def _build_kafka_ingestion():
                              "CN-settling race (bounded retry in the loader)"}}
 
 
-BRIDGE_HOPS = ["SR FE (:9030)", "databricks_uc (UC Iceberg REST)",
-               "vended credentials", "ADLS data files"]
+BRIDGE_HOPS = (
+    ["SR FE (:9030)", "databricks_share (the open share, Iceberg face)",
+     "share token (zero-DBU)", "ADLS data files"]
+    if _UC == "databricks_share" else
+    ["SR FE (:9030)", "databricks_uc (UC Iceberg REST)",
+     "vended credentials", "ADLS data files"])
 
 
 def _build_duckdb_bridge():
@@ -2120,7 +2124,9 @@ def _build_duckdb_bridge():
     one. The SR-hot twin is created by the startup applier
     (starrocks/apply_sr_ai_demo.sh); ensured here as a fallback so the
     page also works before that ran."""
-    meta = {"hops": BRIDGE_HOPS}
+    meta = {"hops": BRIDGE_HOPS, "lake_catalog": _UC,
+            "lake_auth": ("vended credentials" if _UC == "databricks_uc"
+                          else "the share's Iceberg face (zero-DBU)")}
     # hop 0 (SR) is implicit: a dead FE raises into _payload's classifier.
     # ensure the SR-hot twin (idempotent; survives 6_down's volume wipe)
     conn = _connect(read_timeout=15)
@@ -2140,14 +2146,15 @@ def _build_duckdb_bridge():
             conn.commit()
     finally:
         conn.close()
-    # the native join: SR-hot ⋈ the lake through SR's own UC catalog —
-    # one statement, one engine, no bridge in the path
+    # the native join: SR-hot ⋈ the lake through SR's own catalog — one
+    # statement, one engine, no bridge in the path; the catalog follows
+    # DATABRICKS_READ_CATALOG (vended UC by default, the share on share config)
     t0 = time.monotonic()
     payload = _query(
         "SELECT s.id, s.item, s.qty, s.price, s.qty * s.price AS total, "
         "d.value AS delta_value, d.updated_at "
         "FROM sr_local_db.bridge_demo_hot s "
-        "JOIN databricks_uc.sr_poc_vented_test2.reverse_etl_avro_source d "
+        f"JOIN {_UC}.sr_poc_vented_test2.reverse_etl_avro_source d "
         "ON s.id = d.id "
         "ORDER BY s.id", read_timeout=25)
     meta["took_ms"] = int((time.monotonic() - t0) * 1000)
