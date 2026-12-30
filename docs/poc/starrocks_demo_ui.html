@@ -1750,7 +1750,7 @@ RENDERERS["cached-serving"] = function(gen){
       : (t || "—");
     kpi(chips, [
       ["MV covers up to (manual)", loc(p.meta.mv_max_window_start), false,
-       "the async MV's edge — it only moves when refreshed (a 13-117s full re-read)"],
+       "the async MV's edge — a refresh ingests the lake's closed windows plus the live tail as of that moment, so it can leapfrog the checkpoint until the next ticks pass it"],
       ["MV last refresh (manual)", loc((p.meta.mv || {}).last_refresh_finished_time),
        false, `when the copy was rebuilt — state ${(p.meta.mv || {}).last_refresh_state || "—"}`],
       ["checkpoint covers up to", loc(p.meta.checkpoint_max_window_start), false,
