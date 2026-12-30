@@ -46,6 +46,15 @@
 -- via ML_RECENT_WINDOWS_TABLE) reads funnel_summary_direct_20s directly,
 -- so it keeps its 3x/minute cadence; only this serving view went back to
 -- minute grain.
+-- 2026-12-30: the history branch reads the INCREMENTAL CHECKPOINT
+-- (sr_local_db.funnel_serving_checkpoint, a PK table the
+-- funnel_serving_checkpoint_refresh task upserts every minute from
+-- funnel_summary_direct — created + seeded from the MV by the
+-- create_checkpoint_task on-run-end hook) instead of
+-- mv_unified_funnel_summary. Same shape, same cutoff pattern — but the
+-- stored edge now moves EVERY MINUTE with zero Databricks reads, where
+-- the MV moved only on a manual 13-117s full re-read. The MV stays as
+-- the manual alternative (the page's button demos it).
 WITH unified_funnel AS (
   SELECT
     window_start,
@@ -56,7 +65,7 @@ WITH unified_funnel AS (
     purchasers,
     view_to_cart_rate,
     cart_to_buy_rate
-  FROM {{ ref('mv_unified_funnel_summary') }}
+  FROM sr_local_db.funnel_serving_checkpoint
 
   UNION ALL
 
@@ -71,7 +80,7 @@ WITH unified_funnel AS (
     CAST(purchasers AS DOUBLE) / NULLIF(carters, 0) AS cart_to_buy_rate
   FROM {{ ref('funnel_summary_direct') }}
   WHERE window_start > COALESCE(
-    (SELECT MAX(window_start) FROM {{ ref('mv_unified_funnel_summary') }}),
+    (SELECT MAX(window_start) FROM sr_local_db.funnel_serving_checkpoint),
     CAST('0000-01-01 00:00:00' AS DATETIME)
   )
 )

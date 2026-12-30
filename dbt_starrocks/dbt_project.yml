@@ -40,6 +40,7 @@ on-run-start:
 # existing clusters.
 on-run-end:
   - '{{ create_watermark_task() }}'
+  - '{{ create_checkpoint_task() }}'
 
 # No +schema here: dbt's default generate_schema_name concatenates
 # target.schema + '_' + custom schema, so the previous +schema: 'sr_local_db'

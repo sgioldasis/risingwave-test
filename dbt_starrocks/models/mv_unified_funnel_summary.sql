@@ -39,9 +39,13 @@
 --
 -- Partitioning this MV (e.g. by window_start) was attempted and rejected by
 -- StarRocks: "Materialized view partition column in partition exp must be
--- base table partition column" -- neither base table (hot_funnel_summary via
--- JDBC, funnel_summary_historical as an unpartitioned external Iceberg table)
+-- base table partition column" -- neither base table (funnel_summary_direct
+-- over the Routine-Load raw tables, funnel_summary_historical as an
+-- unpartitioned external Iceberg table)
 -- is itself partitioned, so partition-level incremental refresh isn't
+-- (the hot tail now reads funnel_summary_direct — SR's own Routine-Load
+-- tables — after 2026-12-30's RW-free swap; the MV no longer touches
+-- RisingWave at build or refresh time)
 -- available here without first partitioning those base tables. Until that's
 -- done, this stays unpartitioned; a full rebuild costs 13s-117s depending on
 -- Databricks-side latency (confirmed 2026-09-07 -- see
@@ -96,6 +100,6 @@ SELECT
   purchasers,
   view_to_cart_rate,
   cart_to_buy_rate
-FROM {{ ref('hot_funnel_summary') }}
+FROM {{ ref('funnel_summary_direct') }}
 WHERE window_start >= DATE_SUB(CURRENT_TIMESTAMP(), INTERVAL 3 MINUTE)
 
