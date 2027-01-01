@@ -669,7 +669,12 @@ def starrocks_unified_dbt_assets(
     context.log.info(f"Starting dbt build for StarRocks project: {dbt_STARROCKS_PROJECT_PATH}")
     context.log.info("Building the RisingWave hot view and unified funnel MV")
 
-    yield from starrocks_dbt.cli(["build"], context=context).stream()
+    # --threads 6 (2027-01-01, cold start): the model graph has three
+    # independent chains — 2 lanes (the gitignored profiles.yml default)
+    # serialized them; 6 lets dim_users' 100M generate overlap the
+    # independent MV/table builds. The flag beats the profile, so this
+    # holds even where profiles.yml is the old local-only file.
+    yield from starrocks_dbt.cli(["build", "--threads", "6"], context=context).stream()
 
 
 # dbt SOURCES (risingwave.funnel_summary, databricks_uc.funnel_summary_historical,

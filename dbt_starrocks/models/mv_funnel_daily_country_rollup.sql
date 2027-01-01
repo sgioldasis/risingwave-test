@@ -4,18 +4,22 @@
     distributed_by=['day'],
     properties={'query_rewrite_consistency': 'loose',
                 'partition_refresh_strategy': 'force'},
-    refresh_method="ASYNC EVERY (INTERVAL 1 MINUTE)",
-    post_hook="REFRESH MATERIALIZED VIEW {{ this }} WITH SYNC MODE;"
+    refresh_method="ASYNC EVERY (INTERVAL 1 MINUTE)"
   )
 }}
 
--- The post_hook forces a SYNCHRONOUS refresh right after CREATE, so the
--- Dagster job doesn't report success until this MV is actually populated
--- -- see mv_unified_funnel_summary.sql for the full explanation of the
--- CREATE-returns-before-population gap this closes. Confirmed live
--- (2026-09-14) that combining this with `refresh_method` below causes no
--- conflict -- the explicit sync refresh and the periodic schedule
--- coexist fine.
+-- The old post_hook (REFRESH … WITH SYNC MODE) is GONE (2027-01-01, cold
+-- start work): it forced a second, BLOCKING full refresh inside the dbt
+-- build — this MV's refresh is a full INSERT OVERWRITE over the external
+-- Iceberg table that SR's task machinery prices at 20-46s per pass (see
+-- below), and measured on the 2027-01-01 cold start the model alone took
+-- 64.3s of the dbt step's 81.9s. The 1-minute ASYNC schedule already
+-- populates the MV right after CREATE (its own comment below: "a
+-- scheduled refresh both populates immediately on CREATE"), so the sync
+-- pass double-paid the rebuild in the demo's critical path. The cost of
+-- dropping it: the setup job reports SUCCESS ~1 minute before this MV
+-- holds data — page 20's "Rewrite ON" starts empty and fills on the
+-- first tick, which the page renders as the intended drift.
 --
 -- refresh_method="ASYNC EVERY (INTERVAL 1 MINUTE)" (2026-09-14): changed
 -- from the previous MANUAL default after live use showed "Rewrite ON"

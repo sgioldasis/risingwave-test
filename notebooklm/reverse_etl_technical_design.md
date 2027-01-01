@@ -2150,3 +2150,24 @@ boot recreates the database without touching volume-preserving starts.
   can't seed in reasonable time; a page teaching an invisible win would
   break the demo's honesty standard (the GIN page's 10× is real). Same
   class as the query-queue rejection: mechanism over shrug.
+
+- SR demo cold start (2027-01-01): the setup job's 86s was 94% two
+  blocking SYNC-refresh post-hooks. Measured from the dbt log inside the
+  dagster-webserver container (per-model durations parsed from
+  NodeStart/NodeFinished pairs): starrocks_unified_dbt_assets = 81.9s of
+  the 86s job — mv_funnel_daily_country_rollup 64.3s + mv_iceberg_countries_
+  cache 12.8s (both carried post_hook="REFRESH … WITH SYNC MODE", forcing a
+  SECOND full INSERT OVERWRITE over external Iceberg — SR's MV task
+  machinery prices one pass at 20-46s regardless of resources — while their
+  ASYNC schedules (1min / 20s) populate the MV right after CREATE anyway),
+  dim_users 11.6s (100M generate_series — cheap), everything else
+  sub-second. Fix: both post-hooks removed + dbt_starrocks/profiles.yml
+  threads 2 → 6, dbt parse in the container + Dagster restart (the
+  documented cycle), manifest confirmed post_hook-free. Verified on the
+  next real cold start: the dbt step 81.9s → 18.4s (4.5×), the rollup
+  64.3s → 0.7s, the countries cache 12.8s → 1.4s; dim_users (12.8s) is now
+  the critical path. The cost moved, not vanished: the rollup's first
+  1-minute tick populates it after the job reports success, so page 20's
+  ON series starts empty for that first minute — rendered as the intended
+  drift. Probe-first skip note: an ordinary 📊 re-click SKIPS the job
+  (objects exist), so the gain only shows on a 6_down + start.

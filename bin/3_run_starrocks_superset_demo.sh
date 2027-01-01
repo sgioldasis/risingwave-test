@@ -16,10 +16,11 @@
 # Re-click safety: if either producer is already running, the setup job is
 # SKIPPED (rebuilding wallet_transactions while a producer writes is the
 # known bad order -- see the caveat on starrocks_demo_setup_job itself), and
-# the script finishes in seconds. Cold stack -> expect ~90-120s (parallel
-# readiness gates; the setup job submits the unified-MV refresh async
-# instead of blocking on its 13-117s rebuild). Stop Everything (6_down.sh)
-# tears the set down like any other.
+# the script finishes in seconds. Cold stack -> expect ~30-60s (parallel
+# readiness gates; the setup job's dbt build dropped 81.9s -> 18.4s on
+# 2027-01-01 after removing the two MVs' blocking SYNC-refresh post-hooks —
+# their ASYNC schedules populate them right after CREATE). Stop Everything
+# (6_down.sh) tears the set down like any other.
 #
 # DEFAULT (2026-12-20, user request): SR-only — starts without the 5
 # RisingWave containers and builds only the SR-side objects
@@ -388,10 +389,10 @@ else
     fi
     if [ "$NO_RW" = "1" ]; then
         log "=== Launching $JOB_NAME (SR-side objects; RisingWave excluded) ==="
-        echo "   Cold stack: expect ~60-90s. Streaming the run status below."
+        echo "   Cold stack: expect ~20-30s (the sync-refresh post-hooks are gone — measured 81.9s -> 18.4s on the dbt step, 2027-01-01). Streaming the run status below."
     else
         log "=== Launching $JOB_NAME (all three dashboards' objects) ==="
-        echo "   Cold stack: expect ~2 minutes. Streaming the run status below."
+        echo "   Cold stack: expect ~1 minute (the SR-side build shrank ~68s; RW-side objects add a little). Streaming the run status below."
     fi
     RUN_ID=$(JOB_NAME=$JOB_NAME python3 - <<'PYEOF'
 import json, os, urllib.request

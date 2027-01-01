@@ -2,17 +2,18 @@
   config(
     materialized='materialized_view',
     refresh_method='ASYNC EVERY (INTERVAL 20 SECOND)',
-    properties={'query_rewrite_consistency': 'loose'},
-    post_hook="REFRESH MATERIALIZED VIEW {{ this }} WITH SYNC MODE;"
+    properties={'query_rewrite_consistency': 'loose'}
   )
 }}
 
--- The post_hook forces a SYNCHRONOUS initial refresh right after CREATE,
--- so the Dagster job doesn't report success until this MV's first
--- population is actually done -- the recurring 20s schedule above only
--- covers refreshes AFTER that first one; the initial CREATE still returns
--- before data exists otherwise. See mv_unified_funnel_summary.sql for the
--- full explanation.
+-- The old post_hook (REFRESH … WITH SYNC MODE) is GONE (2027-01-01, cold
+-- start work): measured at 12.8s of the dbt step's 81.9s on the 2027-01-01
+-- cold start, and the 20-second ASYNC schedule above populates the MV
+-- within seconds of CREATE anyway — the blocking sync pass double-paid the
+-- initial refresh in the demo's critical path. The cost of dropping it:
+-- the setup job may report SUCCESS a few seconds before this MV's first
+-- population; the consuming view (dashboard_funnel_serving_cached) renders
+-- empty for those seconds and fills on the first tick.
 
 -- Restored 2026-09-08 (was dropped as part of the zero-copy migration --
 -- see docs/SR_POC_ICEBERG_COUNTRIES_MIGRATION.md's twelfth follow-up) to
