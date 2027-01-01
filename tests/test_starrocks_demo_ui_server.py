@@ -1770,3 +1770,25 @@ class TestDictionary:
                     "values", "state"], [])
         with pytest.raises(ValueError, match="Build the dictionary"):
             server._action_dict_lookup({})
+
+
+class TestRbacEnsureTable:
+    """The RBAC bench self-heals a cold start: payload_log is created by
+    the ensure (before the GRANT), not just by page 10's seed action —
+    without it the first cold start failed 'cannot find table payload_log'
+    in BOTH the action and the page's poll (seen live 2027-01-01)."""
+
+    def test_ensure_creates_payload_log_before_the_grant(self, fake_sr):
+        set_result(fake_sr, "CREATE TABLE IF NOT EXISTS", [], [])
+        set_result(fake_sr, "CREATE ROLE", [], [])
+        set_result(fake_sr, "GRANT SELECT", [], [])
+        set_result(fake_sr, "CREATE USER", [], [])
+        set_result(fake_sr, "DROP USER", [], [])
+        set_result(fake_sr, "GRANT sr_demo_reader TO USER", [], [])
+        set_result(fake_sr, "SET ROLE", [], [])
+        server._rbac_ensure()
+        ddl = next(i for i, c in enumerate(fake_sr.calls)
+                   if "CREATE TABLE IF NOT EXISTS sr_local_db.payload_log" in c)
+        grant = next(i for i, c in enumerate(fake_sr.calls)
+                     if "GRANT SELECT" in c)
+        assert ddl < grant, "the table must exist before the GRANT"

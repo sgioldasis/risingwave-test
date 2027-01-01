@@ -2171,3 +2171,16 @@ boot recreates the database without touching volume-preserving starts.
   ON series starts empty for that first minute — rendered as the intended
   drift. Probe-first skip note: an ordinary 📊 re-click SKIPS the job
   (objects exist), so the gain only shows on a 6_down + start.
+
+- RBAC cold-start self-heal (2027-01-01): the first cold start after the
+  probe-first skip broke the RBAC bench both ways — the action AND the
+  page's 15s poll failed 'cannot find table payload_log' (the cold start
+  wipes payload_log; it was only created by page 10's seed action, while
+  the RBAC ensure's GRANT needed it to exist). Fix: the shared
+  _rbac_ensure now creates payload_log (empty, same DDL as page 10's
+  seed) BEFORE the GRANT — both paths self-heal, page 10 still owns the
+  data (100k envelopes), and the bench demonstrates allow/deny on the
+  empty table (COUNT = 0). Regression test pins the ordering (CREATE
+  TABLE before GRANT). Discovered because the cold-start work made cold
+  starts routine again — the probe-first skip had been masking
+  action-created objects for a while.

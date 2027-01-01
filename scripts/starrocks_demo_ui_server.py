@@ -1515,6 +1515,12 @@ def _rbac_ensure():
     import secrets as _secrets
     if _RBAC_PW is None:
         _RBAC_PW = _secrets.token_urlsafe(12)
+    # payload_log is created here, not just on the JSON page's seed action:
+    # a cold start wipes it, and the GRANT below needs the table to exist —
+    # without this the whole bench (action AND the page's poll) failed
+    # 'cannot find table payload_log' until page 10's seed was clicked
+    # (seen live 2027-01-01, first cold start after the probe-first skip)
+    _query(JSON_DDL)
     _query(f"CREATE ROLE IF NOT EXISTS {RBAC_ROLE}")
     _query(f"GRANT SELECT ON {RBAC_TABLE} TO ROLE {RBAC_ROLE}")
     try:
